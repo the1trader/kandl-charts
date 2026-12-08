@@ -1,0 +1,367 @@
+import type {
+  CandleRequest,
+  ConnectionState,
+  MarketDataSource,
+  MarketEvent,
+  OpenChartsAdapter,
+  Quote,
+  StorageDriver,
+  Unsubscribe,
+} from "./types.ts";
+import { safeStorage } from "../lib/safe-storage.ts";
+import type { Candle, Symbol } from "../services/schemas.ts";
+import { toast } from "../services/toast.ts";
+
+export interface HubFeedStatus {
+  bridgeConnected: boolean;
+  feedSource: "exness-mt5" | "simulated" | "disconnected";
+  account?: number;
+  server?: string;
+}
+
+export interface PriceAlertItem {
+  id: string;
+  userId: string;
+  symbol: string;
+  condition: "above" | "below" | "cross";
+  targetPrice: number;
+  note: string;
+  enabled: boolean;
+  oneShot: boolean;
+  lastFiredAt: number;
+  createdAt: number;
+}
+
+const statusListeners = new Set<(status: HubFeedStatus) => void>();
+let currentFeedStatus: HubFeedStatus = {
+  bridgeConnected: false,
+  feedSource: "disconnected",
+};
+
+function setFeedStatus(next: HubFeedStatus): void {
+  currentFeedStatus = next;
+  for (const cb of [...statusListeners]) {
+    try {
+      cb(next);
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+export function getHubFeedStatus(): HubFeedStatus {
+  return currentFeedStatus;
+}
+
+export function subscribeHubFeedStatus(cb: (status: HubFeedStatus) => void): Unsubscribe {
+  statusListeners.add(cb);
+  return () => {
+    statusListeners.delete(cb);
+  };
+}
+
+function getHubBaseUrl(): string {
+  const configured = import.meta.env.VITE_HUB_URL?.trim();
+  if (configured) return configured.replace(/\/+$/, "");
+  return "";
+}
+
+function getAccessToken(): string {
+  const fromEnv = import.meta.env.VITE_ACCESS_TOKEN?.trim();
+  if (fromEnv) return fromEnv;
+  if (typeof window !== "undefined") {
+    const params = new URLSearchParams(window.location.search);
+    const qTok = params.get("token")?.trim();
+    if (qTok) {
+      safeStorage.setItem("kandl_access_token", qTok);
+      return qTok;
+    }
+  }
+  return safeStorage.getItem("kandl_access_token") ?? "";
+}
+
+function buildHeaders(extra?: Record<string, string>): Record<string, string> {
+  const headers: Record<string, string> = { ...extra };
+  const token = getAccessToken();
+  if (token) headers.Authorization = `Bearer ${token}`;
+  return headers;
+}
+
+function buildWsUrl(): string {
+  const base = getHubBaseUrl();
+  const token = getAccessToken();
+  const qs = token ? `?token=${encodeURIComponent(token)}` : "";
+  if (base) {
+    const u = new URL(base);
+    const proto = u.protocol === "https:" ? "wss:" : "ws:";
+    return `${proto}//${u.host}/ws/market${qs}`;
+  }
+  const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+  return `${proto}//${window.location.host}/ws/market${qs}`;
+}
+
+async function hubFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  const base = getHubBaseUrl();
+  const res = await fetch(`${base}${path}`, {
+    ...init,
+    headers: buildHeaders(init?.headers as Record<string, string> | undefined),
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => null) as { error?: string } | null;
+    throw new Error(body?.error || `Hub HTTP ${res.status}`);
+  }
+  return (await res.json()) as T;
+}
+
+export const kandlAlertsApi = {
+  list: () => hubFetch<PriceAlertItem[]>("/api/alerts"),
+  create: (input: {
+    symbol: string;
+    condition: "above" | "below" | "cross";
+    targetPrice: number;
+    note?: string;
+    oneShot?: boolean;
+  }) =>
+    hubFetch<PriceAlertItem>("/api/alerts", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    }),
+  remove: (id: string) =>
+    hubFetch<{ ok: boolean }>(`/api/alerts/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    }),
+  sendTest: () =>
+    hubFetch<{ ok: boolean; error?: string }>("/api/alerts/test", {
+      method: "POST",
+    }),
+  health: () =>
+    hubFetch<{
+      ok: boolean;
+      brand: string;
+      feedSource: HubFeedStatus["feedSource"];
+      bridgeConnected: boolean;
+      bridgeServer: string | null;
+      lastTickAt: number | null;
+      subscribers: number;
+      telegramConfigured: boolean;
+    }>("/api/health"),
+};
+
+export function createKandlHubAdapter(): OpenChartsAdapter {
+  const handlers = new Set<(event: MarketEvent) => void>();
+  const stateListeners = new Set<(state: ConnectionState) => void>();
+
+  let socket: WebSocket | null = null;
+  let state: ConnectionState = "disconnected";
+  let reconnectAttempt = 0;
+  let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  let pingTimer: ReturnType<typeof setInterval> | null = null;
+  let closedByUs = false;
+  let symbolInterest: string[] | null = null;
+
+  const setState = (next: ConnectionState) => {
+    if (state === next) return;
+    state = next;
+    for (const cb of [...stateListeners]) {
+      try {
+        cb(next);
+      } catch {
+        /* ignore */
+      }
+    }
+  };
+
+  const emit = (event: MarketEvent) => {
+    for (const handler of [...handlers]) {
+      try {
+        handler(event);
+      } catch {
+        /* ignore */
+      }
+    }
+  };
+
+  const open = () => {
+    if (socket) return;
+    closedByUs = false;
+    setState(reconnectAttempt === 0 ? "connecting" : "reconnecting");
+
+    const ws = new WebSocket(buildWsUrl());
+    socket = ws;
+
+    ws.onopen = () => {
+      reconnectAttempt = 0;
+      setState("connected");
+      if (symbolInterest && symbolInterest.length > 0) {
+        ws.send(JSON.stringify({ type: "subscribe", symbols: symbolInterest }));
+      }
+      if (pingTimer) clearInterval(pingTimer);
+      pingTimer = setInterval(() => {
+        if (ws.readyState === WebSocket.OPEN) {
+          ws.send(JSON.stringify({ type: "ping" }));
+        }
+      }, 20_000);
+    };
+
+    ws.onmessage = (msg) => {
+      try {
+        const data = JSON.parse(String(msg.data)) as Record<string, unknown>;
+        const type = String(data.type || "");
+        if (type === "tick") {
+          emit({
+            type: "tick",
+            symbol: String(data.symbol),
+            bid: Number(data.bid),
+            ask: Number(data.ask),
+            timestamp: Number(data.timestamp || Date.now()),
+          });
+        } else if (type === "candle") {
+          emit({
+            type: "candle",
+            symbol: String(data.symbol),
+            timeframe: String(data.timeframe),
+            open: Number(data.open),
+            high: Number(data.high),
+            low: Number(data.low),
+            close: Number(data.close),
+            volume: Number(data.volume ?? 0),
+            timestamp: Number(data.timestamp),
+          });
+        } else if (type === "status") {
+          setFeedStatus({
+            bridgeConnected: Boolean(data.bridgeConnected),
+            feedSource: (data.feedSource as HubFeedStatus["feedSource"]) ?? "disconnected",
+            account: typeof data.account === "number" ? data.account : undefined,
+            server: typeof data.server === "string" ? data.server : undefined,
+          });
+        } else if (type === "alert") {
+          const sym = String(data.symbol || "");
+          const dir = data.direction === "above" ? "above" : "below";
+          const label = String(data.label || data.target || "");
+          toast.info(`Alert · ${sym}`, `Crossed ${dir}: ${label}`);
+        }
+      } catch {
+        /* ignore malformed frame */
+      }
+    };
+
+    ws.onclose = () => {
+      if (pingTimer) {
+        clearInterval(pingTimer);
+        pingTimer = null;
+      }
+      socket = null;
+      if (closedByUs) {
+        setState("disconnected");
+        return;
+      }
+      setState("reconnecting");
+      const delay = Math.min(15_000, 1_000 * 2 ** reconnectAttempt);
+      reconnectAttempt += 1;
+      reconnectTimer = setTimeout(open, delay);
+    };
+
+    ws.onerror = () => {
+      /* onclose handles reconnect */
+    };
+  };
+
+  const marketData: MarketDataSource = {
+    getSymbols: () => hubFetch<Symbol[]>("/api/symbols"),
+
+    getCandles: (req: CandleRequest): Promise<Candle[]> => {
+      const params = new URLSearchParams({
+        symbol: req.symbol,
+        timeframe: req.timeframe,
+      });
+      if (req.limit != null) params.set("limit", String(req.limit));
+      if (req.fromMs != null) params.set("fromMs", String(req.fromMs));
+      if (req.toMs != null) params.set("toMs", String(req.toMs));
+      return hubFetch<Candle[]>(`/api/candles?${params.toString()}`);
+    },
+
+    getQuote: (symbol: string) =>
+      hubFetch<Quote | null>(`/api/quote?symbol=${encodeURIComponent(symbol)}`),
+
+    subscribe: (handler) => {
+      handlers.add(handler);
+      return () => handlers.delete(handler);
+    },
+
+    connect: () => open(),
+
+    disconnect: () => {
+      closedByUs = true;
+      if (reconnectTimer) clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+      if (pingTimer) clearInterval(pingTimer);
+      pingTimer = null;
+      socket?.close();
+      socket = null;
+      setState("disconnected");
+    },
+
+    getConnectionState: () => state,
+
+    onConnectionChange: (listener) => {
+      stateListeners.add(listener);
+      listener(state);
+      return () => stateListeners.delete(listener);
+    },
+
+    setSymbolInterest: (symbols: string[]) => {
+      symbolInterest = symbols;
+      if (socket && socket.readyState === WebSocket.OPEN) {
+        socket.send(JSON.stringify({ type: "subscribe", symbols }));
+      }
+    },
+  };
+
+  const storage: StorageDriver = {
+    get: async (key: string) => {
+      try {
+        const res = await hubFetch<{ key: string; value: string | null }>(
+          `/api/storage/${encodeURIComponent(key)}`,
+        );
+        if (res.value !== null) {
+          safeStorage.setItem(key, res.value);
+          return res.value;
+        }
+      } catch {
+        /* fallback to local cache when offline */
+      }
+      return safeStorage.getItem(key);
+    },
+
+    set: async (key: string, value: string) => {
+      safeStorage.setItem(key, value);
+      try {
+        await hubFetch(`/api/storage/${encodeURIComponent(key)}`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ value }),
+        });
+      } catch {
+        /* keep local cache even if hub is temporarily offline */
+      }
+    },
+
+    remove: async (key: string) => {
+      safeStorage.removeItem(key);
+      try {
+        await hubFetch(`/api/storage/${encodeURIComponent(key)}`, {
+          method: "DELETE",
+        });
+      } catch {
+        /* ignore */
+      }
+    },
+  };
+
+  return {
+    name: "kandl-hub",
+    marketData,
+    storage,
+  };
+}

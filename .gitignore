@@ -1,0 +1,20 @@
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Dependencies & builds
+node_modules/
+dist/
+dist-lib/
+build/
+
+# Runtime data & logs
+data/
+*.db
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.log
+*.ex5
+.DS_Store

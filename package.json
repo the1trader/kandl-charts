@@ -1,0 +1,14 @@
+{
+  "name": "kandl-charts",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev:hub": "npm --prefix apps/hub run dev",
+    "dev:web": "npm --prefix apps/web run dev",
+    "dev": "node scripts/dev.mjs",
+    "build": "npm --prefix apps/web run build",
+    "start": "npm --prefix apps/hub run start",
+    "typecheck": "npm --prefix apps/hub run typecheck && npm --prefix apps/web run typecheck",
+    "test": "npm --prefix apps/hub run test && npm --prefix apps/web run test"
+  }
+}

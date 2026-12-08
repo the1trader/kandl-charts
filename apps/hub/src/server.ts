@@ -1,0 +1,348 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import http from "node:http";
+import path from "node:path";
+import { WebSocketServer } from "ws";
+import type { TcpBridgeServer } from "./bridge/tcpBridge.ts";
+import type { HubConfig } from "./config.ts";
+import type { InstrumentRegistry } from "./instruments.ts";
+import type { AlertEngine } from "./services/alertEngine.ts";
+import { BarAggregator, TIMEFRAMES, type Timeframe } from "./services/barAggregator.ts";
+import type { FanoutBus } from "./services/fanoutBus.ts";
+import type { SqliteStore } from "./store/sqliteStore.ts";
+
+const TF_SET = new Set<string>(TIMEFRAMES);
+
+const MIME_TYPES: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".png": "image/png",
+  ".svg": "image/svg+xml",
+  ".ico": "image/x-icon",
+  ".woff2": "font/woff2",
+};
+
+export interface HubServerDeps {
+  config: HubConfig;
+  registry: InstrumentRegistry;
+  store: SqliteStore;
+  aggregator: BarAggregator;
+  bus: FanoutBus;
+  alerts: AlertEngine;
+  bridge: TcpBridgeServer;
+  getFeedSource: () => "exness-mt5" | "simulated" | "disconnected";
+}
+
+export function createHubServer(deps: HubServerDeps) {
+  const { config, registry, store, aggregator, bus, alerts, bridge, getFeedSource } = deps;
+
+  const resolveUserId = (req: http.IncomingMessage, url: URL): string | null => {
+    const authHeader = req.headers.authorization;
+    const bearer = authHeader?.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+    const queryToken = url.searchParams.get("token")?.trim() || "";
+    const token = bearer || queryToken;
+
+    if (config.accessTokens.size > 0) {
+      if (!token || !config.accessTokens.has(token)) return null;
+      return `tok_${crypto.createHash("sha256").update(token).digest("hex").slice(0, 12)}`;
+    }
+    const reqUser = req.headers["x-kandl-user"];
+    if (typeof reqUser === "string" && reqUser.trim()) {
+      return reqUser.trim().slice(0, 64);
+    }
+    return "owner";
+  };
+
+  const server = http.createServer(async (req, res) => {
+    const reqUrl = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
+    const pathname = reqUrl.pathname;
+
+    // CORS for dev / multi-origin browser access
+    res.setHeader("Access-Control-Allow-Origin", "*");
+    res.setHeader("Access-Control-Allow-Methods", "GET,PUT,POST,DELETE,OPTIONS");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type,Authorization,X-Kandl-User");
+    if (req.method === "OPTIONS") {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+
+    // Public health endpoint (stripped of sensitive internals)
+    if (pathname === "/api/health" && req.method === "GET") {
+      const bridgeStatus = bridge.getStatus();
+      sendJson(res, 200, {
+        ok: true,
+        brand: config.brandName,
+        feedSource: getFeedSource(),
+        bridgeConnected: bridgeStatus.connected,
+        bridgeServer: bridgeStatus.server ?? null,
+        lastTickAt: bridgeStatus.lastTickAt,
+        lastHeartbeatAt: bridgeStatus.lastHeartbeatAt,
+        subscribers: bus.count(),
+        symbols: registry.list().map((s) => s.name),
+        telegramConfigured: Boolean(config.telegramBotToken && config.telegramChatId),
+      });
+      return;
+    }
+
+    // Auth check for API routes when ACCESS_TOKENS is enabled
+    if (pathname.startsWith("/api/")) {
+      const userId = resolveUserId(req, reqUrl);
+      if (!userId) {
+        sendJson(res, 401, { error: "Unauthorized" });
+        return;
+      }
+
+      if (pathname === "/api/symbols" && req.method === "GET") {
+        sendJson(res, 200, registry.list());
+        return;
+      }
+
+      if (pathname === "/api/quote" && req.method === "GET") {
+        const sym = (reqUrl.searchParams.get("symbol") || "").toUpperCase();
+        if (!sym || !registry.has(sym)) {
+          sendJson(res, 404, { error: "Unknown symbol" });
+          return;
+        }
+        const quote = aggregator.getQuote(sym);
+        sendJson(res, 200, quote);
+        return;
+      }
+
+      if (pathname === "/api/candles" && req.method === "GET") {
+        const sym = (reqUrl.searchParams.get("symbol") || "").toUpperCase();
+        const tf = reqUrl.searchParams.get("timeframe") || "15m";
+        if (!sym || !registry.has(sym)) {
+          sendJson(res, 404, { error: "Unknown symbol" });
+          return;
+        }
+        if (!TF_SET.has(tf)) {
+          sendJson(res, 400, { error: "Invalid timeframe" });
+          return;
+        }
+        const limitRaw = reqUrl.searchParams.get("limit");
+        const fromRaw = reqUrl.searchParams.get("fromMs");
+        const toRaw = reqUrl.searchParams.get("toMs");
+
+        const limit = limitRaw ? Number(limitRaw) : 500;
+        const fromMs = fromRaw != null && fromRaw !== "" ? Number(fromRaw) : undefined;
+        const toMs = toRaw != null && toRaw !== "" ? Number(toRaw) : undefined;
+
+        const candles = store.getCandles(sym, tf, { limit, fromMs, toMs });
+        const active = aggregator.getActiveCandle(sym, tf as Timeframe);
+        if (active) {
+          const inFrom = fromMs == null || active.time >= Math.floor(fromMs / 1000);
+          const inTo = toMs == null || active.time < Math.ceil(toMs / 1000);
+          if (inFrom && inTo) {
+            const last = candles[candles.length - 1];
+            if (last && last.time === active.time) {
+              candles[candles.length - 1] = active;
+            } else if (!last || active.time > last.time) {
+              candles.push(active);
+            }
+          }
+        }
+        // Trigger background backfill if client scrolls past stored bars
+        if (candles.length < Math.min(limit, 50) && toMs != null) {
+          bridge.requestHistory(sym, tf as Timeframe, Math.min(1000, limit), Math.floor(toMs / 1000));
+        } else if (candles.length === 0) {
+          bridge.requestHistory(sym, tf as Timeframe, 500, 0);
+        }
+
+        sendJson(res, 200, candles);
+        return;
+      }
+
+      if (pathname.startsWith("/api/storage/")) {
+        const key = decodeURIComponent(pathname.slice("/api/storage/".length));
+        if (!key || key.length > 200) {
+          sendJson(res, 400, { error: "Invalid key" });
+          return;
+        }
+        if (req.method === "GET") {
+          const value = store.getStorage(userId, key);
+          sendJson(res, 200, { key, value });
+          return;
+        }
+        if (req.method === "PUT") {
+          const body = await readBodyJson<{ value?: unknown }>(req);
+          if (!body || typeof body.value !== "string") {
+            sendJson(res, 400, { error: "Expected { value: string }" });
+            return;
+          }
+          store.setStorage(userId, key, body.value);
+          sendJson(res, 200, { ok: true });
+          return;
+        }
+        if (req.method === "DELETE") {
+          store.removeStorage(userId, key);
+          sendJson(res, 200, { ok: true });
+          return;
+        }
+      }
+
+      if (pathname === "/api/alerts" && req.method === "GET") {
+        sendJson(res, 200, store.listAlerts(userId));
+        return;
+      }
+
+      if (pathname === "/api/alerts" && req.method === "POST") {
+        const body = await readBodyJson<{
+          symbol?: string;
+          condition?: "above" | "below" | "cross";
+          targetPrice?: number;
+          note?: string;
+          oneShot?: boolean;
+        }>(req);
+        const sym = body?.symbol?.toUpperCase() || "";
+        const condition = body?.condition || "cross";
+        const targetPrice = Number(body?.targetPrice);
+        if (!registry.has(sym) || !Number.isFinite(targetPrice) || targetPrice <= 0) {
+          sendJson(res, 400, { error: "Invalid alert payload" });
+          return;
+        }
+        if (!["above", "below", "cross"].includes(condition)) {
+          sendJson(res, 400, { error: "Invalid condition" });
+          return;
+        }
+        const created = store.createAlert({
+          id: crypto.randomUUID(),
+          userId,
+          symbol: sym,
+          condition,
+          targetPrice,
+          note: String(body?.note || "").slice(0, 140),
+          enabled: true,
+          oneShot: body?.oneShot !== false,
+        });
+        sendJson(res, 201, created);
+        return;
+      }
+
+      if (pathname.startsWith("/api/alerts/") && req.method === "DELETE") {
+        const id = decodeURIComponent(pathname.slice("/api/alerts/".length));
+        const deleted = store.deleteAlert(id, userId);
+        sendJson(res, deleted ? 200 : 404, { ok: deleted });
+        return;
+      }
+
+      if (pathname === "/api/alerts/test" && req.method === "POST") {
+        const result = await alerts.sendTelegramTest();
+        sendJson(res, result.ok ? 200 : 400, result);
+        return;
+      }
+
+      sendJson(res, 404, { error: "Not found" });
+      return;
+    }
+
+    // Serve built frontend in production (single-server VPS deployment)
+    serveStatic(config.webDistDir, pathname, res);
+  });
+
+  const wss = new WebSocketServer({ noServer: true });
+
+  server.on("upgrade", (req, socket, head) => {
+    const reqUrl = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
+    if (reqUrl.pathname !== "/ws/market") {
+      socket.destroy();
+      return;
+    }
+    const userId = resolveUserId(req, reqUrl);
+    if (!userId) {
+      socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
+      socket.destroy();
+      return;
+    }
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      const client = bus.add(ws, userId);
+      const bridgeStatus = bridge.getStatus();
+      ws.send(
+        JSON.stringify({
+          type: "status",
+          bridgeConnected: bridgeStatus.connected,
+          feedSource: getFeedSource(),
+          account: bridgeStatus.account,
+          server: bridgeStatus.server,
+        }),
+      );
+      for (const q of aggregator.getAllQuotes()) {
+        ws.send(JSON.stringify({ type: "tick", ...q }));
+      }
+
+      ws.on("message", (raw) => {
+        try {
+          const msg = JSON.parse(String(raw)) as { type?: string; symbols?: string[] };
+          if (msg.type === "subscribe") {
+            bus.setInterest(client, Array.isArray(msg.symbols) ? msg.symbols : null);
+          } else if (msg.type === "ping") {
+            ws.send(JSON.stringify({ type: "pong", ts: Date.now() }));
+          }
+        } catch {
+          /* ignore invalid frame */
+        }
+      });
+
+      ws.on("close", () => bus.remove(client));
+      ws.on("error", () => bus.remove(client));
+    });
+  });
+
+  return {
+    server,
+    wss,
+    start: () =>
+      new Promise<void>((resolve) => {
+        server.listen(config.port, config.host, () => {
+          console.log(`[KandlHub] HTTP + WS listening on http://${config.host}:${config.port}`);
+          resolve();
+        });
+      }),
+    stop: () =>
+      new Promise<void>((resolve) => {
+        wss.close(() => {
+          server.close(() => resolve());
+        });
+      }),
+  };
+}
+
+function sendJson(res: http.ServerResponse, status: number, body: unknown): void {
+  res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
+  res.end(JSON.stringify(body));
+}
+
+async function readBodyJson<T>(req: http.IncomingMessage): Promise<T | null> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.length;
+    if (total > 2_000_000) return null;
+    chunks.push(buf);
+  }
+  if (chunks.length === 0) return null;
+  try {
+    return JSON.parse(Buffer.concat(chunks).toString("utf8")) as T;
+  } catch {
+    return null;
+  }
+}
+
+function serveStatic(distDir: string, reqPath: string, res: http.ServerResponse): void {
+  if (!fs.existsSync(distDir)) {
+    res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
+    res.end("Kandl Hub is running. Build apps/web or run Vite dev server on :5173.");
+    return;
+  }
+  const safePath = path.normalize(reqPath === "/" ? "/index.html" : reqPath).replace(/^(\.\.[/\\])+/, "");
+  let filePath = path.join(distDir, safePath);
+  if (!filePath.startsWith(distDir) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+    filePath = path.join(distDir, "index.html");
+  }
+  const ext = path.extname(filePath);
+  res.writeHead(200, { "Content-Type": MIME_TYPES[ext] || "application/octet-stream" });
+  fs.createReadStream(filePath).pipe(res);
+}

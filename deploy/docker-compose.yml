@@ -1,0 +1,37 @@
+services:
+  kandl-hub:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    container_name: kandl-hub
+    restart: unless-stopped
+    env_file:
+      - ../.env
+    environment:
+      - DATA_DIR=/data
+      - BRIDGE_HOST=0.0.0.0
+    ports:
+      - "127.0.0.1:3000:3000"
+      # Keep TCP bridge on localhost or WireGuard/SSH tunnel unless firewall-restricted
+      - "127.0.0.1:18080:18080"
+    volumes:
+      - kandl_data:/data
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: kandl-caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      - kandl-hub
+
+volumes:
+  kandl_data:
+  caddy_data:
+  caddy_config:

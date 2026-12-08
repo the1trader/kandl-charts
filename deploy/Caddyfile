@@ -1,0 +1,4 @@
+# Replace charts.yourdomain.com with your domain (A record pointing to VPS IP)
+charts.yourdomain.com {
+    reverse_proxy kandl-hub:3000
+}
