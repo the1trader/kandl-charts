@@ -54,11 +54,21 @@ string UpperStr(string s) {
    return s;
 }
 
+// Return true if the broker symbol is streaming a live price (bid>0 && ask>0).
+// On a given Exness account, symbols from OTHER account types exist in the list
+// but do NOT stream ticks — this liveness check lets us pick the account's own
+// symbol (e.g. XAUUSDz on Zero) instead of a stale twin (e.g. XAUUSD on Standard).
+bool IsLive(const string symbol) {
+   MqlTick t;
+   if (!SymbolInfoTick(symbol, t)) return false;
+   return (t.bid > 0 && t.ask > 0);
+}
+
 // Resolve canonical symbol (e.g. XAUUSD) to broker symbol (e.g. XAUUSDz on Exness Zero)
 string ResolveBrokerSymbol(const string canonical) {
    string target = UpperStr(canonical);
-   // 1. Direct & common Exness suffixes first
-   string candidates[7];
+   // 1. Direct & common Exness suffixes first, preferring the one with a live tick
+   string candidates[8];
    candidates[0] = canonical;
    candidates[1] = canonical + "z";
    candidates[2] = canonical + "m";
@@ -66,15 +76,17 @@ string ResolveBrokerSymbol(const string canonical) {
    candidates[4] = canonical + ".a";
    candidates[5] = canonical + "_i";
    candidates[6] = canonical + ".raw";
+   candidates[7] = canonical + "v";
 
    int totalAll = SymbolsTotal(false);
-   for (int c = 0; c < 7; c++) {
+   string firstExisting = "";
+   for (int c = 0; c < 8; c++) {
       for (int i = 0; i < totalAll; i++) {
          string name = SymbolName(i, false);
-         if (UpperStr(name) == UpperStr(candidates[c])) {
-            SymbolSelect(name, true);
-            return name;
-         }
+         if (UpperStr(name) != UpperStr(candidates[c])) continue;
+         SymbolSelect(name, true);
+         if (firstExisting == "") firstExisting = name;
+         if (IsLive(name)) return name;
       }
    }
 
@@ -101,8 +113,29 @@ string ResolveBrokerSymbol(const string canonical) {
    }
    if (best != "") {
       SymbolSelect(best, true);
+      return best;
    }
-   return best;
+   return firstExisting;
+}
+
+// Write the full broker symbol list to MQL5/Files/kandl_symbols.txt so the
+// exact Exness naming (and any wrong mapping) can be inspected from disk.
+void DumpAllSymbols() {
+   int total = SymbolsTotal(false);
+   int h = FileOpen("kandl_symbols.txt", FILE_WRITE | FILE_TXT | FILE_ANSI);
+   if (h == INVALID_HANDLE) {
+      Print("[KandlBridge] Could not open kandl_symbols.txt for writing");
+      return;
+   }
+   FileWrite(h, "KandlBridge symbol dump");
+   FileWrite(h, StringFormat("Server: %s", AccountInfoString(ACCOUNT_SERVER)));
+   FileWrite(h, StringFormat("Login: %I64d", AccountInfoInteger(ACCOUNT_LOGIN)));
+   FileWrite(h, StringFormat("Total symbols: %d", total));
+   for (int i = 0; i < total; i++) {
+      FileWrite(h, StringFormat("%d: %s", i, SymbolName(i, false)));
+   }
+   FileClose(h);
+   PrintFormat("[KandlBridge] Dumped %d symbols to MQL5/Files/kandl_symbols.txt", total);
 }
 
 void InitSymbols() {
@@ -418,6 +451,7 @@ void PollTicks() {
 //| Lifecycle                                                        |
 //+------------------------------------------------------------------+
 int OnInit() {
+   DumpAllSymbols();
    InitSymbols();
    EventSetMillisecondTimer(MathMax(50, InpPollMs));
    ConnectBridge();
