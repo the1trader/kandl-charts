@@ -3,7 +3,6 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { WebSocketServer } from "ws";
-import type { TcpBridgeServer } from "./bridge/tcpBridge.ts";
 import type { HubConfig } from "./config.ts";
 import type { InstrumentRegistry } from "./instruments.ts";
 import type { AlertEngine } from "./services/alertEngine.ts";
@@ -24,6 +23,19 @@ const MIME_TYPES: Record<string, string> = {
   ".woff2": "font/woff2",
 };
 
+export interface FeedStatusProvider {
+  getStatus(): {
+    connected: boolean;
+    server?: string;
+    account?: number;
+    company?: string;
+    lastTickAt: number | null;
+    lastHeartbeatAt: number | null;
+  };
+  /** Ask MT5 for more history. No-op for transports without a request channel. */
+  requestHistory(symbol: string, tf: Timeframe, count?: number, toSec?: number): boolean;
+}
+
 export interface HubServerDeps {
   config: HubConfig;
   registry: InstrumentRegistry;
@@ -31,7 +43,7 @@ export interface HubServerDeps {
   aggregator: BarAggregator;
   bus: FanoutBus;
   alerts: AlertEngine;
-  bridge: TcpBridgeServer;
+  bridge: FeedStatusProvider;
   getFeedSource: () => "exness-mt5" | "simulated" | "disconnected";
 }
 

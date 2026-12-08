@@ -4,9 +4,32 @@ Self-hosted real-time charting terminal built on TradingView Lightweight Charts�
 
 ## Architecture
 
-1. **MT5 Bridge EA (`mt5/KandlBridge.mq5`)** — Runs inside MetaTrader 5 (Mac Wine for dev, Linux Wine+Xvfb or Windows x86 node for 24/7 prod). Auto-resolves broker suffixes (`XAUUSDz` on Exness Zero, `XAUUSDm`, etc.) and streams ticks + historical bars over a single authenticated TCP NDJSON socket.
+1. **MT5 Bridge EA (`mt5/KandlBridge.mq5`)** — Runs inside MetaTrader 5 (Mac Wine for dev, Linux Wine+Xvfb or Windows x86 node for 24/7 prod). Auto-resolves broker suffixes (`XAUUSDz` on Exness Zero, `XAUUSDm`, etc.) and publishes ticks + historical bars for the Hub to read. It is **read-only** — it never calls any trade function, so it is safe on an **investor (read-only) login**.
 2. **Fan-Out Hub (`apps/hub`)** — Node.js + TypeScript + built-in SQLite (`WAL`). Aggregates ticks into `1m`–`1w` OHLC candles, paginates history, fans out quotes/bars to N browser/mobile clients over `/ws/market`, persists drawings/templates via `/api/storage/*`, and fires 24/7 Telegram alerts whenever price crosses an alert-enabled chart drawing or price alert.
 3. **Web Terminal (`apps/web`)** — Custom `OpenChartsAdapter` (`src/adapter/kandl-hub.ts`) wired into Lightweight Charts v4 with drawing tools, indicators, watchlist, and Telegram alert management.
+
+### Bridge transports
+
+Investor / read-only MT5 logins are **not allowed to call `Socket*`** — the
+terminal returns `4014 ERR_FUNCTION_NOT_ALLOWED`. Two transports are supported:
+
+| `BRIDGE_TRANSPORT` | How it works | Needs |
+|---|---|---|
+| `file` (default) | EA writes `kandl_status.txt`, `kandl_quotes.txt` and `kandl_hist_<SYM>_<TF>.csv` into `MQL5/Files`; the Hub tails them | Read-only login ✅ |
+| `tcp` | EA opens a TCP socket to the Hub (`BRIDGE_PORT`) and streams NDJSON | Trading-enabled login + "Allow DLL imports" |
+
+The file transport publishes:
+
+```
+kandl_status.txt           account / server / symbol mapping (rewritten periodically)
+kandl_quotes.txt           SYMBOL|bid|ask|time_msc          (rewritten on every tick)
+kandl_hist_<SYM>_<TF>.csv  time,open,high,low,close,volume   (oldest first)
+kandl_symbols.txt          full broker symbol list (diagnostics)
+```
+
+The Hub locates `MQL5/Files` automatically inside the macOS Wine bottle; set
+`BRIDGE_FILE_DIR` on a VPS / Windows host.
+
 
 ## Quick Start on Mac
 

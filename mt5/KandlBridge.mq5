@@ -7,13 +7,14 @@
 #property version   "1.00"
 #property strict
 
-input string   InpHubHost         = "127.0.0.1"; // Hub TCP Host
-input int      InpHubPort         = 18080;       // Hub TCP Port
+input string   InpHubHost         = "127.0.0.1"; // (unused, file transport)
+input int      InpHubPort         = 18080;       // (unused, file transport)
 input string   InpBridgeToken     = "change-me-local-bridge-token"; // Auth Token (match .env BRIDGE_TOKEN)
 input string   InpSymbols         = "XAUUSD,XAGUSD,EURUSD,GBPUSD,EURJPY,GBPJPY"; // Canonical Symbols
 input int      InpPollMs          = 100;         // Tick Poll Interval (ms)
 input int      InpInitialBars     = 500;         // Initial Bars per TF on Connect
-input int      InpReconnectSec    = 5;           // Reconnect Delay (sec)
+input int      InpReconnectSec    = 5;           // (unused, file transport)
+input int      InpHistoryRefreshSec = 300;       // History republish interval (sec)
 
 struct SymbolSlot {
    string canonical;
@@ -28,23 +29,14 @@ struct SymbolSlot {
 };
 
 SymbolSlot g_slots[];
-int        g_sock = INVALID_HANDLE;
-bool       g_connected = false;
+bool       g_connected = true;   // file transport: always "live" once attached
 datetime   g_lastConnectAttempt = 0;
 datetime   g_lastHeartbeat = 0;
-string     g_rxBuffer = "";
 bool       g_initialSent = false;
 
 //+------------------------------------------------------------------+
 //| Helpers                                                          |
 //+------------------------------------------------------------------+
-string JsonEscape(const string s) {
-   string out = s;
-   StringReplace(out, "\\", "\\\\");
-   StringReplace(out, "\"", "\\\"");
-   return out;
-}
-
 bool IsAlphaNum(ushort c) {
    return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
 }
@@ -171,91 +163,63 @@ void InitSymbols() {
    }
 }
 
-bool SendLine(const string line) {
-   if (!g_connected || g_sock == INVALID_HANDLE) return false;
-   string msg = line + "\n";
-   uchar buf[];
-   int len = StringToCharArray(msg, buf, 0, WHOLE_ARRAY, CP_UTF8);
-   if (len <= 1) return false;
-   // Exclude trailing NUL byte
-   int bytesToSend = len - 1;
-   int sent = SocketSend(g_sock, buf, bytesToSend);
-   if (sent <= 0) {
-      PrintFormat("[KandlBridge] SocketSend failed (%d), closing", GetLastError());
-      CloseBridge();
+//+------------------------------------------------------------------+
+//| File transport                                                   |
+//|                                                                  |
+//| Investor (read-only) logins are NOT allowed to call Socket*  —    |
+//| the terminal returns error 4014 (ERR_FUNCTION_NOT_ALLOWED).      |
+//| Reading market data and writing files is still permitted, so we   |
+//| publish quotes/history into MQL5/Files and let the Kandl Hub      |
+//| tail them. Nothing here can trade; the terminal stays read-only.  |
+//+------------------------------------------------------------------+
+bool WriteTextFile(const string name, const string content) {
+   int h = FileOpen(name, FILE_WRITE | FILE_TXT | FILE_ANSI);
+   if (h == INVALID_HANDLE) {
+      PrintFormat("[KandlBridge] FileOpen(%s) failed: %d", name, GetLastError());
       return false;
    }
+   FileWriteString(h, content);
+   FileClose(h);
    return true;
 }
 
-void CloseBridge() {
-   if (g_sock != INVALID_HANDLE) {
-      SocketClose(g_sock);
-      g_sock = INVALID_HANDLE;
-   }
-   g_connected = false;
-   g_initialSent = false;
-   g_rxBuffer = "";
-}
-
-bool ConnectBridge() {
-   datetime now = TimeLocal();
-   if (now - g_lastConnectAttempt < InpReconnectSec) return false;
-   g_lastConnectAttempt = now;
-
-   CloseBridge();
-   g_sock = SocketCreate();
-   if (g_sock == INVALID_HANDLE) {
-      PrintFormat("[KandlBridge] SocketCreate failed: %d", GetLastError());
-      return false;
-   }
-
-   if (!SocketConnect(g_sock, InpHubHost, InpHubPort, 2000)) {
-      int err = GetLastError();
-      PrintFormat("[KandlBridge] Connect to %s:%d failed (err=%d)", InpHubHost, InpHubPort, err);
-      SocketClose(g_sock);
-      g_sock = INVALID_HANDLE;
-      return false;
-   }
-
-   g_connected = true;
-   g_lastHeartbeat = TimeLocal();
-   PrintFormat("[KandlBridge] Connected to Hub %s:%d", InpHubHost, InpHubPort);
-   SendHello();
-   return true;
-}
-
-void SendHello() {
-   string server = AccountInfoString(ACCOUNT_SERVER);
-   long login = AccountInfoInteger(ACCOUNT_LOGIN);
-   string company = AccountInfoString(ACCOUNT_COMPANY);
-
-   string symsJson = "[";
-   int count = 0;
+void WriteStatusFile() {
+   string s = "";
+   s += StringFormat("account=%I64d\n", AccountInfoInteger(ACCOUNT_LOGIN));
+   s += StringFormat("server=%s\n", AccountInfoString(ACCOUNT_SERVER));
+   s += StringFormat("company=%s\n", AccountInfoString(ACCOUNT_COMPANY));
+   s += StringFormat("updated=%I64d\n", (long)TimeLocal());
+   s += StringFormat("terminal=%I64d\n", (long)TimeCurrent());
+   s += StringFormat("tradeAllowed=%d\n", (int)AccountInfoInteger(ACCOUNT_TRADE_ALLOWED));
    for (int i = 0; i < ArraySize(g_slots); i++) {
       if (!g_slots[i].resolved) continue;
-      if (count > 0) symsJson += ",";
-      symsJson += StringFormat(
-         "{\"symbol\":\"%s\",\"brokerSymbol\":\"%s\",\"digits\":%d,\"tickSize\":%.10g,\"contractSize\":%.10g}",
-         JsonEscape(g_slots[i].canonical),
-         JsonEscape(g_slots[i].broker),
+      s += StringFormat("symbol=%s|%s|%d|%.10g|%.10g\n",
+         g_slots[i].canonical,
+         g_slots[i].broker,
          g_slots[i].digits,
          g_slots[i].tickSize,
-         g_slots[i].contractSize
-      );
-      count++;
+         g_slots[i].contractSize);
    }
-   symsJson += "]";
+   WriteTextFile("kandl_status.txt", s);
+}
 
-   string payload = StringFormat(
-      "{\"type\":\"hello\",\"token\":\"%s\",\"account\":%I64d,\"server\":\"%s\",\"company\":\"%s\",\"symbols\":%s}",
-      JsonEscape(InpBridgeToken),
-      login,
-      JsonEscape(server),
-      JsonEscape(company),
-      symsJson
-   );
-   SendLine(payload);
+// Overwrite the quote snapshot. Lines: SYMBOL|bid|ask|time_msc
+void WriteQuotesFile() {
+   string s = "";
+   int live = 0;
+   for (int i = 0; i < ArraySize(g_slots); i++) {
+      if (!g_slots[i].resolved) continue;
+      MqlTick t;
+      if (!SymbolInfoTick(g_slots[i].broker, t)) continue;
+      if (t.bid <= 0 || t.ask <= 0) continue;
+      s += StringFormat("%s|%s|%s|%I64d\n",
+         g_slots[i].canonical,
+         DoubleToString(t.bid, g_slots[i].digits),
+         DoubleToString(t.ask, g_slots[i].digits),
+         (long)t.time_msc);
+      live++;
+   }
+   if (live > 0) WriteTextFile("kandl_quotes.txt", s);
 }
 
 ENUM_TIMEFRAMES ParseTf(const string tf) {
@@ -278,12 +242,14 @@ int FindSlotByCanonical(const string canonical) {
    return -1;
 }
 
-void SendHistoryBars(const string canonical, const string tfStr, int count, long toSec, const string reqId) {
+// Write one OHLC file per symbol/timeframe: kandl_hist_<SYMBOL>_<TF>.csv
+// Row format: time,open,high,low,close,volume  (oldest first)
+bool WriteHistoryFile(const string canonical, const string tfStr, int count) {
    int idx = FindSlotByCanonical(canonical);
-   if (idx < 0 || !g_slots[idx].resolved) return;
+   if (idx < 0 || !g_slots[idx].resolved) return false;
 
    ENUM_TIMEFRAMES tf = ParseTf(tfStr);
-   if (tf == PERIOD_CURRENT) return;
+   if (tf == PERIOD_CURRENT) return false;
 
    string broker = g_slots[idx].broker;
    int digits = g_slots[idx].digits;
@@ -292,133 +258,55 @@ void SendHistoryBars(const string canonical, const string tfStr, int count, long
 
    MqlRates rates[];
    ArraySetAsSeries(rates, false); // oldest first
-   int copied = 0;
-   if (toSec > 0) {
-      copied = CopyRates(broker, tf, (datetime)toSec, count, rates);
-   } else {
-      copied = CopyRates(broker, tf, 0, count, rates);
-   }
-
+   int copied = CopyRates(broker, tf, 0, count, rates);
    if (copied <= 0) {
-      int err = GetLastError();
-      PrintFormat("[KandlBridge] CopyRates(%s, %s) returned %d (err=%d)", broker, tfStr, copied, err);
-      return;
+      PrintFormat("[KandlBridge] CopyRates(%s, %s) returned %d (err=%d)",
+                  broker, tfStr, copied, GetLastError());
+      return false;
    }
 
-   // Send in chunks of 250 bars so JSON lines stay compact
-   int chunk = 250;
-   for (int start = 0; start < copied; start += chunk) {
-      int end = MathMin(copied, start + chunk);
-      string barsJson = "[";
-      for (int i = start; i < end; i++) {
-         if (i > start) barsJson += ",";
-         barsJson += StringFormat(
-            "[%I64d,%s,%s,%s,%s,%I64d]",
-            (long)rates[i].time,
-            DoubleToString(rates[i].open, digits),
-            DoubleToString(rates[i].high, digits),
-            DoubleToString(rates[i].low, digits),
-            DoubleToString(rates[i].close, digits),
-            (long)rates[i].tick_volume
-         );
-      }
-      barsJson += "]";
-
-      string msg = StringFormat(
-         "{\"type\":\"bars\",\"symbol\":\"%s\",\"tf\":\"%s\",\"reqId\":\"%s\",\"final\":%s,\"bars\":%s}",
-         JsonEscape(canonical),
-         JsonEscape(tfStr),
-         JsonEscape(reqId),
-         (end >= copied ? "true" : "false"),
-         barsJson
-      );
-      if (!SendLine(msg)) return;
+   string name = StringFormat("kandl_hist_%s_%s.csv", canonical, tfStr);
+   int h = FileOpen(name, FILE_WRITE | FILE_TXT | FILE_ANSI);
+   if (h == INVALID_HANDLE) {
+      PrintFormat("[KandlBridge] FileOpen(%s) failed: %d", name, GetLastError());
+      return false;
    }
+   for (int i = 0; i < copied; i++) {
+      FileWriteString(h, StringFormat("%I64d,%s,%s,%s,%s,%I64d\n",
+         (long)rates[i].time,
+         DoubleToString(rates[i].open, digits),
+         DoubleToString(rates[i].high, digits),
+         DoubleToString(rates[i].low, digits),
+         DoubleToString(rates[i].close, digits),
+         (long)rates[i].tick_volume));
+   }
+   FileClose(h);
+   return true;
 }
 
-void SendInitialHistory() {
-   if (g_initialSent || !g_connected) return;
-   g_initialSent = true;
+void WriteAllHistory() {
    string tfs[8] = {"1m", "5m", "15m", "30m", "1h", "4h", "1d", "1w"};
+   int written = 0;
    for (int i = 0; i < ArraySize(g_slots); i++) {
       if (!g_slots[i].resolved) continue;
       for (int t = 0; t < 8; t++) {
-         SendHistoryBars(g_slots[i].canonical, tfs[t], InpInitialBars, 0, "init");
+         if (WriteHistoryFile(g_slots[i].canonical, tfs[t], InpInitialBars)) written++;
       }
    }
-   Print("[KandlBridge] Initial multi-TF history pushed to Hub.");
+   PrintFormat("[KandlBridge] Published %d history files to MQL5/Files.", written);
 }
 
-string ExtractJsonString(const string json, const string key) {
-   string pat = "\"" + key + "\":\"";
-   int p = StringFind(json, pat);
-   if (p < 0) return "";
-   p += StringLen(pat);
-   int q = StringFind(json, "\"", p);
-   if (q < 0) return "";
-   return StringSubstr(json, p, q - p);
+void SendInitialHistory() {
+   if (g_initialSent) return;
+   g_initialSent = true;
+   WriteStatusFile();
+   WriteAllHistory();
+   WriteQuotesFile();
 }
 
-long ExtractJsonLong(const string json, const string key, long defVal = 0) {
-   string pat = "\"" + key + "\":";
-   int p = StringFind(json, pat);
-   if (p < 0) return defVal;
-   p += StringLen(pat);
-   string num = "";
-   int len = StringLen(json);
-   while (p < len) {
-      ushort c = StringGetCharacter(json, p);
-      if ((c >= '0' && c <= '9') || c == '-') {
-         num += ShortToString(c);
-         p++;
-      } else if (c == ' ') {
-         p++;
-      } else {
-         break;
-      }
-   }
-   if (num == "") return defVal;
-   return StringToInteger(num);
-}
-
-void HandleIncomingLine(const string line) {
-   if (line == "") return;
-   string msgType = ExtractJsonString(line, "type");
-   if (msgType == "history") {
-      string sym = ExtractJsonString(line, "symbol");
-      string tf = ExtractJsonString(line, "tf");
-      string reqId = ExtractJsonString(line, "reqId");
-      int count = (int)ExtractJsonLong(line, "count", 500);
-      long toSec = ExtractJsonLong(line, "toSec", 0);
-      SendHistoryBars(sym, tf, count, toSec, reqId);
-   } else if (msgType == "ping") {
-      SendLine("{\"type\":\"pong\"}");
-   }
-}
-
-void PollIncoming() {
-   if (!g_connected || g_sock == INVALID_HANDLE) return;
-   uint readable = SocketIsReadable(g_sock);
-   if (readable == 0) return;
-
-   uchar buf[];
-   ArrayResize(buf, MathMin((int)readable, 8192));
-   int r = SocketRead(g_sock, buf, ArraySize(buf), 10);
-   if (r <= 0) return;
-
-   g_rxBuffer += CharArrayToString(buf, 0, r, CP_UTF8);
-   int nl = StringFind(g_rxBuffer, "\n");
-   while (nl >= 0) {
-      string line = StringSubstr(g_rxBuffer, 0, nl);
-      StringTrimRight(line);
-      g_rxBuffer = StringSubstr(g_rxBuffer, nl + 1);
-      HandleIncomingLine(line);
-      nl = StringFind(g_rxBuffer, "\n");
-   }
-}
-
-void PollTicks() {
-   if (!g_connected) return;
+// Returns true when at least one symbol produced a fresh tick.
+bool PollTicks() {
+   bool changed = false;
    for (int i = 0; i < ArraySize(g_slots); i++) {
       if (!g_slots[i].resolved) continue;
       MqlTick tick;
@@ -434,17 +322,9 @@ void PollTicks() {
       g_slots[i].lastBid = tick.bid;
       g_slots[i].lastAsk = tick.ask;
       g_slots[i].lastTimeMsc = tick.time_msc;
-
-      int d = g_slots[i].digits;
-      string msg = StringFormat(
-         "{\"type\":\"tick\",\"symbol\":\"%s\",\"bid\":%s,\"ask\":%s,\"ts\":%I64d}",
-         JsonEscape(g_slots[i].canonical),
-         DoubleToString(tick.bid, d),
-         DoubleToString(tick.ask, d),
-         (long)tick.time_msc
-      );
-      if (!SendLine(msg)) return;
+      changed = true;
    }
+   return changed;
 }
 
 //+------------------------------------------------------------------+
@@ -454,43 +334,34 @@ int OnInit() {
    DumpAllSymbols();
    InitSymbols();
    EventSetMillisecondTimer(MathMax(50, InpPollMs));
-   ConnectBridge();
-   if (g_connected) {
-      SendInitialHistory();
-   }
+   PrintFormat("[KandlBridge] File transport active (investor-safe, no sockets).");
+   SendInitialHistory();
    return(INIT_SUCCEEDED);
 }
 
 void OnDeinit(const int reason) {
    EventKillTimer();
-   CloseBridge();
+   WriteStatusFile();
 }
 
 void OnTick() {
-   if (g_connected) {
-      PollTicks();
+   if (PollTicks()) {
+      WriteQuotesFile();
    }
 }
 
 void OnTimer() {
-   if (!g_connected) {
-      if (ConnectBridge()) {
-         SendInitialHistory();
-      }
-      return;
+   if (PollTicks()) {
+      WriteQuotesFile();
    }
-
-   PollIncoming();
-   PollTicks();
 
    datetime now = TimeLocal();
-   if (now - g_lastHeartbeat >= 5) {
+   // Refresh history + status every InpHistoryRefreshSec so gaps are healed.
+   if (now - g_lastHeartbeat >= MathMax(30, InpHistoryRefreshSec)) {
       g_lastHeartbeat = now;
-      SendLine(StringFormat(
-         "{\"type\":\"heartbeat\",\"account\":%I64d,\"ts\":%I64d}",
-         AccountInfoInteger(ACCOUNT_LOGIN),
-         (long)TimeCurrent() * 1000
-      ));
+      WriteStatusFile();
+      WriteAllHistory();
    }
+   g_connected = true;
 }
 //+------------------------------------------------------------------+

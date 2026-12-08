@@ -23,6 +23,8 @@ function makeConfig(dataDir: string, overrides?: Partial<HubConfig>): HubConfig 
     symbols: ["XAUUSD", "XAGUSD", "EURUSD", "GBPUSD", "EURJPY", "GBPJPY"],
     dataDir,
     webDistDir: path.join(dataDir, "dist"),
+    bridgeFileDir: path.join(dataDir, "mt5-files"),
+    bridgeTransport: "tcp",
     accessTokens: new Set(),
     telegramBotToken: "",
     telegramChatId: "",

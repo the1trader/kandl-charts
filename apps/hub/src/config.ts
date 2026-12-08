@@ -1,4 +1,5 @@
 import path from "node:path";
+import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import dotenv from "dotenv";
 
@@ -19,6 +20,10 @@ export interface HubConfig {
   symbols: string[];
   dataDir: string;
   webDistDir: string;
+  /** Directory the MT5 EA publishes kandl_*.txt/csv files into (MQL5/Files). */
+  bridgeFileDir: string;
+  /** Preferred feed transport. `file` works on read-only/investor logins. */
+  bridgeTransport: "file" | "tcp";
   accessTokens: Set<string>;
   telegramBotToken: string;
   telegramChatId: string;
@@ -31,6 +36,31 @@ function parseList(raw: string | undefined, fallback: string[]): string[] {
     .split(",")
     .map((s) => s.trim().toUpperCase())
     .filter(Boolean);
+}
+
+/**
+ * Locate MetaTrader 5's `MQL5/Files` sandbox — the only directory the EA is
+ * allowed to write to. MT5 on macOS runs inside a Wine bottle under
+ * `~/Library/Application Support/net.metaquotes.wine.metatrader5`.
+ * `BRIDGE_FILE_DIR` overrides this (use it on a VPS/Windows host).
+ */
+function resolveBridgeFileDir(repoRoot: string): string {
+  const override = process.env.BRIDGE_FILE_DIR?.trim();
+  if (override) {
+    return path.isAbsolute(override) ? override : path.resolve(repoRoot, override);
+  }
+  const home = process.env.HOME || "";
+  const candidates = [
+    path.join(
+      home,
+      "Library/Application Support/net.metaquotes.wine.metatrader5/drive_c/Program Files/MetaTrader 5/MQL5/Files",
+    ),
+    path.join(home, "Library/Application Support/net.metaquotes.wine.metatrader5/drive_c/users/user/AppData/Roaming/MetaQuotes/Terminal/Common/Files"),
+  ];
+  for (const dir of candidates) {
+    if (fs.existsSync(dir)) return dir;
+  }
+  return candidates[0]!;
 }
 
 export function loadConfig(): HubConfig {
@@ -64,6 +94,8 @@ export function loadConfig(): HubConfig {
     ]),
     dataDir,
     webDistDir: path.join(repoRoot, "apps", "web", "dist"),
+    bridgeFileDir: resolveBridgeFileDir(repoRoot),
+    bridgeTransport: process.env.BRIDGE_TRANSPORT?.trim().toLowerCase() === "tcp" ? "tcp" : "file",
     accessTokens,
     telegramBotToken: process.env.TELEGRAM_BOT_TOKEN?.trim() || "",
     telegramChatId: process.env.TELEGRAM_CHAT_ID?.trim() || "",
