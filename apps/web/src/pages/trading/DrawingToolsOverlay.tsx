@@ -630,6 +630,14 @@ function StyleTools({
   );
 }
 
+type SettingsTab = "style" | "coordinates" | "visibility";
+
+const SETTINGS_TABS: Array<{ id: SettingsTab; label: string }> = [
+  { id: "style", label: "Style" },
+  { id: "coordinates", label: "Coordinates" },
+  { id: "visibility", label: "Visibility" },
+];
+
 export function DrawingSettingsDialog({
   drawing,
   currentTf,
@@ -640,68 +648,98 @@ export function DrawingSettingsDialog({
   const patch = (p: Partial<DrawingLine>) => onUpdate({ ...drawing, ...p });
   const drag = useDragOffset();
   const isText = drawing.type === "text";
+  const [tab, setTab] = useState<SettingsTab>("style");
+
   return (
     <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/40">
       <div
         className={cn(
-          "rounded-lg bg-card border border-border shadow-2xl p-3 space-y-3",
-          isText ? "w-80" : "w-64",
+          "rounded-lg bg-card border border-border shadow-2xl",
+          isText ? "w-[340px]" : "w-72",
         )}
         style={drag.style}
       >
+        {/* Title bar — draggable, like TradingView's object settings window */}
         <div
           onPointerDown={drag.onPointerDown}
-          className="flex cursor-grab select-none items-center justify-between active:cursor-grabbing"
+          className="flex cursor-grab select-none items-center justify-between border-b border-border px-3 py-2 active:cursor-grabbing"
         >
           <span className="flex items-center gap-1.5 text-sm font-semibold capitalize">
             <GripVertical className="h-3.5 w-3.5 text-muted-foreground/60" />
-            {drawing.type} settings
+            {drawing.type.replace(/-/g, " ")} settings
           </span>
           <button
             type="button"
             onClick={onClose}
-            className="p-1 rounded hover:bg-secondary text-muted-foreground"
+            aria-label="Close"
+            className="rounded p-1 text-muted-foreground hover:bg-secondary"
           >
             <X className="h-3.5 w-3.5" />
           </button>
         </div>
 
-        {isText ? (
-          <TextSettings drawing={drawing} patch={patch} />
-        ) : (
-          <LineStyleSection drawing={drawing} patch={patch} />
-        )}
+        {/* Tabs — Style / Coordinates / Visibility, matching TradingView */}
+        <div role="tablist" className="flex gap-0.5 border-b border-border px-2 pt-1.5">
+          {SETTINGS_TABS.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              role="tab"
+              aria-selected={tab === t.id}
+              onClick={() => setTab(t.id)}
+              className={cn(
+                "rounded-t px-2.5 py-1.5 text-xs font-medium transition-colors",
+                tab === t.id
+                  ? "bg-secondary text-foreground"
+                  : "text-muted-foreground hover:text-foreground",
+              )}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
 
-        <div className="pt-1 border-t border-border/60" />
-        <CoordinateInputs drawing={drawing} patch={patch} />
+        <div className="space-y-2.5 px-3 py-3">
+          {tab === "style" &&
+            (isText ? (
+              <TextSettings drawing={drawing} patch={patch} />
+            ) : (
+              <LineStyleSection drawing={drawing} patch={patch} />
+            ))}
 
-        <SettingsRow label="Visibility">
-          <select
-            value={drawing.visibility === "tf" ? "tf" : "all"}
-            onChange={(e) =>
-              patch(
-                e.target.value === "tf"
-                  ? { visibility: "tf", createdTf: drawing.createdTf ?? currentTf }
-                  : { visibility: "all" },
-              )
-            }
-            className="bg-secondary text-xs rounded px-1.5 py-1 border border-border"
-          >
-            <option value="all">All timeframes</option>
-            <option value="tf">Only {drawing.createdTf ?? currentTf}</option>
-          </select>
-        </SettingsRow>
+          {tab === "coordinates" && <CoordinateInputs drawing={drawing} patch={patch} />}
 
-        <StyleTools drawing={drawing} patch={patch} />
+          {tab === "visibility" && (
+            <>
+              <SettingsRow label="Timeframes">
+                <select
+                  value={drawing.visibility === "tf" ? "tf" : "all"}
+                  onChange={(e) =>
+                    patch(
+                      e.target.value === "tf"
+                        ? { visibility: "tf", createdTf: drawing.createdTf ?? currentTf }
+                        : { visibility: "all" },
+                    )
+                  }
+                  className="rounded border border-border bg-secondary px-1.5 py-1 text-xs"
+                >
+                  <option value="all">All timeframes</option>
+                  <option value="tf">Only {drawing.createdTf ?? currentTf}</option>
+                </select>
+              </SettingsRow>
+              <StyleTools drawing={drawing} patch={patch} />
+            </>
+          )}
+        </div>
 
-        <div className="flex items-center justify-between pt-1 border-t border-border">
+        <div className="flex items-center justify-between border-t border-border px-3 py-2">
           <button
             type="button"
             onClick={() => {
               onRemove();
               onClose();
             }}
-            className="flex items-center gap-1.5 px-2 py-1 rounded text-xs text-[#f23645] hover:bg-[#f23645]/10"
+            className="flex items-center gap-1.5 rounded px-2 py-1 text-xs text-[#f23645] hover:bg-[#f23645]/10"
           >
             <Trash2 className="h-3 w-3" />
             Delete
@@ -709,9 +747,9 @@ export function DrawingSettingsDialog({
           <button
             type="button"
             onClick={onClose}
-            className="px-3 py-1 rounded text-xs bg-primary text-primary-foreground hover:opacity-90"
+            className="rounded bg-primary px-3 py-1 text-xs text-primary-foreground hover:opacity-90"
           >
-            Done
+            OK
           </button>
         </div>
       </div>

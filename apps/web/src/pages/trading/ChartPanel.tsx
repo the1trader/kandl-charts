@@ -26,7 +26,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { useChartPreferences } from "../../hooks/useChartPreferences.ts";
+import { updateChartPreferences, useChartPreferences } from "../../hooks/useChartPreferences.ts";
 import { BandsIndicator } from "../../lib/chart-plugins/bands-indicator/bands-indicator.ts";
 import { DeltaTooltipPrimitive } from "../../lib/chart-plugins/delta-tooltip/delta-tooltip.ts";
 import {
@@ -1202,6 +1202,14 @@ export function ChartPanel({
   const [showObjectTree, setShowObjectTree] = useState(false);
   const [contextMenu, setContextMenu] = useState<{ id: string; x: number; y: number } | null>(null);
 
+  // Magnet cycling from the left rail (none → weak → strong), persisted with
+  // the rest of the chart preferences.
+  const onCycleMagnet = useCallback(() => {
+    const order: MagnetMode[] = ["none", "weak", "strong"];
+    const next = order[(order.indexOf(magnetMode) + 1) % order.length] ?? "none";
+    updateChartPreferences({ magnetMode: next, drawingMagnet: next !== "none" });
+  }, [magnetMode]);
+
   // ── Chart-wide context menu + settings dialog ──
   // When a right-click lands on a drawing the DrawingToolsManager opens the
   // drawing menu and sets this flag synchronously (native listeners fire before
@@ -2115,8 +2123,17 @@ export function ChartPanel({
       {/* Chart container — cursor is managed imperatively by DrawingToolsManager */}
       <div ref={containerRef} className="w-full h-full" onContextMenu={handleChartContextMenu} />
 
-      {/* Left vertical tool rail (TradingView-style grouped flyouts) */}
-      <DrawingToolRail drawingTool={drawingTool} onDrawingTool={(t) => onDrawingToolSelect?.(t)} />
+      {/* Left tool rail — docked to the chart edge, vertically centred, exactly
+          where TradingView puts it. Flyouts open to the right on hover. */}
+      <DrawingToolRail
+        drawingTool={drawingTool}
+        onDrawingTool={(t) => onDrawingToolSelect?.(t)}
+        magnetMode={magnetMode}
+        onCycleMagnet={onCycleMagnet}
+        drawingCount={visibleDrawings.length}
+        onOpenObjectTree={() => setShowObjectTree(true)}
+        onClearDrawings={onClearDrawings}
+      />
     </div>
   );
 }
