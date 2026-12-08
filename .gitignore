@@ -18,3 +18,4 @@ data/
 *.log
 *.ex5
 .DS_Store
+.vercel
