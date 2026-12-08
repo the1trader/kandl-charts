@@ -328,9 +328,9 @@ export function ChartToolbar({
 
       <div className="h-4 border-l border-border mx-1 hidden md:block" />
 
-      {/* Indicators */}
+      {/* Indicators — visible at every width (toolbar scrolls horizontally) */}
       {
-        <div className="relative hidden md:block">
+        <div className="relative shrink-0">
           <button
             onClick={onToggleIndicatorMenu}
             className={cn(
@@ -373,24 +373,26 @@ export function ChartToolbar({
         </div>
       }
 
-      {/* Drawing Tools — pencil icon with dropdown */}
-      {
-        <div className="hidden md:flex items-center gap-0.5">
-          <DrawingToolsDropdown
-            drawingTool={drawingTool}
-            onDrawingTool={onDrawingTool}
-            drawings={drawings}
-            onClearDrawings={onClearDrawings}
-            magnetMode={magnetMode}
-            onCycleMagnet={onCycleMagnet}
-            stayInDrawingMode={stayInDrawingMode}
-            onToggleStayInDrawingMode={onToggleStayInDrawingMode}
-          />
-          {onTogglePlugin && (
+      {/* Drawing Tools — always available (the toolbar scrolls on narrow
+          viewports, so hiding these below md made the entire drawing toolset
+          unreachable on laptops in split-screen). */}
+      <div className="flex items-center gap-0.5 shrink-0">
+        <DrawingToolsDropdown
+          drawingTool={drawingTool}
+          onDrawingTool={onDrawingTool}
+          drawings={drawings}
+          onClearDrawings={onClearDrawings}
+          magnetMode={magnetMode}
+          onCycleMagnet={onCycleMagnet}
+          stayInDrawingMode={stayInDrawingMode}
+          onToggleStayInDrawingMode={onToggleStayInDrawingMode}
+        />
+        {onTogglePlugin && (
+          <div className="hidden md:block">
             <PluginsDropdown activePlugins={activePlugins} onTogglePlugin={onTogglePlugin} />
-          )}
-        </div>
-      }
+          </div>
+        )}
+      </div>
 
       <div className="flex-1 hidden md:block" />
 

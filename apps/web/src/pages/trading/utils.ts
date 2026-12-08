@@ -95,5 +95,14 @@ export function getCandleBucketTime(timestampMs: number, tf: Timeframe): number 
     "1w": 7 * 24 * 60 * 60 * SEC,
   };
   const ms = intervals[tf];
+  if (tf === "1w") {
+    // MT5/Exness publish PERIOD_W1 bars aligned to SUNDAY 00:00 UTC. The epoch
+    // was a Thursday, so Sunday-aligned weeks sit 3 days off a plain 7-day
+    // floor; matching this keeps live ticks inside the broker's own weekly bar
+    // instead of spawning a duplicate one.
+    const week = ms;
+    const offset = 3 * 86400 * SEC;
+    return Math.floor((Math.floor((timestampMs - offset) / week) * week + offset) / SEC);
+  }
   return Math.floor((Math.floor(timestampMs / ms) * ms) / 1000);
 }

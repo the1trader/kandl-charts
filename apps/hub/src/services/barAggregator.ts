@@ -36,9 +36,13 @@ export interface CandleUpdateEvent {
 export function bucketTimeSec(tsMs: number, tf: Timeframe): number {
   const sec = Math.floor(tsMs / 1000);
   if (tf === "1w") {
-    // Align weekly candles to Monday 00:00 UTC (epoch 1970-01-01 was Thursday; +3d aligns Monday)
+    // Align weekly candles to SUNDAY 00:00 UTC — that is how MT5 (and Exness)
+    // publishes PERIOD_W1 bars. The epoch (1970-01-01) was a Thursday, so
+    // Sunday-aligned buckets are offset by 3 days from a plain 604800 floor.
+    // Using Monday here made the aggregator open a second, tick-only weekly
+    // bar next to the broker's real one (a tiny 4-point candle).
     const offset = 3 * 86400;
-    return Math.floor((sec + offset) / 604800) * 604800 - offset;
+    return Math.floor((sec - offset) / 604800) * 604800 + offset;
   }
   const step = TF_SECONDS[tf];
   return Math.floor(sec / step) * step;

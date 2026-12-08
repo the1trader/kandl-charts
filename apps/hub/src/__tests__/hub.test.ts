@@ -88,6 +88,30 @@ describe("SqliteStore + BarAggregator", () => {
     agg.close();
     store.close();
   });
+
+  // Regression: MT5/Exness publish PERIOD_W1 bars aligned to SUNDAY 00:00 UTC.
+  // A Monday-aligned bucket opened a second, tick-only weekly candle next to
+  // the broker's real one (a tiny 4-point candle on the chart).
+  it("aligns weekly buckets to Sunday 00:00 UTC like MT5", () => {
+    // Sun 2026-12-06 00:00 UTC — matches the bar start Exness publishes.
+    const sunday = Date.UTC(2026, 11, 6, 0, 0, 0);
+    expect(bucketTimeSec(sunday, "1w")).toBe(sunday / 1000);
+
+    const cases = [
+      Date.UTC(2026, 11, 6, 0, 0, 0), // Sunday 00:00 exactly
+      Date.UTC(2026, 11, 8, 22, 46, 40), // Tuesday
+      Date.UTC(2026, 11, 11, 14, 40, 0), // Friday
+      Date.UTC(2026, 11, 12, 23, 59, 59), // Saturday 23:59
+    ];
+    for (const ts of cases) {
+      expect(bucketTimeSec(ts, "1w")).toBe(sunday / 1000);
+    }
+
+    // The following Sunday starts a new week.
+    const nextSunday = Date.UTC(2026, 11, 13, 0, 0, 0);
+    expect(bucketTimeSec(nextSunday, "1w")).toBe(nextSunday / 1000);
+    expect(bucketTimeSec(nextSunday + 86_400_000, "1w")).toBe(nextSunday / 1000);
+  });
 });
 
 describe("AlertEngine", () => {
