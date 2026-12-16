@@ -51,14 +51,14 @@ The Hub locates `MQL5/Files` automatically inside the macOS Wine bottle; set
    - Open `/Applications/MetaTrader 5.app`, log into your Exness MT5 Zero server (`Exness-MT5Real8` — consider creating an **Investor / read-only password** for data-only terminals).
    - Open MetaEditor (`F4` in MT5), compile `Experts/KandlBridge.mq5`, and attach it to any chart (`XAUUSDz` M1) with **Algo Trading** enabled and `InpBridgeToken` matching `.env`.
 
-## Deploying to a Free / Linux VPS (Oracle Cloud & ClawCloud)
+## Deploying to a Free / Linux VPS (Oracle Cloud)
 
-- **What "free VPS with a GitHub account" usually refers to:**
-  1. **ClawCloud Run** — GitHub accounts >180 days old get **$5/month free credit** (no card) for Docker containers (runs the Hub + SQLite volume 24/7).
-  2. **GitHub Codespaces** — **120 core-hours/month** free, but auto-sleeps after 30 min idle (good for testing, *not* 24/7).
-  3. **Oracle Cloud Always Free** — Up to **4 ARM Ampere OCPUs / 24 GB RAM** (or **2 AMD E2.1.Micro x86_64 1 GB** VMs) genuinely 24/7 free (card required for identity check; idle <20% CPU/network over 7 days can be reclaimed).
-- **Split-node architecture (recommended for ARM64 / ClawCloud / Oracle Cloud):**
-  - Run `docker compose up -d` (`BRIDGE_TRANSPORT=http`, strong `BRIDGE_TOKEN`, `ACCESS_TOKENS`, `ALLOWED_ORIGINS`) on **Oracle Cloud ARM** or **ClawCloud Run** to serve all browsers/phones + run 24/7 Telegram alerts.
+- **Free / Low-Cost Options Verified:**
+  1. **Oracle Cloud Always Free** — Up to **Ampere ARM A1** (free tier up to 2–4 OCPUs / 12–24 GB RAM) or **AMD E2.1.Micro** (`x86_64`) VMs, genuinely 24/7 free (card required for identity check; idle VMs below 20% CPU/network over 7 days can be reclaimed).
+  2. **GitHub Student Developer Pack** (if you have student verification) — includes **$200 DigitalOcean** and **$100 Azure** cloud credits.
+  3. **GitHub Codespaces** — **120 core-hours/month** free, but auto-sleeps after 30 min idle (good for testing only, *not* 24/7).
+- **Split-node architecture (recommended for Oracle Cloud ARM64 + Vercel):**
+  - Run `docker compose up -d` (`BRIDGE_TRANSPORT=http`, strong `BRIDGE_TOKEN`, `ACCESS_TOKENS`, `ALLOWED_ORIGINS`) on **Oracle Cloud** to serve all browsers/phones + run 24/7 Telegram alerts.
   - Run Exness MT5 (with your **read-only Investor password**) on an x86_64 box or your Mac, and run the lightweight relay:
     ```bash
     REMOTE_HUB_URL=https://hub.yourdomain.com BRIDGE_TOKEN=your-secret npm --prefix apps/hub run relay
