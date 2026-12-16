@@ -37,7 +37,8 @@ import {
   Type,
   X,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { getHubFeedStatus, subscribeHubFeedStatus } from "../../adapter/kandl-hub.ts";
 import { INDICATOR_REGISTRY, type IndicatorType } from "../../lib/indicators.ts";
 import { cn, formatNumber } from "../../lib/utils.ts";
 import {
@@ -105,6 +106,7 @@ export interface ChartToolbarProps {
   onCycleMagnet?: () => void;
   stayInDrawingMode?: boolean;
   onToggleStayInDrawingMode?: () => void;
+  hasTrading?: boolean;
 }
 
 export function ChartToolbar({
@@ -137,9 +139,11 @@ export function ChartToolbar({
   onCycleMagnet,
   stayInDrawingMode = false,
   onToggleStayInDrawingMode,
+  hasTrading = true,
 }: ChartToolbarProps) {
   const [showSymbolSearch, setShowSymbolSearch] = useState(false);
   const [symbolFilter, setSymbolFilter] = useState("");
+  const feedStatus = useSyncExternalStore(subscribeHubFeedStatus, getHubFeedStatus);
 
   const filteredSymbols = symbols.filter(
     (s) =>
@@ -159,6 +163,43 @@ export function ChartToolbar({
       <span className="hidden sm:inline-flex items-center gap-1.5 px-2 py-1 mr-0.5 rounded bg-primary/10 text-primary font-bold tracking-tight text-[11px] shrink-0">
         Kandl
       </span>
+      {!hasTrading && (
+        <button
+          type="button"
+          onClick={() => onRightPanel("alerts")}
+          title={
+            feedStatus.feedSource === "exness-mt5"
+              ? `Live Exness MT5${feedStatus.server ? ` (${feedStatus.server})` : ""}`
+              : feedStatus.feedSource === "simulated"
+                ? "Simulated feed (MT5 offline)"
+                : "MT5 bridge disconnected — click to open Alerts & Status"
+          }
+          className={cn(
+            "hidden lg:inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[10px] font-medium border shrink-0",
+            feedStatus.feedSource === "exness-mt5"
+              ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-400"
+              : feedStatus.feedSource === "simulated"
+                ? "border-amber-500/30 bg-amber-500/10 text-amber-400"
+                : "border-rose-500/30 bg-rose-500/10 text-rose-400",
+          )}
+        >
+          <span
+            className={cn(
+              "h-1.5 w-1.5 rounded-full",
+              feedStatus.feedSource === "exness-mt5"
+                ? "bg-emerald-400"
+                : feedStatus.feedSource === "simulated"
+                  ? "bg-amber-400"
+                  : "bg-rose-400",
+            )}
+          />
+          {feedStatus.feedSource === "exness-mt5"
+            ? "Exness Live"
+            : feedStatus.feedSource === "simulated"
+              ? "Simulated"
+              : "MT5 Offline"}
+        </button>
+      )}
       {/* Symbol Selector — TradingView style */}
       <div className="relative shrink-0">
         <button
@@ -398,18 +439,22 @@ export function ChartToolbar({
 
       {/* Right Panel Toggles */}
       <div className="hidden md:flex items-center gap-0.5">
-        <ToolButton
-          icon={ArrowUpDown}
-          tooltip="Order Panel"
-          active={showRightPanel && rightPanel === "order"}
-          onClick={() => onRightPanel("order")}
-        />
-        <ToolButton
-          icon={Layers}
-          tooltip="Depth of Market"
-          active={showRightPanel && rightPanel === "dom"}
-          onClick={() => onRightPanel("dom")}
-        />
+        {hasTrading && (
+          <>
+            <ToolButton
+              icon={ArrowUpDown}
+              tooltip="Order Panel"
+              active={showRightPanel && rightPanel === "order"}
+              onClick={() => onRightPanel("order")}
+            />
+            <ToolButton
+              icon={Layers}
+              tooltip="Depth of Market"
+              active={showRightPanel && rightPanel === "dom"}
+              onClick={() => onRightPanel("dom")}
+            />
+          </>
+        )}
         <ToolButton
           icon={BarChart3}
           tooltip="Watchlist"
@@ -422,21 +467,23 @@ export function ChartToolbar({
           active={showRightPanel && rightPanel === "alerts"}
           onClick={() => onRightPanel("alerts")}
         />
-        {/* The news panel is sample data; a live broker must not show it. */}
-        {!isHyperliquidMode() && (
-          <ToolButton
-            icon={Newspaper}
-            tooltip="News"
-            active={showRightPanel && rightPanel === "news"}
-            onClick={() => onRightPanel("news")}
-          />
+        {/* Sample news & TradingView embed widgets are hidden in pure self-hosted mode. */}
+        {hasTrading && !isHyperliquidMode() && (
+          <>
+            <ToolButton
+              icon={Newspaper}
+              tooltip="News"
+              active={showRightPanel && rightPanel === "news"}
+              onClick={() => onRightPanel("news")}
+            />
+            <ToolButton
+              icon={Star}
+              tooltip="TradingView Analysis"
+              active={showRightPanel && rightPanel === "tv-analysis"}
+              onClick={() => onRightPanel("tv-analysis")}
+            />
+          </>
         )}
-        <ToolButton
-          icon={Star}
-          tooltip="TradingView Analysis"
-          active={showRightPanel && rightPanel === "tv-analysis"}
-          onClick={() => onRightPanel("tv-analysis")}
-        />
         <div className="h-4 border-l border-border mx-1" />
         <button
           onClick={onToggleRightPanel}

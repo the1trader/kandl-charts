@@ -87,6 +87,9 @@ export interface MarketDataSource {
 
   /** Which symbols are on screen, so a feed can narrow its subscriptions. */
   setSymbolInterest?(symbols: string[]): void;
+
+  /** Optional backend market-data health snapshot for stale-data diagnostics. */
+  getHealth?(): Promise<Record<string, unknown>>;
 }
 
 /** Pushed by `trading.subscribe`. `entity` carries the full record when available. */

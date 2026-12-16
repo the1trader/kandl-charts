@@ -19,6 +19,7 @@ export interface WatchlistPanelProps {
     displayName?: string | null;
     assetClass?: string;
     category?: string;
+    tickSize?: number;
     isActive?: boolean;
   }>;
   ticks: Record<string, { bid: number; ask: number; timestamp: number }>;
@@ -147,6 +148,18 @@ function GenericWatchlistPanel({
         {filtered.map((s) => {
           const t = ticks[s.name];
           const isFav = favorites.has(s.name);
+          const decimals = (() => {
+            const ts = s.tickSize;
+            if (ts && Number.isFinite(ts) && ts > 0) {
+              const fixed = ts.toFixed(10).replace(/0+$/, "");
+              const dot = fixed.indexOf(".");
+              return dot < 0 ? 0 : Math.min(6, fixed.length - dot - 1);
+            }
+            if (s.name.endsWith("JPY")) return 3;
+            if (s.name.startsWith("XAU")) return 2;
+            if (s.name.startsWith("XAG")) return 3;
+            return 5;
+          })();
           const handleQuickTrade = (side: "BUY" | "SELL") => {
             if (!isFeedConnected) {
               toast.warning("No Data Feed", "Cannot trade while disconnected");
@@ -191,17 +204,25 @@ function GenericWatchlistPanel({
               >
                 <Star className="h-3 w-3" fill={isFav ? "currentColor" : "none"} />
               </button>
-              <button onClick={() => onSelect(s.name)} className="text-left flex-1 min-w-0">
+              <div
+                onClick={() => onSelect(s.name)}
+                role="button"
+                tabIndex={0}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") onSelect(s.name);
+                }}
+                className="text-left flex-1 min-w-0 cursor-pointer"
+              >
                 <div className="font-semibold">{s.name}</div>
                 <div className="text-[10px] text-muted-foreground">{s.category}</div>
-              </button>
+              </div>
               {t ? (
-                <div className="flex items-center gap-1">
+                <div className="flex items-center gap-1 cursor-pointer" onClick={() => onSelect(s.name)}>
                   <div className="text-right font-mono">
-                    <div className="text-buy">{formatNumber(t.bid, 5)}</div>
-                    <div className="text-sell">{formatNumber(t.ask, 5)}</div>
+                    <div className="text-buy">{formatNumber(t.bid, decimals)}</div>
+                    <div className="text-sell">{formatNumber(t.ask, decimals)}</div>
                   </div>
-                  {oneClick && (
+                  {oneClick && accountId && (
                     <div className="hidden group-hover:flex flex-col gap-0.5 ml-1">
                       <button
                         onClick={() => handleQuickTrade("BUY")}

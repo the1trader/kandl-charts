@@ -74,6 +74,7 @@ export interface TerminalContextValue {
   redoDrawing: () => void;
 
   // Account and trading
+  hasTrading: boolean;
   activeAccountId: string | null;
   account: ReturnType<typeof useTradingStore.getState>["accounts"][number] | undefined;
   positions: Position[];

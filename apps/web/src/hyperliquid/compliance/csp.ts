@@ -50,9 +50,20 @@ export function originOf(url: string | undefined): string | undefined {
 /** Origins to add to connect-src from the build environment. */
 export function extraConnectFromEnv(env: Record<string, string | undefined>): string[] {
   const out = new Set<string>();
-  for (const k of ["VITE_GEO_CHECK_URL", "VITE_SCREEN_URL", "VITE_FEE_CONFIG_URL", "VITE_API_URL"]) {
+  for (const k of [
+    "VITE_GEO_CHECK_URL",
+    "VITE_SCREEN_URL",
+    "VITE_FEE_CONFIG_URL",
+    "VITE_API_URL",
+    "VITE_HUB_URL",
+  ]) {
     const o = originOf(env[k]);
-    if (o) out.add(o);
+    if (o) {
+      out.add(o);
+      if (k === "VITE_HUB_URL") {
+        out.add(o.replace(/^https:/, "wss:").replace(/^http:/, "ws:"));
+      }
+    }
   }
   for (const part of (env.VITE_CSP_EXTRA_CONNECT ?? "").split(/[\s,]+/)) {
     const o = originOf(part);

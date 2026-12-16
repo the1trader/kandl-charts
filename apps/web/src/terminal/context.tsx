@@ -1,5 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { getAdapter, hasAdapter } from "../adapter/registry.ts";
 import { useIsFeedConnected } from "../components/ConnectionIndicator.tsx";
 import {
   TerminalContext,
@@ -301,9 +302,12 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
     return () => window.clearTimeout(timer);
   }, [chartKey]);
 
+  const hasTrading = hasAdapter() && Boolean(getAdapter().trading);
+  const effectiveAccountId = activeAccountId ?? (hasTrading ? null : "kandl-owner");
+
   const { data: candles = [] } = useCandles(selectedSymbol, timeframe, candleLimit, replayVersion);
-  const { replayCandles, replayTradeEvents } = useReplayChartData(activeAccountId);
-  useReplayPlayback(activeAccountId ?? "");
+  const { replayCandles, replayTradeEvents } = useReplayChartData(effectiveAccountId);
+  useReplayPlayback(effectiveAccountId ?? "");
 
   const { data: positions = [] } = usePositions(activeAccountId);
   const { data: orders = [] } = useOrders(activeAccountId);
@@ -314,40 +318,43 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
   const chartPositions = chartPrefs.overlayPositionsOnChart ? positions : [];
   const chartOrders = chartPrefs.overlayPositionsOnChart ? orders : [];
 
-  const { data: journalData, isLoading: journalLoading } = useJournalEntries(activeAccountId);
+  const { data: journalData, isLoading: journalLoading } = useJournalEntries(effectiveAccountId);
   const createJournalMutation = useCreateJournalEntry();
   const updateJournalMutation = useUpdateJournalEntry();
   const deleteJournalMutation = useDeleteJournalEntry();
 
   const createJournal = useCallback(
     (data: CreateJournalEntryInput) =>
-      createJournalMutation.mutate(data, {
-        onSuccess: () => toast.success("Journal", "Entry saved"),
-        onError: (err: unknown) => toast.error("Journal", getErrorMessage(err)),
-      }),
-    [createJournalMutation],
+      createJournalMutation.mutate(
+        { ...data, accountId: data.accountId || effectiveAccountId || "kandl-owner" },
+        {
+          onSuccess: () => toast.success("Journal", "Entry saved"),
+          onError: (err: unknown) => toast.error("Journal", getErrorMessage(err)),
+        },
+      ),
+    [createJournalMutation, effectiveAccountId],
   );
   const updateJournal = useCallback(
     (id: string, data: UpdateJournalEntryInput) =>
       updateJournalMutation.mutate(
-        { id, accountId: activeAccountId ?? "", ...data },
+        { id, accountId: effectiveAccountId ?? "", ...data },
         {
           onSuccess: () => toast.success("Journal", "Entry updated"),
           onError: (err: unknown) => toast.error("Journal", getErrorMessage(err)),
         },
       ),
-    [activeAccountId, updateJournalMutation],
+    [effectiveAccountId, updateJournalMutation],
   );
   const deleteJournal = useCallback(
     (id: string) =>
       deleteJournalMutation.mutate(
-        { id, accountId: activeAccountId ?? "" },
+        { id, accountId: effectiveAccountId ?? "" },
         {
           onSuccess: () => toast.success("Journal", "Entry deleted"),
           onError: (err: unknown) => toast.error("Journal", getErrorMessage(err)),
         },
       ),
-    [activeAccountId, deleteJournalMutation],
+    [effectiveAccountId, deleteJournalMutation],
   );
 
   // ── Position and order actions, so a standalone table can act on its own
@@ -462,6 +469,7 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
     undoDrawing,
     redoDrawing,
 
+    hasTrading,
     activeAccountId,
     account,
     positions,

@@ -3,14 +3,21 @@ import { FileBridgeSource } from "./bridge/fileBridge.ts";
 import { TcpBridgeServer } from "./bridge/tcpBridge.ts";
 import { loadConfig } from "./config.ts";
 import { InstrumentRegistry } from "./instruments.ts";
-import { createHubServer, type FeedStatusProvider } from "./server.ts";
+import { createHubServer, type FeedStatusProvider, type RemoteIngestPayload } from "./server.ts";
 import { AlertEngine } from "./services/alertEngine.ts";
-import { BarAggregator } from "./services/barAggregator.ts";
+import { BarAggregator, TIMEFRAMES, type Timeframe } from "./services/barAggregator.ts";
 import { FanoutBus } from "./services/fanoutBus.ts";
 import { SqliteStore } from "./store/sqliteStore.ts";
 
+const VALID_TFS = new Set<string>(TIMEFRAMES);
+const REMOTE_STALE_MS = 20_000;
+
 async function main() {
   const config = loadConfig();
+  if (config.bridgeToken === "change-me-local-bridge-token" && config.host === "0.0.0.0") {
+    console.warn("[KandlHub] WARNING: BRIDGE_TOKEN is still default; set a strong secret in .env before exposing publicly.");
+  }
+
   const registry = new InstrumentRegistry(config.symbols);
   const store = new SqliteStore(config.dataDir);
   const aggregator = new BarAggregator(store);
@@ -62,7 +69,73 @@ async function main() {
     });
   };
 
-  // ── Feed transport: file (investor-safe) or TCP ──────────────────
+  // Remote HTTPS relay state (active when BRIDGE_TRANSPORT=http or when relay pushes)
+  const remoteStatus = {
+    connected: false,
+    account: undefined as number | undefined,
+    server: undefined as string | undefined,
+    company: undefined as string | undefined,
+    lastTickAt: null as number | null,
+    lastHeartbeatAt: null as number | null,
+  };
+  let remoteWatchdog: NodeJS.Timeout | null = null;
+
+  const handleRemoteIngest = (payload: RemoteIngestPayload) => {
+    const now = Date.now();
+    const wasConnected = remoteStatus.connected;
+    remoteStatus.connected = true;
+    remoteStatus.lastHeartbeatAt = now;
+
+    if (payload.status) {
+      if (typeof payload.status.account === "number") remoteStatus.account = payload.status.account;
+      if (typeof payload.status.server === "string") remoteStatus.server = payload.status.server;
+      if (typeof payload.status.company === "string") remoteStatus.company = payload.status.company;
+      if (Array.isArray(payload.status.symbols)) {
+        registry.updateFromBridge(payload.status.symbols);
+      }
+    }
+
+    if (!wasConnected) {
+      announceConnected({
+        account: remoteStatus.account,
+        server: remoteStatus.server,
+        symbols: payload.status?.symbols,
+      });
+    }
+
+    if (Array.isArray(payload.bars)) {
+      for (const batch of payload.bars) {
+        if (!batch.symbol || !VALID_TFS.has(batch.timeframe) || !Array.isArray(batch.bars)) continue;
+        aggregator.ingestHistory(
+          batch.symbol,
+          batch.timeframe as Timeframe,
+          batch.bars.map((b) => ({
+            time: Number(b.time),
+            open: Number(b.open),
+            high: Number(b.high),
+            low: Number(b.low),
+            close: Number(b.close),
+            volume: Number(b.volume ?? 0),
+          })),
+        );
+      }
+    }
+
+    if (Array.isArray(payload.ticks)) {
+      for (const t of payload.ticks) {
+        if (!t.symbol || !Number.isFinite(t.bid) || !Number.isFinite(t.ask)) continue;
+        remoteStatus.lastTickAt = now;
+        handleTick({
+          symbol: t.symbol.toUpperCase(),
+          bid: Number(t.bid),
+          ask: Number(t.ask),
+          timestamp: Number(t.timestamp || now),
+        });
+      }
+    }
+  };
+
+  // ── Feed transport: file (investor-safe), tcp, or http (remote relay) ──
   let feed: FeedStatusProvider;
   let startFeed: () => Promise<void>;
   let stopFeed: () => Promise<void>;
@@ -78,7 +151,32 @@ async function main() {
     feed = server;
     startFeed = () => server.start();
     stopFeed = () => server.stop();
-    feedConnected = () => server.getStatus().connected;
+    feedConnected = () => server.getStatus().connected || remoteStatus.connected;
+  } else if (config.bridgeTransport === "http") {
+    feed = {
+      getStatus: () => ({ ...remoteStatus }),
+      requestHistory: () => false,
+    };
+    startFeed = async () => {
+      console.log("[KandlHub] HTTP relay ingest mode active (/api/bridge/ingest)");
+      remoteWatchdog = setInterval(() => {
+        if (
+          remoteStatus.connected &&
+          remoteStatus.lastHeartbeatAt &&
+          Date.now() - remoteStatus.lastHeartbeatAt > REMOTE_STALE_MS
+        ) {
+          remoteStatus.connected = false;
+          console.warn("[KandlHub] Remote relay heartbeat went stale");
+          announceDisconnected();
+        }
+      }, 5_000);
+      remoteWatchdog.unref();
+    };
+    stopFeed = async () => {
+      if (remoteWatchdog) clearInterval(remoteWatchdog);
+      remoteWatchdog = null;
+    };
+    feedConnected = () => remoteStatus.connected;
   } else {
     const source = new FileBridgeSource(config.bridgeFileDir, {
       onHello: (info) => announceConnected(info),
@@ -87,8 +185,7 @@ async function main() {
       onBars: (symbol, tf, bars) => aggregator.ingestHistory(symbol, tf, bars),
     });
     feed = {
-      getStatus: () => source.getStatus(),
-      // MT5 republishes history files on its own schedule; no request channel.
+      getStatus: () => (source.getStatus().connected ? source.getStatus() : { ...remoteStatus }),
       requestHistory: () => false,
     };
     startFeed = async () => {
@@ -97,7 +194,7 @@ async function main() {
     stopFeed = async () => {
       source.stop();
     };
-    feedConnected = () => source.getStatus().connected;
+    feedConnected = () => source.getStatus().connected || remoteStatus.connected;
   }
 
   const getFeedSource = (): "exness-mt5" | "simulated" | "disconnected" => {
@@ -115,6 +212,7 @@ async function main() {
     alerts,
     bridge: feed,
     getFeedSource,
+    onRemoteIngest: handleRemoteIngest,
   });
 
   await startFeed();

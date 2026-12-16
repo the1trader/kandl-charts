@@ -74,13 +74,20 @@ export class BarAggregator {
   ingestHistory(symbol: string, tf: Timeframe, bars: readonly StoredCandle[]): void {
     if (bars.length === 0) return;
     const sym = symbol.toUpperCase();
+    const key_fn = (b: StoredCandle) => b.time;
+    void key_fn;
     this.store.upsertCandles(sym, tf, bars);
     const newest = bars[bars.length - 1];
     if (newest) {
       const key = `${sym}:${tf}`;
       const cur = this.active.get(key);
-      if (!cur || newest.time >= cur.time) {
+      if (!cur || newest.time > cur.time) {
         this.active.set(key, { ...newest });
+      } else if (newest.time === cur.time) {
+        // Preserve the latest live tick close while merging historical highs/lows/volume
+        cur.high = Math.max(cur.high, newest.high);
+        cur.low = Math.min(cur.low, newest.low);
+        cur.volume = Math.max(cur.volume, newest.volume);
       }
     }
   }
@@ -160,6 +167,30 @@ export class BarAggregator {
 
   getAllQuotes(): TickData[] {
     return Array.from(this.latestQuotes.values());
+  }
+
+  getTickHealth(symbols: readonly string[], staleAfterMs = 30_000): {
+    lastTickAgeMs: number;
+    staleCount: number;
+    totalSymbols: number;
+  } {
+    const now = Date.now();
+    let newestTs = 0;
+    let staleCount = 0;
+    for (const sym of symbols) {
+      const q = this.latestQuotes.get(sym.toUpperCase());
+      if (!q) {
+        staleCount++;
+        continue;
+      }
+      if (q.timestamp > newestTs) newestTs = q.timestamp;
+      if (now - q.timestamp > staleAfterMs) staleCount++;
+    }
+    return {
+      lastTickAgeMs: newestTs > 0 ? Math.max(0, now - newestTs) : -1,
+      staleCount,
+      totalSymbols: symbols.length,
+    };
   }
 
   flush(): void {

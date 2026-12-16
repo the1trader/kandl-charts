@@ -22,8 +22,12 @@ export interface HubConfig {
   webDistDir: string;
   /** Directory the MT5 EA publishes kandl_*.txt/csv files into (MQL5/Files). */
   bridgeFileDir: string;
-  /** Preferred feed transport. `file` works on read-only/investor logins. */
-  bridgeTransport: "file" | "tcp";
+  /** Preferred feed transport. `file` works on read-only/investor logins; `http` accepts remote relay pushes. */
+  bridgeTransport: "file" | "tcp" | "http";
+  /** Remote Hub URL when running `npm run relay` on an MT5 host. */
+  remoteHubUrl: string;
+  /** Comma-separated allowed CORS origins (empty = `*` for local dev). */
+  allowedOrigins: string[];
   accessTokens: Set<string>;
   telegramBotToken: string;
   telegramChatId: string;
@@ -95,7 +99,16 @@ export function loadConfig(): HubConfig {
     dataDir,
     webDistDir: path.join(repoRoot, "apps", "web", "dist"),
     bridgeFileDir: resolveBridgeFileDir(repoRoot),
-    bridgeTransport: process.env.BRIDGE_TRANSPORT?.trim().toLowerCase() === "tcp" ? "tcp" : "file",
+    bridgeTransport: (() => {
+      const t = process.env.BRIDGE_TRANSPORT?.trim().toLowerCase();
+      if (t === "tcp" || t === "http") return t;
+      return "file";
+    })(),
+    remoteHubUrl: process.env.REMOTE_HUB_URL?.trim().replace(/\/+$/, "") || "",
+    allowedOrigins: (process.env.ALLOWED_ORIGINS?.trim() || "")
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean),
     accessTokens,
     telegramBotToken: process.env.TELEGRAM_BOT_TOKEN?.trim() || "",
     telegramChatId: process.env.TELEGRAM_CHAT_ID?.trim() || "",

@@ -1,20 +1,21 @@
 //+------------------------------------------------------------------+
 //|                                                  KandlBridge.mq5 |
-//|                        KandlCharts Real-Time MT5 Socket Bridge   |
-//|   Streams live ticks & historical OHLC bars to Kandl Hub via TCP |
+//|                    KandlCharts Real-Time MT5 Investor-Safe Bridge|
+//|   Atomically writes live quotes, heartbeat, & OHLC CSVs to Files |
 //+------------------------------------------------------------------+
 #property copyright "KandlCharts"
-#property version   "1.00"
+#property version   "1.10"
 #property strict
 
-input string   InpHubHost         = "127.0.0.1"; // (unused, file transport)
-input int      InpHubPort         = 18080;       // (unused, file transport)
-input string   InpBridgeToken     = "change-me-local-bridge-token"; // Auth Token (match .env BRIDGE_TOKEN)
-input string   InpSymbols         = "XAUUSD,XAGUSD,EURUSD,GBPUSD,EURJPY,GBPJPY"; // Canonical Symbols
-input int      InpPollMs          = 100;         // Tick Poll Interval (ms)
-input int      InpInitialBars     = 500;         // Initial Bars per TF on Connect
-input int      InpReconnectSec    = 5;           // (unused, file transport)
-input int      InpHistoryRefreshSec = 300;       // History republish interval (sec)
+input string   InpHubHost            = "127.0.0.1"; // (legacy TCP host - unused in file mode)
+input int      InpHubPort            = 18080;       // (legacy TCP port - unused in file mode)
+input string   InpBridgeToken        = "change-me-local-bridge-token";
+input string   InpSymbols            = "XAUUSD,XAGUSD,EURUSD,GBPUSD,EURJPY,GBPJPY";
+input int      InpPollMs             = 100;         // Tick Poll Interval (ms)
+input int      InpInitialBars        = 500;         // Bars per TF per symbol
+input int      InpReconnectSec       = 5;           // Retry interval for unresolved symbols/history
+input int      InpHistoryRefreshSec  = 300;         // Full history republish interval (sec)
+input int      InpHeartbeatSec       = 5;           // Status heartbeat interval (sec)
 
 struct SymbolSlot {
    string canonical;
@@ -26,40 +27,33 @@ struct SymbolSlot {
    double lastAsk;
    long   lastTimeMsc;
    bool   resolved;
+   bool   histOk[8];
 };
 
+string     g_tfs[8] = {"1m", "5m", "15m", "30m", "1h", "4h", "1d", "1w"};
 SymbolSlot g_slots[];
-bool       g_connected = true;   // file transport: always "live" once attached
-datetime   g_lastConnectAttempt = 0;
+datetime   g_lastRetryCheck = 0;
 datetime   g_lastHeartbeat = 0;
-bool       g_initialSent = false;
+datetime   g_lastHistoryRefresh = 0;
+long       g_lastAccount = 0;
+string     g_lastServer = "";
 
 //+------------------------------------------------------------------+
 //| Helpers                                                          |
 //+------------------------------------------------------------------+
-bool IsAlphaNum(ushort c) {
-   return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
-}
-
 string UpperStr(string s) {
    StringToUpper(s);
    return s;
 }
 
-// Return true if the broker symbol is streaming a live price (bid>0 && ask>0).
-// On a given Exness account, symbols from OTHER account types exist in the list
-// but do NOT stream ticks — this liveness check lets us pick the account's own
-// symbol (e.g. XAUUSDz on Zero) instead of a stale twin (e.g. XAUUSD on Standard).
 bool IsLive(const string symbol) {
    MqlTick t;
    if (!SymbolInfoTick(symbol, t)) return false;
    return (t.bid > 0 && t.ask > 0);
 }
 
-// Resolve canonical symbol (e.g. XAUUSD) to broker symbol (e.g. XAUUSDz on Exness Zero)
 string ResolveBrokerSymbol(const string canonical) {
    string target = UpperStr(canonical);
-   // 1. Direct & common Exness suffixes first, preferring the one with a live tick
    string candidates[8];
    candidates[0] = canonical;
    candidates[1] = canonical + "z";
@@ -82,7 +76,6 @@ string ResolveBrokerSymbol(const string canonical) {
       }
    }
 
-   // 2. Fallback scan: starts with target and next char is separator or 1-char suffix
    string best = "";
    int bestLen = 9999;
    for (int i = 0; i < totalAll; i++) {
@@ -96,7 +89,6 @@ string ResolveBrokerSymbol(const string canonical) {
          return name;
       }
       string rest = StringSubstr(u, tlen);
-      // Reject crypto quote pairs like EURUSDUSDT
       if (StringFind(rest, "USDT") == 0 || StringFind(rest, "USDC") == 0 || StringFind(rest, "BTC") == 0) continue;
       if (nlen < bestLen) {
          bestLen = nlen;
@@ -110,24 +102,43 @@ string ResolveBrokerSymbol(const string canonical) {
    return firstExisting;
 }
 
-// Write the full broker symbol list to MQL5/Files/kandl_symbols.txt so the
-// exact Exness naming (and any wrong mapping) can be inspected from disk.
+bool WriteTextFileAtomic(const string name, const string content) {
+   string tmp = name + ".tmp";
+   int h = FileOpen(tmp, FILE_WRITE | FILE_TXT | FILE_ANSI);
+   if (h == INVALID_HANDLE) {
+      // Fallback to direct write if tmp lock happens
+      h = FileOpen(name, FILE_WRITE | FILE_TXT | FILE_ANSI);
+      if (h == INVALID_HANDLE) {
+         PrintFormat("[KandlBridge] FileOpen(%s) failed: %d", name, GetLastError());
+         return false;
+      }
+      FileWriteString(h, content);
+      FileClose(h);
+      return true;
+   }
+   FileWriteString(h, content);
+   FileClose(h);
+   if (!FileMove(tmp, 0, name, FILE_REWRITE)) {
+      // Clean up tmp and try direct write
+      FileDelete(tmp);
+      int h2 = FileOpen(name, FILE_WRITE | FILE_TXT | FILE_ANSI);
+      if (h2 == INVALID_HANDLE) return false;
+      FileWriteString(h2, content);
+      FileClose(h2);
+   }
+   return true;
+}
+
 void DumpAllSymbols() {
    int total = SymbolsTotal(false);
-   int h = FileOpen("kandl_symbols.txt", FILE_WRITE | FILE_TXT | FILE_ANSI);
-   if (h == INVALID_HANDLE) {
-      Print("[KandlBridge] Could not open kandl_symbols.txt for writing");
-      return;
-   }
-   FileWrite(h, "KandlBridge symbol dump");
-   FileWrite(h, StringFormat("Server: %s", AccountInfoString(ACCOUNT_SERVER)));
-   FileWrite(h, StringFormat("Login: %I64d", AccountInfoInteger(ACCOUNT_LOGIN)));
-   FileWrite(h, StringFormat("Total symbols: %d", total));
+   string out = "KandlBridge symbol dump\n";
+   out += StringFormat("Server: %s\n", AccountInfoString(ACCOUNT_SERVER));
+   out += StringFormat("Login: %I64d\n", AccountInfoInteger(ACCOUNT_LOGIN));
+   out += StringFormat("Total symbols: %d\n", total);
    for (int i = 0; i < total; i++) {
-      FileWrite(h, StringFormat("%d: %s", i, SymbolName(i, false)));
+      out += StringFormat("%d: %s\n", i, SymbolName(i, false));
    }
-   FileClose(h);
-   PrintFormat("[KandlBridge] Dumped %d symbols to MQL5/Files/kandl_symbols.txt", total);
+   WriteTextFileAtomic("kandl_symbols.txt", out);
 }
 
 void InitSymbols() {
@@ -150,6 +161,8 @@ void InitSymbols() {
       g_slots[idx].lastAsk = 0.0;
       g_slots[idx].lastTimeMsc = 0;
       g_slots[idx].resolved = (broker != "");
+      for (int t = 0; t < 8; t++) g_slots[idx].histOk[t] = false;
+
       if (g_slots[idx].resolved) {
          g_slots[idx].digits = (int)SymbolInfoInteger(broker, SYMBOL_DIGITS);
          g_slots[idx].tickSize = SymbolInfoDouble(broker, SYMBOL_TRADE_TICK_SIZE);
@@ -158,29 +171,35 @@ void InitSymbols() {
          PrintFormat("[KandlBridge] Mapped %s -> %s (digits=%d, tickSize=%.6f)",
                      sym, broker, g_slots[idx].digits, g_slots[idx].tickSize);
       } else {
-         PrintFormat("[KandlBridge] WARNING: Could not resolve symbol %s", sym);
+         PrintFormat("[KandlBridge] Pending resolve for %s (will retry)", sym);
       }
    }
 }
 
-//+------------------------------------------------------------------+
-//| File transport                                                   |
-//|                                                                  |
-//| Investor (read-only) logins are NOT allowed to call Socket*  —    |
-//| the terminal returns error 4014 (ERR_FUNCTION_NOT_ALLOWED).      |
-//| Reading market data and writing files is still permitted, so we   |
-//| publish quotes/history into MQL5/Files and let the Kandl Hub      |
-//| tail them. Nothing here can trade; the terminal stays read-only.  |
-//+------------------------------------------------------------------+
-bool WriteTextFile(const string name, const string content) {
-   int h = FileOpen(name, FILE_WRITE | FILE_TXT | FILE_ANSI);
-   if (h == INVALID_HANDLE) {
-      PrintFormat("[KandlBridge] FileOpen(%s) failed: %d", name, GetLastError());
-      return false;
+void RetryUnresolvedSymbols() {
+   bool updated = false;
+   for (int i = 0; i < ArraySize(g_slots); i++) {
+      // Also upgrade non-live fallback if a live suffix became available after login
+      bool needsUpgrade = !g_slots[i].resolved || !IsLive(g_slots[i].broker);
+      if (!needsUpgrade) continue;
+
+      string broker = ResolveBrokerSymbol(g_slots[i].canonical);
+      if (broker != "" && broker != g_slots[i].broker) {
+         g_slots[i].broker = broker;
+         g_slots[i].resolved = true;
+         g_slots[i].digits = (int)SymbolInfoInteger(broker, SYMBOL_DIGITS);
+         g_slots[i].tickSize = SymbolInfoDouble(broker, SYMBOL_TRADE_TICK_SIZE);
+         if (g_slots[i].tickSize <= 0) g_slots[i].tickSize = SymbolInfoDouble(broker, SYMBOL_POINT);
+         g_slots[i].contractSize = SymbolInfoDouble(broker, SYMBOL_TRADE_CONTRACT_SIZE);
+         for (int t = 0; t < 8; t++) g_slots[i].histOk[t] = false;
+         updated = true;
+         PrintFormat("[KandlBridge] Resolved/Updated %s -> %s", g_slots[i].canonical, broker);
+      }
    }
-   FileWriteString(h, content);
-   FileClose(h);
-   return true;
+   if (updated) {
+      DumpAllSymbols();
+      WriteStatusFile();
+   }
 }
 
 void WriteStatusFile() {
@@ -190,6 +209,7 @@ void WriteStatusFile() {
    s += StringFormat("company=%s\n", AccountInfoString(ACCOUNT_COMPANY));
    s += StringFormat("updated=%I64d\n", (long)TimeLocal());
    s += StringFormat("terminal=%I64d\n", (long)TimeCurrent());
+   s += StringFormat("connected=%d\n", (int)TerminalInfoInteger(TERMINAL_CONNECTED));
    s += StringFormat("tradeAllowed=%d\n", (int)AccountInfoInteger(ACCOUNT_TRADE_ALLOWED));
    for (int i = 0; i < ArraySize(g_slots); i++) {
       if (!g_slots[i].resolved) continue;
@@ -200,10 +220,9 @@ void WriteStatusFile() {
          g_slots[i].tickSize,
          g_slots[i].contractSize);
    }
-   WriteTextFile("kandl_status.txt", s);
+   WriteTextFileAtomic("kandl_status.txt", s);
 }
 
-// Overwrite the quote snapshot. Lines: SYMBOL|bid|ask|time_msc
 void WriteQuotesFile() {
    string s = "";
    int live = 0;
@@ -219,7 +238,7 @@ void WriteQuotesFile() {
          (long)t.time_msc);
       live++;
    }
-   if (live > 0) WriteTextFile("kandl_quotes.txt", s);
+   if (live > 0) WriteTextFileAtomic("kandl_quotes.txt", s);
 }
 
 ENUM_TIMEFRAMES ParseTf(const string tf) {
@@ -234,25 +253,17 @@ ENUM_TIMEFRAMES ParseTf(const string tf) {
    return PERIOD_CURRENT;
 }
 
-int FindSlotByCanonical(const string canonical) {
-   string u = UpperStr(canonical);
-   for (int i = 0; i < ArraySize(g_slots); i++) {
-      if (UpperStr(g_slots[i].canonical) == u) return i;
-   }
-   return -1;
-}
+bool WriteHistoryFile(int slotIdx, int tfIdx, int count) {
+   if (slotIdx < 0 || slotIdx >= ArraySize(g_slots)) return false;
+   if (!g_slots[slotIdx].resolved) return false;
 
-// Write one OHLC file per symbol/timeframe: kandl_hist_<SYMBOL>_<TF>.csv
-// Row format: time,open,high,low,close,volume  (oldest first)
-bool WriteHistoryFile(const string canonical, const string tfStr, int count) {
-   int idx = FindSlotByCanonical(canonical);
-   if (idx < 0 || !g_slots[idx].resolved) return false;
-
+   string canonical = g_slots[slotIdx].canonical;
+   string tfStr = g_tfs[tfIdx];
    ENUM_TIMEFRAMES tf = ParseTf(tfStr);
    if (tf == PERIOD_CURRENT) return false;
 
-   string broker = g_slots[idx].broker;
-   int digits = g_slots[idx].digits;
+   string broker = g_slots[slotIdx].broker;
+   int digits = g_slots[slotIdx].digits;
    if (count <= 0) count = 500;
    if (count > 2000) count = 2000;
 
@@ -260,17 +271,28 @@ bool WriteHistoryFile(const string canonical, const string tfStr, int count) {
    ArraySetAsSeries(rates, false); // oldest first
    int copied = CopyRates(broker, tf, 0, count, rates);
    if (copied <= 0) {
-      PrintFormat("[KandlBridge] CopyRates(%s, %s) returned %d (err=%d)",
-                  broker, tfStr, copied, GetLastError());
       return false;
    }
 
    string name = StringFormat("kandl_hist_%s_%s.csv", canonical, tfStr);
-   int h = FileOpen(name, FILE_WRITE | FILE_TXT | FILE_ANSI);
+   string tmp = name + ".tmp";
+   int h = FileOpen(tmp, FILE_WRITE | FILE_TXT | FILE_ANSI);
    if (h == INVALID_HANDLE) {
-      PrintFormat("[KandlBridge] FileOpen(%s) failed: %d", name, GetLastError());
-      return false;
+      h = FileOpen(name, FILE_WRITE | FILE_TXT | FILE_ANSI);
+      if (h == INVALID_HANDLE) return false;
+      for (int i = 0; i < copied; i++) {
+         FileWriteString(h, StringFormat("%I64d,%s,%s,%s,%s,%I64d\n",
+            (long)rates[i].time,
+            DoubleToString(rates[i].open, digits),
+            DoubleToString(rates[i].high, digits),
+            DoubleToString(rates[i].low, digits),
+            DoubleToString(rates[i].close, digits),
+            (long)rates[i].tick_volume));
+      }
+      FileClose(h);
+      return true;
    }
+
    for (int i = 0; i < copied; i++) {
       FileWriteString(h, StringFormat("%I64d,%s,%s,%s,%s,%I64d\n",
          (long)rates[i].time,
@@ -281,30 +303,36 @@ bool WriteHistoryFile(const string canonical, const string tfStr, int count) {
          (long)rates[i].tick_volume));
    }
    FileClose(h);
+   if (!FileMove(tmp, 0, name, FILE_REWRITE)) {
+      FileDelete(tmp);
+      return false;
+   }
    return true;
 }
 
-void WriteAllHistory() {
-   string tfs[8] = {"1m", "5m", "15m", "30m", "1h", "4h", "1d", "1w"};
+void SyncHistoryQueue(bool forceAll) {
    int written = 0;
+   int pending = 0;
    for (int i = 0; i < ArraySize(g_slots); i++) {
-      if (!g_slots[i].resolved) continue;
+      if (!g_slots[i].resolved) {
+         pending += 8;
+         continue;
+      }
       for (int t = 0; t < 8; t++) {
-         if (WriteHistoryFile(g_slots[i].canonical, tfs[t], InpInitialBars)) written++;
+         if (!forceAll && g_slots[i].histOk[t]) continue;
+         if (WriteHistoryFile(i, t, InpInitialBars)) {
+            g_slots[i].histOk[t] = true;
+            written++;
+         } else {
+            pending++;
+         }
       }
    }
-   PrintFormat("[KandlBridge] Published %d history files to MQL5/Files.", written);
+   if (written > 0) {
+      PrintFormat("[KandlBridge] Synced %d history files (%d pending).", written, pending);
+   }
 }
 
-void SendInitialHistory() {
-   if (g_initialSent) return;
-   g_initialSent = true;
-   WriteStatusFile();
-   WriteAllHistory();
-   WriteQuotesFile();
-}
-
-// Returns true when at least one symbol produced a fresh tick.
 bool PollTicks() {
    bool changed = false;
    for (int i = 0; i < ArraySize(g_slots); i++) {
@@ -331,37 +359,65 @@ bool PollTicks() {
 //| Lifecycle                                                        |
 //+------------------------------------------------------------------+
 int OnInit() {
+   g_lastAccount = AccountInfoInteger(ACCOUNT_LOGIN);
+   g_lastServer = AccountInfoString(ACCOUNT_SERVER);
    DumpAllSymbols();
    InitSymbols();
+   WriteStatusFile();
+   SyncHistoryQueue(true);
+   WriteQuotesFile();
+   g_lastRetryCheck = TimeLocal();
+   g_lastHeartbeat = TimeLocal();
+   g_lastHistoryRefresh = TimeLocal();
    EventSetMillisecondTimer(MathMax(50, InpPollMs));
-   PrintFormat("[KandlBridge] File transport active (investor-safe, no sockets).");
-   SendInitialHistory();
+   PrintFormat("[KandlBridge] v1.10 atomic file transport active (investor-safe).");
    return(INIT_SUCCEEDED);
 }
 
 void OnDeinit(const int reason) {
    EventKillTimer();
-   WriteStatusFile();
 }
 
 void OnTick() {
-   if (PollTicks()) {
-      WriteQuotesFile();
-   }
+   if (PollTicks()) WriteQuotesFile();
 }
 
 void OnTimer() {
-   if (PollTicks()) {
+   if (PollTicks()) WriteQuotesFile();
+
+   datetime now = TimeLocal();
+
+   // Detect account/server switch at runtime
+   long curAccount = AccountInfoInteger(ACCOUNT_LOGIN);
+   string curServer = AccountInfoString(ACCOUNT_SERVER);
+   if (curAccount != g_lastAccount || curServer != g_lastServer) {
+      g_lastAccount = curAccount;
+      g_lastServer = curServer;
+      PrintFormat("[KandlBridge] Account change detected (%I64d @ %s) — re-resolving.", curAccount, curServer);
+      DumpAllSymbols();
+      InitSymbols();
+      WriteStatusFile();
+      SyncHistoryQueue(true);
       WriteQuotesFile();
    }
 
-   datetime now = TimeLocal();
-   // Refresh history + status every InpHistoryRefreshSec so gaps are healed.
-   if (now - g_lastHeartbeat >= MathMax(30, InpHistoryRefreshSec)) {
+   // Retry unresolved symbols & incomplete history exports
+   if (now - g_lastRetryCheck >= MathMax(2, InpReconnectSec)) {
+      g_lastRetryCheck = now;
+      RetryUnresolvedSymbols();
+      SyncHistoryQueue(false);
+   }
+
+   // Lightweight status heartbeat so Hub knows EA is alive even during market close
+   if (now - g_lastHeartbeat >= MathMax(2, InpHeartbeatSec)) {
       g_lastHeartbeat = now;
       WriteStatusFile();
-      WriteAllHistory();
    }
-   g_connected = true;
+
+   // Periodic full history refresh to heal any missed candles
+   if (now - g_lastHistoryRefresh >= MathMax(30, InpHistoryRefreshSec)) {
+      g_lastHistoryRefresh = now;
+      SyncHistoryQueue(true);
+   }
 }
 //+------------------------------------------------------------------+

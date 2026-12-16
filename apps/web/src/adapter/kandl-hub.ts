@@ -316,6 +316,26 @@ export function createKandlHubAdapter(): OpenChartsAdapter {
         socket.send(JSON.stringify({ type: "subscribe", symbols }));
       }
     },
+
+    getHealth: async () => {
+      try {
+        const h = await hubFetch<Record<string, unknown> & {
+          feedSource?: HubFeedStatus["feedSource"];
+          bridgeConnected?: boolean;
+          bridgeServer?: string | null;
+        }>("/api/health");
+        if (h.feedSource) {
+          setFeedStatus({
+            bridgeConnected: Boolean(h.bridgeConnected),
+            feedSource: h.feedSource,
+            server: typeof h.bridgeServer === "string" ? h.bridgeServer : undefined,
+          });
+        }
+        return h;
+      } catch {
+        return { adapter: { status: "unavailable", reason: "Hub unreachable" } };
+      }
+    },
   };
 
   const storage: StorageDriver = {

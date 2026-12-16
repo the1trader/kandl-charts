@@ -23,22 +23,13 @@ export interface FileBridgeCallbacks {
 
 const TIMEFRAMES: Timeframe[] = ["1m", "5m", "15m", "30m", "1h", "4h", "1d", "1w"];
 
-/** A quote older than this (ms) means the EA stopped publishing. */
-const STALE_MS = 15_000;
+/** If neither status heartbeat nor quotes updated in this window, EA stopped. */
+const STALE_HEARTBEAT_MS = 20_000;
 const POLL_MS = 250;
 
 /**
- * Reads the files published by KandlBridge.mq5 into MetaTrader's
- * `MQL5/Files` sandbox.
- *
- * Investor (read-only) MT5 logins cannot call Socket* (error 4014
- * ERR_FUNCTION_NOT_ALLOWED), so the EA publishes instead:
- *
- *   kandl_status.txt           account/server + symbol mapping (rewritten ~5 min)
- *   kandl_quotes.txt           SYMBOL|bid|ask|time_msc      (rewritten on tick)
- *   kandl_hist_<SYM>_<TF>.csv  time,open,high,low,close,volume (oldest first)
- *
- * The hub polls the quote file and ingests history files when they change.
+ * Tails the files published atomically by KandlBridge.mq5 into MetaTrader's
+ * `MQL5/Files` sandbox (investor-login safe, zero Socket* calls).
  */
 export class FileBridgeSource {
   private timer: NodeJS.Timeout | null = null;
@@ -46,7 +37,7 @@ export class FileBridgeSource {
   private quotesMtime = 0;
   private statusMtime = 0;
   private readonly historyMtimes = new Map<string, number>();
-  private started = false;
+  private readonly lastQuotes = new Map<string, { bid: number; ask: number; ts: number }>();
 
   constructor(
     private readonly dir: string,
@@ -70,7 +61,6 @@ export class FileBridgeSource {
       clearInterval(this.timer);
       this.timer = null;
     }
-    this.started = false;
   }
 
   getStatus(): FileBridgeStatus {
@@ -79,50 +69,56 @@ export class FileBridgeSource {
 
   private pump(): void {
     const now = Date.now();
-    this.readStatus();
+    const gotStatus = this.readStatus(now);
     const gotQuote = this.readQuotes();
     this.readHistoryFiles();
 
-    // Liveness: the EA rewrites the quote file on every tick.
     if (gotQuote) {
       this.status.lastTickAt = now;
       this.status.lastHeartbeatAt = now;
+    }
+
+    if (gotStatus || gotQuote) {
       if (!this.status.connected) {
         this.status.connected = true;
-        this.started = true;
         console.log("[FileBridge] MT5 EA detected — live feed active");
         this.callbacks.onHello(this.getStatus());
       }
       return;
     }
 
-    const last = this.status.lastTickAt ?? 0;
-    if (this.status.connected && now - last > STALE_MS) {
+    const lastBeat = this.status.lastHeartbeatAt ?? 0;
+    if (this.status.connected && now - lastBeat > STALE_HEARTBEAT_MS) {
       this.status.connected = false;
-      console.warn("[FileBridge] Quote file went stale — MT5 EA stopped publishing");
+      console.warn("[FileBridge] Heartbeat went stale — MT5 EA stopped publishing");
       this.callbacks.onDisconnect();
-    } else if (!this.status.connected && this.started && now - last > STALE_MS) {
-      // Already reported; nothing more to do.
     }
   }
 
-  private readStatus(): void {
+  private readStatus(now: number): boolean {
     const file = path.join(this.dir, "kandl_status.txt");
-    let mtime = 0;
+    let stat: fs.Stats;
     try {
-      mtime = fs.statSync(file).mtimeMs;
+      stat = fs.statSync(file);
     } catch {
-      return;
+      return false;
     }
-    if (mtime === this.statusMtime) return;
-    this.statusMtime = mtime;
+    if (stat.mtimeMs === this.statusMtime) return false;
+    this.statusMtime = stat.mtimeMs;
+
+    // Ignore an old status file left behind from a prior day on initial boot
+    if (!this.status.connected && now - stat.mtimeMs > STALE_HEARTBEAT_MS) {
+      return false;
+    }
 
     let text = "";
     try {
       text = fs.readFileSync(file, "utf8");
     } catch {
-      return;
+      return false;
     }
+    if (!text.trim()) return false;
+
     const symbols: Array<{ symbol: string; brokerSymbol?: string; digits?: number }> = [];
     for (const line of text.split("\n")) {
       const trimmed = line.trim();
@@ -147,21 +143,32 @@ export class FileBridgeSource {
         }
       }
     }
+
+    this.status.lastHeartbeatAt = now;
     if (symbols.length > 0) {
-      this.callbacks.onHello({ ...this.getStatus(), symbols });
+      this.status.symbols = symbols;
+      if (this.status.connected) {
+        this.callbacks.onHello({ ...this.getStatus(), symbols });
+      }
     }
+    return true;
   }
 
   private readQuotes(): boolean {
     const file = path.join(this.dir, "kandl_quotes.txt");
-    let mtime = 0;
+    let stat: fs.Stats;
     try {
-      mtime = fs.statSync(file).mtimeMs;
+      stat = fs.statSync(file);
     } catch {
       return false;
     }
-    if (mtime === this.quotesMtime) return false;
-    this.quotesMtime = mtime;
+    if (stat.mtimeMs === this.quotesMtime) return false;
+    this.quotesMtime = stat.mtimeMs;
+
+    // On initial boot, do not treat days-old quotes as a live tick
+    if (!this.status.connected && Date.now() - stat.mtimeMs > STALE_HEARTBEAT_MS) {
+      return false;
+    }
 
     let text = "";
     try {
@@ -181,9 +188,14 @@ export class FileBridgeSource {
       const ask = Number(parts[2]);
       let ts = Number(parts[3]);
       if (!symbol || !Number.isFinite(bid) || !Number.isFinite(ask)) continue;
-      // MT5 sends ms; guard against seconds or garbage.
       if (!Number.isFinite(ts) || ts <= 0) ts = Date.now();
       else if (ts < 1_000_000_000_000) ts *= 1000;
+
+      const prev = this.lastQuotes.get(symbol);
+      if (prev && prev.bid === bid && prev.ask === ask && prev.ts === ts) {
+        continue;
+      }
+      this.lastQuotes.set(symbol, { bid, ask, ts });
       this.callbacks.onTick({ symbol, bid, ask, timestamp: ts });
       emitted = true;
     }
@@ -191,9 +203,6 @@ export class FileBridgeSource {
   }
 
   private readHistoryFiles(): void {
-    // Fail fast until the EA has published at least once.
-    if (!this.started && !fs.existsSync(path.join(this.dir, "kandl_quotes.txt"))) return;
-
     let entries: string[];
     try {
       entries = fs.readdirSync(this.dir);
@@ -213,7 +222,6 @@ export class FileBridgeSource {
       if (this.historyMtimes.get(name) === mtime) continue;
       this.historyMtimes.set(name, mtime);
 
-      // kandl_hist_<SYMBOL>_<TF>.csv
       const base = name.slice("kandl_hist_".length, -".csv".length);
       const sep = base.lastIndexOf("_");
       if (sep <= 0) continue;

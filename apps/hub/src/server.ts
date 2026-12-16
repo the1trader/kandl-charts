@@ -45,10 +45,34 @@ export interface HubServerDeps {
   alerts: AlertEngine;
   bridge: FeedStatusProvider;
   getFeedSource: () => "exness-mt5" | "simulated" | "disconnected";
+  onRemoteIngest?: (payload: RemoteIngestPayload) => void;
+}
+
+export interface RemoteIngestPayload {
+  status?: {
+    account?: number;
+    server?: string;
+    company?: string;
+    symbols?: Array<{ symbol: string; brokerSymbol?: string; digits?: number }>;
+  };
+  ticks?: Array<{ symbol: string; bid: number; ask: number; timestamp?: number }>;
+  bars?: Array<{
+    symbol: string;
+    timeframe: Timeframe;
+    bars: Array<{ time: number; open: number; high: number; low: number; close: number; volume?: number }>;
+  }>;
+}
+
+function safeTokenEqual(provided: string, expected: string): boolean {
+  if (!provided || !expected) return false;
+  const a = Buffer.from(provided, "utf8");
+  const b = Buffer.from(expected, "utf8");
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
 }
 
 export function createHubServer(deps: HubServerDeps) {
-  const { config, registry, store, aggregator, bus, alerts, bridge, getFeedSource } = deps;
+  const { config, registry, store, aggregator, bus, alerts, bridge, getFeedSource, onRemoteIngest } = deps;
 
   const resolveUserId = (req: http.IncomingMessage, url: URL): string | null => {
     const authHeader = req.headers.authorization;
@@ -71,10 +95,17 @@ export function createHubServer(deps: HubServerDeps) {
     const reqUrl = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
     const pathname = reqUrl.pathname;
 
-    // CORS for dev / multi-origin browser access
-    res.setHeader("Access-Control-Allow-Origin", "*");
+    const originHeader = req.headers.origin;
+    if (config.allowedOrigins.length > 0) {
+      if (originHeader && config.allowedOrigins.includes(originHeader)) {
+        res.setHeader("Access-Control-Allow-Origin", originHeader);
+        res.setHeader("Vary", "Origin");
+      }
+    } else {
+      res.setHeader("Access-Control-Allow-Origin", "*");
+    }
     res.setHeader("Access-Control-Allow-Methods", "GET,PUT,POST,DELETE,OPTIONS");
-    res.setHeader("Access-Control-Allow-Headers", "Content-Type,Authorization,X-Kandl-User");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type,Authorization,X-Kandl-User,X-Bridge-Token");
     if (req.method === "OPTIONS") {
       res.writeHead(204);
       res.end();
@@ -84,18 +115,52 @@ export function createHubServer(deps: HubServerDeps) {
     // Public health endpoint (stripped of sensitive internals)
     if (pathname === "/api/health" && req.method === "GET") {
       const bridgeStatus = bridge.getStatus();
+      const feedSource = getFeedSource();
+      const symbolNames = registry.list().map((s) => s.name);
+      const tickHealth = aggregator.getTickHealth(symbolNames);
+      const adapterStatus =
+        feedSource === "exness-mt5" || feedSource === "simulated" ? "ok" : "unavailable";
       sendJson(res, 200, {
         ok: true,
         brand: config.brandName,
-        feedSource: getFeedSource(),
+        feedSource,
         bridgeConnected: bridgeStatus.connected,
         bridgeServer: bridgeStatus.server ?? null,
         lastTickAt: bridgeStatus.lastTickAt,
         lastHeartbeatAt: bridgeStatus.lastHeartbeatAt,
         subscribers: bus.count(),
-        symbols: registry.list().map((s) => s.name),
+        symbols: symbolNames,
         telegramConfigured: Boolean(config.telegramBotToken && config.telegramChatId),
+        lastTickAgeMs: tickHealth.lastTickAgeMs,
+        staleCount: tickHealth.staleCount,
+        totalSymbols: tickHealth.totalSymbols,
+        adapter: {
+          status: adapterStatus,
+          reason:
+            adapterStatus === "ok"
+              ? undefined
+              : "MT5 bridge offline — attach KandlBridge EA in MetaTrader 5",
+        },
       });
+      return;
+    }
+
+    // Remote Bridge Relay ingest endpoint (authenticated via BRIDGE_TOKEN)
+    if (pathname === "/api/bridge/ingest" && req.method === "POST") {
+      const headerToken =
+        (typeof req.headers["x-bridge-token"] === "string" ? req.headers["x-bridge-token"].trim() : "") ||
+        (req.headers.authorization?.startsWith("Bearer ") ? req.headers.authorization.slice(7).trim() : "");
+      if (!safeTokenEqual(headerToken, config.bridgeToken)) {
+        sendJson(res, 401, { error: "Invalid bridge token" });
+        return;
+      }
+      const body = await readBodyJson<RemoteIngestPayload>(req);
+      if (!body) {
+        sendJson(res, 400, { error: "Invalid JSON payload" });
+        return;
+      }
+      onRemoteIngest?.(body);
+      sendJson(res, 200, { ok: true });
       return;
     }
 

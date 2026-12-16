@@ -3,11 +3,14 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { FileBridgeSource } from "../bridge/fileBridge.ts";
 import { TcpBridgeServer } from "../bridge/tcpBridge.ts";
 import type { HubConfig } from "../config.ts";
 import { InstrumentRegistry } from "../instruments.ts";
+import { createHubServer } from "../server.ts";
 import { AlertEngine, type TriggeredAlertEvent } from "../services/alertEngine.ts";
 import { BarAggregator, bucketTimeSec } from "../services/barAggregator.ts";
+import { FanoutBus } from "../services/fanoutBus.ts";
 import { SqliteStore } from "../store/sqliteStore.ts";
 
 function makeConfig(dataDir: string, overrides?: Partial<HubConfig>): HubConfig {
@@ -25,6 +28,8 @@ function makeConfig(dataDir: string, overrides?: Partial<HubConfig>): HubConfig 
     webDistDir: path.join(dataDir, "dist"),
     bridgeFileDir: path.join(dataDir, "mt5-files"),
     bridgeTransport: "tcp",
+    remoteHubUrl: "",
+    allowedOrigins: [],
     accessTokens: new Set(),
     telegramBotToken: "",
     telegramChatId: "",
@@ -218,5 +223,119 @@ describe("TcpBridgeServer", () => {
 
     client.destroy();
     await bridge.stop();
+  });
+});
+
+describe("BarAggregator history merge + FileBridgeSource + Remote Ingest", () => {
+  it("preserves live tick close when history refresh overlaps current bar", () => {
+    const store = new SqliteStore(tmpDir());
+    const agg = new BarAggregator(store);
+
+    const t0 = Date.UTC(2026, 11, 8, 10, 0, 10);
+    const barTime = bucketTimeSec(t0, "1m");
+    agg.onTick({ symbol: "XAUUSD", bid: 2652.5, ask: 2652.6, timestamp: t0 });
+
+    // Older history snapshot arrives for the same minute with higher high and stale close
+    agg.ingestHistory("XAUUSD", "1m", [
+      { time: barTime, open: 2650.0, high: 2654.0, low: 2649.0, close: 2651.0, volume: 42 },
+    ]);
+
+    const active = agg.getActiveCandle("XAUUSD", "1m");
+    expect(active).toMatchObject({
+      time: barTime,
+      high: 2654.0,
+      low: 2649.0,
+      close: 2652.5,
+      volume: 42,
+    });
+
+    agg.close();
+    store.close();
+  });
+
+  it("FileBridgeSource parses status heartbeat, quotes, and CSV bars", () => {
+    const dir = tmpDir();
+    fs.writeFileSync(
+      path.join(dir, "kandl_status.txt"),
+      "account=10000001\nserver=Exness-MT5Real8\nsymbol=XAUUSD|XAUUSDz|2|0.01|100\n",
+    );
+    fs.writeFileSync(
+      path.join(dir, "kandl_quotes.txt"),
+      `XAUUSD|2661.20|2661.32|${Date.now()}\n`,
+    );
+    fs.writeFileSync(
+      path.join(dir, "kandl_hist_XAUUSD_15m.csv"),
+      "1700000000,2655.00,2660.00,2654.00,2659.50,80\n",
+    );
+
+    const onHello = vi.fn();
+    const onTick = vi.fn();
+    const onBars = vi.fn();
+    const fb = new FileBridgeSource(dir, {
+      onHello,
+      onDisconnect: vi.fn(),
+      onTick,
+      onBars,
+    });
+    fb.start();
+    fb.stop();
+
+    expect(fb.getStatus().connected).toBe(true);
+    expect(onHello).toHaveBeenCalled();
+    expect(onTick).toHaveBeenCalledWith(expect.objectContaining({ symbol: "XAUUSD", bid: 2661.2 }));
+    expect(onBars).toHaveBeenCalledWith("XAUUSD", "15m", [
+      { time: 1700000000, open: 2655, high: 2660, low: 2654, close: 2659.5, volume: 80 },
+    ]);
+  });
+
+  it("POST /api/bridge/ingest enforces BRIDGE_TOKEN and forwards payload", async () => {
+    const dir = tmpDir();
+    const cfg = makeConfig(dir, { bridgeTransport: "http", bridgeToken: "top-secret-token" });
+    const store = new SqliteStore(dir);
+    const agg = new BarAggregator(store);
+    const reg = new InstrumentRegistry(cfg.symbols);
+    const bus = new FanoutBus();
+    const alerts = new AlertEngine(store, cfg);
+    const onRemoteIngest = vi.fn();
+
+    const srv = createHubServer({
+      config: cfg,
+      registry: reg,
+      store,
+      aggregator: agg,
+      bus,
+      alerts,
+      bridge: {
+        getStatus: () => ({ connected: true, lastTickAt: Date.now(), lastHeartbeatAt: Date.now() }),
+        requestHistory: () => false,
+      },
+      getFeedSource: () => "exness-mt5",
+      onRemoteIngest,
+    });
+    await srv.start();
+    const addr = srv.server.address() as net.AddressInfo;
+    const base = `http://127.0.0.1:${addr.port}`;
+
+    const unauth = await fetch(`${base}/api/bridge/ingest`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Bridge-Token": "wrong" },
+      body: JSON.stringify({ ticks: [] }),
+    });
+    expect(unauth.status).toBe(401);
+
+    const ok = await fetch(`${base}/api/bridge/ingest`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Bridge-Token": "top-secret-token" },
+      body: JSON.stringify({ ticks: [{ symbol: "XAUUSD", bid: 2670, ask: 2670.1 }] }),
+    });
+    expect(ok.status).toBe(200);
+    expect(onRemoteIngest).toHaveBeenCalledTimes(1);
+
+    const health = (await fetch(`${base}/api/health`).then((r) => r.json())) as Record<string, unknown>;
+    expect(health.adapter).toEqual({ status: "ok" });
+
+    await srv.stop();
+    agg.close();
+    store.close();
   });
 });

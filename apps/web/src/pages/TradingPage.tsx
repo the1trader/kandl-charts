@@ -65,6 +65,7 @@ export function TradingPage() {
     clearDrawings,
     undoDrawing,
     redoDrawing,
+    hasTrading,
     activeAccountId,
     account,
     positions,
@@ -92,10 +93,11 @@ export function TradingPage() {
   } = useTerminal();
 
   // ── Layout state ──
+  const effectiveAccountId = activeAccountId ?? (hasTrading ? null : "kandl-owner");
   const [showIndicatorMenu, setShowIndicatorMenu] = useState(false);
   const [bottomTab, setBottomTab] = useState<
     "positions" | "orders" | "history" | "journal" | "calendar" | "news"
-  >("positions");
+  >(hasTrading ? "positions" : "journal");
   const [rightPanel, setRightPanel] = useState<
     "order" | "dom" | "watchlist" | "alerts" | "news" | "tv-analysis"
   >("watchlist");
@@ -159,15 +161,17 @@ export function TradingPage() {
   return (
 
     <div className="flex flex-col h-full overflow-hidden">
-      {/* ── Mobile Account Bar (small screens only) ────── */}
-      <div className="md:hidden">
-        <MobileAccountBar
-          balance={account?.balance ?? 0}
-          equity={account?.equity ?? account?.balance ?? 0}
-          margin={account?.margin ?? 0}
-          pnl={positionPnl}
-        />
-      </div>
+      {/* ── Mobile Account Bar (small screens only, trading adapters) ────── */}
+      {hasTrading && (
+        <div className="md:hidden">
+          <MobileAccountBar
+            balance={account?.balance ?? 0}
+            equity={account?.equity ?? account?.balance ?? 0}
+            margin={account?.margin ?? 0}
+            pnl={positionPnl}
+          />
+        </div>
+      )}
 
       {/* ── Top Toolbar ──────────────────────────────────── */}
       <ChartToolbar
@@ -191,7 +195,8 @@ export function TradingPage() {
         tick={tick}
         symbolInfo={symbolInfo}
         isReplaying={isReplaying}
-        replayAccountId={activeAccountId}
+        replayAccountId={effectiveAccountId}
+        hasTrading={hasTrading}
         activePlugins={activePlugins}
         onTogglePlugin={handleTogglePlugin}
         onSetIndicators={setIndicators}
@@ -248,9 +253,9 @@ export function TradingPage() {
             />
           </div>
 
-          {/* Replay timeline scrubber — disabled until the feature is QA'd */}
-          {REPLAY_ENABLED && isReplaying && activeAccountId != null && (
-            <ReplayScrubber accountId={activeAccountId} />
+          {/* Replay timeline scrubber */}
+          {REPLAY_ENABLED && isReplaying && effectiveAccountId != null && (
+            <ReplayScrubber accountId={effectiveAccountId} />
           )}
 
           {/* ── Resize Handle ── */}
@@ -262,19 +267,20 @@ export function TradingPage() {
             <div className="w-8 h-0.5 rounded-full bg-border group-hover:bg-primary/50 transition-colors" />
           </div>
 
-          {/* Bottom Panel (Positions / Orders / Journal / Calendar / News) */}
+          {/* Bottom Panel */}
           <BottomPanel
             tab={bottomTab}
             onTabChange={setBottomTab}
             positions={positions}
             orders={orders}
-            accountId={activeAccountId}
+            accountId={effectiveAccountId}
             onModifyPosition={setModifyingPosition}
             onModifyOrder={setModifyingOrder}
             onSelectPositionSymbol={setSelectedSymbol}
             onSelectOrderSymbol={setSelectedSymbol}
             height={bottomPanelHeight}
             isFeedConnected={isFeedConnected}
+            hasTrading={hasTrading}
             journalEntries={journalEntries}
             journalLoading={journalLoading}
             onCreateJournal={createJournal}
@@ -341,8 +347,9 @@ export function TradingPage() {
         )}
       </div>
 
-      {/* ── Mobile Trading Panel (small screens only) ──── */}
-      <div className="md:hidden">
+      {/* ── Mobile Trading Panel (small screens only, trading adapters) ──── */}
+      {hasTrading && (
+        <div className="md:hidden">
         {!mobilePanelOpen && (
           <button
             onClick={() => setMobilePanelOpen(true)}
@@ -391,7 +398,8 @@ export function TradingPage() {
             />
           </div>
         )}
-      </div>
+        </div>
+      )}
 
     </div>
   );

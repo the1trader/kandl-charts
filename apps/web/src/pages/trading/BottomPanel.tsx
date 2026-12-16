@@ -61,6 +61,7 @@ export interface BottomPanelProps {
   onDeleteJournal: (id: string) => void;
   height?: number;
   isFeedConnected?: boolean;
+  hasTrading?: boolean;
 }
 
 export function BottomPanel({
@@ -80,6 +81,7 @@ export function BottomPanel({
   onDeleteJournal,
   height = 220,
   isFeedConnected = true,
+  hasTrading = true,
 }: BottomPanelProps) {
   const isDemo = useAuthStore((s) => s.isDemo);
   const cancelOrder = useCancelOrder();
@@ -205,10 +207,12 @@ export function BottomPanel({
     { key: "calendar", label: "Calendar", icon: Globe },
     { key: "news", label: "News", icon: Newspaper },
   ];
-  // The calendar and news tabs are sample data; a live broker must not show it.
-  const visibleTabs = isHyperliquidMode()
-    ? tabs.filter((t) => t.key !== "calendar" && t.key !== "news")
-    : tabs;
+  // Hide trading-only & sample/third-party tabs when running in pure charting + alerts mode.
+  const visibleTabs = !hasTrading
+    ? tabs.filter((t) => t.key === "journal")
+    : isHyperliquidMode()
+      ? tabs.filter((t) => t.key !== "calendar" && t.key !== "news")
+      : tabs;
 
   return (
     <div
