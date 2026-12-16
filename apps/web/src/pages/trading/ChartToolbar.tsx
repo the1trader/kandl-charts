@@ -1,46 +1,67 @@
 import {
   Activity,
   AlignCenter,
+  AreaChart,
   ArrowDownRight,
   ArrowRight,
-  ArrowUpDown,
   ArrowUpRight,
+  BarChart2,
   BarChart3,
   Bell,
   CalendarDays,
+  Camera,
+  CandlestickChart,
+  Check,
   ChevronDown,
   Circle,
   Clock,
+  Copy,
   Crosshair,
+  Download,
   Equal,
+  HelpCircle,
   Info,
   Layers,
   Layers3,
+  LineChart,
   type LucideIcon,
   Magnet,
   Maximize2,
+  Minimize2,
   Minus,
+  Moon,
   MoveUpRight,
   MoveVertical,
-  Newspaper,
+  PanelRight,
   Pencil,
+  Redo2,
   Repeat,
   Ruler,
   Search,
+  Settings,
   SlidersHorizontal,
   Spline,
   Square,
-  Star,
+  Sun,
   Trash2,
   TrendingUp,
   Triangle,
   Type,
+  Undo2,
   X,
 } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { getHubFeedStatus, subscribeHubFeedStatus } from "../../adapter/kandl-hub.ts";
+import { KandlMark } from "../../components/KandlLogo.tsx";
+import {
+  type ChartStyle,
+  updateChartPreferences,
+  useChartPreferences,
+} from "../../hooks/useChartPreferences.ts";
 import { INDICATOR_REGISTRY, type IndicatorType } from "../../lib/indicators.ts";
+import { safeStorage } from "../../lib/safe-storage.ts";
 import { cn, formatNumber } from "../../lib/utils.ts";
+import { toast } from "../../services/toast.ts";
 import {
   type DrawingLine,
   type DrawingTool,
@@ -50,7 +71,6 @@ import {
   type Timeframe,
 } from "./constants.ts";
 import { ChartTemplatesMenu } from "./ChartTemplatesMenu.tsx";
-import { isHyperliquidMode } from "../../hyperliquid/ui/mode.ts";
 import { ReplayHUD } from "./ReplayHUD.tsx";
 import { getPipDigits } from "./utils.ts";
 
@@ -107,6 +127,11 @@ export interface ChartToolbarProps {
   stayInDrawingMode?: boolean;
   onToggleStayInDrawingMode?: () => void;
   hasTrading?: boolean;
+  onUndoDrawing?: () => void;
+  onRedoDrawing?: () => void;
+  onOpenCreateAlert?: () => void;
+  onOpenShortcuts?: () => void;
+  isDark?: boolean;
 }
 
 export function ChartToolbar({
@@ -140,28 +165,98 @@ export function ChartToolbar({
   stayInDrawingMode = false,
   onToggleStayInDrawingMode,
   hasTrading = true,
+  onUndoDrawing,
+  onRedoDrawing,
+  onOpenCreateAlert,
+  onOpenShortcuts,
+  isDark = true,
 }: ChartToolbarProps) {
   const [showSymbolSearch, setShowSymbolSearch] = useState(false);
   const [symbolFilter, setSymbolFilter] = useState("");
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const symbolMenuRef = useRef<HTMLDivElement>(null);
+  const indicatorMenuRef = useRef<HTMLDivElement>(null);
   const feedStatus = useSyncExternalStore(subscribeHubFeedStatus, getHubFeedStatus);
+  const chartPrefs = useChartPreferences();
+
+  useEffect(() => {
+    const onOpenSearch = () => {
+      setSymbolFilter("");
+      setShowSymbolSearch(true);
+    };
+    const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    window.addEventListener("kandl:open-symbol-search", onOpenSearch);
+    document.addEventListener("fullscreenchange", onFsChange);
+    return () => {
+      window.removeEventListener("kandl:open-symbol-search", onOpenSearch);
+      document.removeEventListener("fullscreenchange", onFsChange);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!showSymbolSearch) return;
+    const onDown = (e: MouseEvent) => {
+      if (symbolMenuRef.current && !symbolMenuRef.current.contains(e.target as Node)) {
+        setShowSymbolSearch(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setShowSymbolSearch(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [showSymbolSearch]);
+
+  useEffect(() => {
+    if (!showIndicatorMenu) return;
+    const onDown = (e: MouseEvent) => {
+      if (indicatorMenuRef.current && !indicatorMenuRef.current.contains(e.target as Node)) {
+        onToggleIndicatorMenu();
+      }
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [showIndicatorMenu, onToggleIndicatorMenu]);
+
+  const toggleTheme = () => {
+    const nextDark = !isDark;
+    document.documentElement.classList.toggle("light", !nextDark);
+    safeStorage.setItem("theme", nextDark ? "dark" : "light");
+    window.dispatchEvent(new CustomEvent("kandl:theme-changed", { detail: { isDark: nextDark } }));
+  };
+
+  const toggleFullscreen = () => {
+    if (document.fullscreenElement) {
+      void document.exitFullscreen().catch(() => {});
+    } else {
+      void document.documentElement.requestFullscreen?.().catch(() => {});
+    }
+  };
 
   const filteredSymbols = symbols.filter(
     (s) =>
       s.name.toLowerCase().includes(symbolFilter.toLowerCase()) ||
-      (s.category || "").toLowerCase().includes(symbolFilter.toLowerCase()),
+      (s.category || "").toLowerCase().includes(symbolFilter.toLowerCase()) ||
+      (s.displayName || "").toLowerCase().includes(symbolFilter.toLowerCase()),
   );
 
   // Spread in pips/points: (ask - bid) / pipSize. Previously this multiplied
   // by contractSize which produced a meaningless quote-currency-per-lot number
   // (e.g. 9 pips on GBPJPY rendered as "900").
+  const pipDigits = getPipDigits(symbolInfo, selectedSymbol);
   const spread = tick
-    ? ((tick.ask - tick.bid) * 10 ** getPipDigits(symbolInfo, selectedSymbol)).toFixed(1)
+    ? ((tick.ask - tick.bid) * 10 ** pipDigits).toFixed(1)
     : "--";
 
   return (
-    <div className="flex items-center gap-1 px-2 py-1 border-b border-border bg-card text-xs shrink-0 overflow-x-auto md:overflow-visible flex-nowrap md:flex-wrap no-scrollbar">
-      <span className="hidden sm:inline-flex items-center gap-1.5 px-2 py-1 mr-0.5 rounded bg-primary/10 text-primary font-bold tracking-tight text-[11px] shrink-0">
-        Kandl
+    <div className="flex items-center gap-1 px-2 py-1 border-b border-border bg-card text-xs shrink-0 overflow-x-auto md:overflow-visible flex-nowrap no-scrollbar">
+      <span className="hidden sm:inline-flex items-center gap-1.5 px-2 py-1 mr-0.5 rounded-md bg-primary/10 text-foreground font-bold tracking-tight text-[11px] shrink-0 select-none">
+        <KandlMark className="h-4 w-4" />
+        <span>Kandl</span>
       </span>
       {!hasTrading && (
         <button
@@ -193,19 +288,26 @@ export function ChartToolbar({
                   : "bg-rose-400",
             )}
           />
-          {feedStatus.feedSource === "exness-mt5"
-            ? "Exness Live"
-            : feedStatus.feedSource === "simulated"
-              ? "Simulated"
-              : "MT5 Offline"}
+          {feedStatus.feedSource === "exness-mt5" ? (
+            <>
+              <span className="hidden 2xl:inline">Exness </span>Live
+            </>
+          ) : feedStatus.feedSource === "simulated" ? (
+            "Sim"
+          ) : (
+            "Offline"
+          )}
         </button>
       )}
       {/* Symbol Selector — TradingView style */}
-      <div className="relative shrink-0">
+      <div ref={symbolMenuRef} className="relative shrink-0">
         <button
+          type="button"
           onClick={() => setShowSymbolSearch((v) => !v)}
-          className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-md hover:bg-secondary font-bold text-sm tracking-tight"
+          title="Symbol Search (⌘K)"
+          className="flex items-center gap-1.5 px-2.5 py-1 rounded-md hover:bg-secondary font-bold text-sm tracking-tight"
         >
+          <Search className="h-3.5 w-3.5 text-muted-foreground" />
           {selectedSymbol}
           <ChevronDown className="h-3 w-3 opacity-60" />
         </button>
@@ -276,14 +378,24 @@ export function ChartToolbar({
             </div>
 
             {/* Desktop: absolute dropdown */}
-            <div className="hidden md:block absolute top-full left-0 z-50 mt-1 w-64 bg-card border border-border rounded-lg shadow-xl overflow-hidden">
-              <input
-                autoFocus
-                placeholder="Search symbols..."
-                value={symbolFilter}
-                onChange={(e) => setSymbolFilter(e.target.value)}
-                className="w-full px-3 py-2 text-sm border-b border-border bg-card"
-              />
+            <div className="hidden md:block absolute top-full left-0 z-50 mt-1 w-72 bg-card border border-border rounded-lg shadow-2xl overflow-hidden">
+              <div className="flex items-center gap-2 px-3 py-2 border-b border-border">
+                <Search className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                <input
+                  autoFocus
+                  placeholder="Search symbol… (Enter to select)"
+                  value={symbolFilter}
+                  onChange={(e) => setSymbolFilter(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && filteredSymbols[0]) {
+                      onSymbolChange(filteredSymbols[0].name);
+                      setShowSymbolSearch(false);
+                      setSymbolFilter("");
+                    }
+                  }}
+                  className="flex-1 text-sm bg-transparent outline-none"
+                />
+              </div>
               <div className="max-h-60 overflow-y-auto">
                 {filteredSymbols.map((s) => (
                   <button
@@ -327,22 +439,23 @@ export function ChartToolbar({
               symbolInfo?.tickSize ? String(symbolInfo.tickSize).split(".")[1]?.length || 2 : 5,
             )}
           </span>
-          <span className="text-muted-foreground text-[10px] font-medium ml-0.5 hidden md:inline">
+          <span className="text-muted-foreground text-[10px] font-medium ml-0.5 hidden 2xl:inline">
             Sprd: {spread}
           </span>
         </div>
       )}
 
       {/* Timeframe Selector — locked to 1m while a replay session is active */}
-      <div className="flex items-center gap-0.5 ml-1 shrink-0">
+      <div className="flex items-center gap-0.5 ml-0.5 shrink-0">
         {TIMEFRAMES.map((tf) => (
           <button
             key={tf}
+            type="button"
             onClick={() => onTimeframeChange(tf)}
             disabled={isReplaying}
-            title={isReplaying ? "Timeframe is fixed to 1m during replay" : undefined}
+            title={isReplaying ? "Timeframe is fixed to 1m during replay" : `Switch to ${tf}`}
             className={cn(
-              "px-2 py-1 rounded-md text-xs font-medium transition-all",
+              "px-1.5 py-1 rounded-md text-xs font-medium transition-all",
               tf === timeframe
                 ? "bg-primary text-primary-foreground shadow-sm"
                 : "hover:bg-secondary/80 text-muted-foreground hover:text-foreground",
@@ -354,8 +467,18 @@ export function ChartToolbar({
         ))}
       </div>
 
-      {/* Session replay controls — disabled until the feature is QA'd */}
-      {REPLAY_ENABLED && replayAccountId != null && <ReplayHUD accountId={replayAccountId} />}
+      <div className="h-4 border-l border-border mx-0.5 hidden sm:block" />
+
+      {/* Chart Style Selector (Candles / Hollow / Heikin-Ashi / Bars / Line / Area) */}
+      <ChartStyleDropdown
+        style={chartPrefs.chartStyle}
+        onChange={(chartStyle) => updateChartPreferences({ chartStyle })}
+      />
+
+      {/* Session replay controls — trading mode only */}
+      {REPLAY_ENABLED && hasTrading && replayAccountId != null && (
+        <ReplayHUD accountId={replayAccountId} />
+      )}
 
       {/* Chart layout templates (save/load/autosave) */}
       {onSetIndicators && onSetPlugins && (
@@ -371,18 +494,21 @@ export function ChartToolbar({
 
       {/* Indicators — visible at every width (toolbar scrolls horizontally) */}
       {
-        <div className="relative shrink-0">
+        <div ref={indicatorMenuRef} className="relative shrink-0">
           <button
+            type="button"
             onClick={onToggleIndicatorMenu}
+            title="Indicators (/)"
             className={cn(
               "flex items-center gap-1 px-2 py-1 rounded text-xs",
               activeIndicators.length > 0
                 ? "bg-primary/20 text-primary"
-                : "hover:bg-secondary text-muted-foreground",
+                : "hover:bg-secondary text-muted-foreground hover:text-foreground",
             )}
           >
-            <BarChart3 className="h-3 w-3" />
-            Indicators
+            <BarChart3 className="h-3.5 w-3.5" />
+            <span className="hidden 2xl:inline">Indicators</span>
+            <span className="2xl:hidden font-serif italic font-semibold">fx</span>
             {activeIndicators.length > 0 && (
               <span className="bg-primary text-primary-foreground rounded-full px-1 text-[9px]">
                 {activeIndicators.length}
@@ -433,65 +559,270 @@ export function ChartToolbar({
             <PluginsDropdown activePlugins={activePlugins} onTogglePlugin={onTogglePlugin} />
           </div>
         )}
+        {(onUndoDrawing || onRedoDrawing) && (
+          <div className="hidden lg:flex items-center gap-0.5 ml-0.5 pl-1 border-l border-border">
+            {onUndoDrawing && (
+              <button
+                type="button"
+                onClick={onUndoDrawing}
+                title="Undo drawing (⌘Z)"
+                className="p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground"
+              >
+                <Undo2 className="h-3.5 w-3.5" />
+              </button>
+            )}
+            {onRedoDrawing && (
+              <button
+                type="button"
+                onClick={onRedoDrawing}
+                title="Redo drawing (⌘Y)"
+                className="p-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground"
+              >
+                <Redo2 className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       <div className="flex-1 hidden md:block" />
 
-      {/* Right Panel Toggles */}
-      <div className="hidden md:flex items-center gap-0.5">
-        {hasTrading && (
-          <>
-            <ToolButton
-              icon={ArrowUpDown}
-              tooltip="Order Panel"
-              active={showRightPanel && rightPanel === "order"}
-              onClick={() => onRightPanel("order")}
-            />
-            <ToolButton
-              icon={Layers}
-              tooltip="Depth of Market"
-              active={showRightPanel && rightPanel === "dom"}
-              onClick={() => onRightPanel("dom")}
-            />
-          </>
+      {/* Right Utility Cluster — TradingView / FreeChart action bar */}
+      <div className="flex items-center gap-0.5 shrink-0">
+        {onOpenCreateAlert && (
+          <button
+            type="button"
+            onClick={onOpenCreateAlert}
+            title="Create price alert (Alt+A)"
+            className="inline-flex items-center gap-1 px-1.5 py-1 rounded-md hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
+          >
+            <Bell className="h-3.5 w-3.5 text-amber-400" />
+            <span className="hidden 2xl:inline text-xs font-medium">Alert</span>
+          </button>
         )}
-        <ToolButton
-          icon={BarChart3}
-          tooltip="Watchlist"
-          active={showRightPanel && rightPanel === "watchlist"}
-          onClick={() => onRightPanel("watchlist")}
-        />
-        <ToolButton
-          icon={Bell}
-          tooltip="Telegram Alerts"
-          active={showRightPanel && rightPanel === "alerts"}
-          onClick={() => onRightPanel("alerts")}
-        />
-        {/* Sample news & TradingView embed widgets are hidden in pure self-hosted mode. */}
-        {hasTrading && !isHyperliquidMode() && (
-          <>
-            <ToolButton
-              icon={Newspaper}
-              tooltip="News"
-              active={showRightPanel && rightPanel === "news"}
-              onClick={() => onRightPanel("news")}
-            />
-            <ToolButton
-              icon={Star}
-              tooltip="TradingView Analysis"
-              active={showRightPanel && rightPanel === "tv-analysis"}
-              onClick={() => onRightPanel("tv-analysis")}
-            />
-          </>
-        )}
-        <div className="h-4 border-l border-border mx-1" />
+
+        <SnapshotDropdown tick={tick} pipDigits={pipDigits} />
+
         <button
-          onClick={onToggleRightPanel}
-          className="px-1.5 py-1 rounded hover:bg-secondary text-muted-foreground"
+          type="button"
+          onClick={() => window.dispatchEvent(new CustomEvent("kandl:open-settings"))}
+          title="Chart Settings (⌘,)"
+          className="p-1.5 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
         >
-          <Maximize2 className="h-3 w-3" />
+          <Settings className="h-3.5 w-3.5" />
+        </button>
+
+        <button
+          type="button"
+          onClick={toggleTheme}
+          title={isDark ? "Switch to Light Theme" : "Switch to Dark Theme"}
+          className="p-1.5 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
+        >
+          {isDark ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
+        </button>
+
+        {onOpenShortcuts && (
+          <button
+            type="button"
+            onClick={onOpenShortcuts}
+            title="Keyboard Shortcuts (?)"
+            className="hidden sm:inline-flex p-1.5 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
+          >
+            <HelpCircle className="h-3.5 w-3.5" />
+          </button>
+        )}
+
+        <button
+          type="button"
+          onClick={toggleFullscreen}
+          title={isFullscreen ? "Exit Fullscreen" : "Fullscreen"}
+          className="hidden sm:inline-flex p-1.5 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
+        >
+          {isFullscreen ? (
+            <Minimize2 className="h-3.5 w-3.5" />
+          ) : (
+            <Maximize2 className="h-3.5 w-3.5" />
+          )}
+        </button>
+
+        <div className="hidden md:block h-4 border-l border-border mx-0.5" />
+
+        <button
+          type="button"
+          onClick={onToggleRightPanel}
+          title={
+            showRightPanel
+              ? `Collapse ${rightPanel} panel`
+              : `Expand ${rightPanel} panel`
+          }
+          className={cn(
+            "hidden md:inline-flex p-1.5 rounded transition-colors",
+            showRightPanel
+              ? "bg-primary/15 text-primary"
+              : "hover:bg-secondary text-muted-foreground hover:text-foreground",
+          )}
+        >
+          <PanelRight className="h-3.5 w-3.5" />
         </button>
       </div>
+    </div>
+  );
+}
+
+const CHART_STYLE_OPTIONS: Array<{
+  id: ChartStyle;
+  label: string;
+  icon: LucideIcon;
+}> = [
+  { id: "candles", label: "Candles", icon: CandlestickChart },
+  { id: "hollow", label: "Hollow Candles", icon: CandlestickChart },
+  { id: "heikin-ashi", label: "Heikin-Ashi", icon: CandlestickChart },
+  { id: "bars", label: "OHLC Bars", icon: BarChart2 },
+  { id: "line", label: "Line", icon: LineChart },
+  { id: "area", label: "Area", icon: AreaChart },
+];
+
+function ChartStyleDropdown({
+  style,
+  onChange,
+}: {
+  style: ChartStyle;
+  onChange: (next: ChartStyle) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [open]);
+
+  const current = CHART_STYLE_OPTIONS.find((o) => o.id === style) ?? CHART_STYLE_OPTIONS[0]!;
+  const CurrentIcon = current.icon;
+
+  return (
+    <div ref={ref} className="relative shrink-0">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        title={`Chart style: ${current.label}`}
+        className="flex items-center gap-1 px-1.5 py-1 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
+      >
+        <CurrentIcon className="h-3.5 w-3.5" />
+        <ChevronDown className="h-2.5 w-2.5 opacity-60" />
+      </button>
+      {open && (
+        <div className="absolute top-full left-0 z-50 mt-1 w-44 rounded-lg border border-border bg-card shadow-2xl py-1">
+          {CHART_STYLE_OPTIONS.map(({ id, label, icon: Icon }) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => {
+                onChange(id);
+                setOpen(false);
+              }}
+              className={cn(
+                "w-full flex items-center gap-2 px-3 py-1.5 text-xs hover:bg-secondary text-left",
+                id === style && "bg-primary/15 text-primary font-medium",
+              )}
+            >
+              <Icon className="h-3.5 w-3.5 shrink-0" />
+              <span className="flex-1">{label}</span>
+              {id === style && <Check className="h-3 w-3 shrink-0" />}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function SnapshotDropdown({
+  tick,
+  pipDigits,
+}: {
+  tick?: { bid: number; ask: number };
+  pipDigits: number;
+}) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [open]);
+
+  return (
+    <div ref={ref} className="relative shrink-0">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        title="Chart Snapshot (Alt+S to copy image)"
+        className="p-1.5 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
+      >
+        <Camera className="h-3.5 w-3.5" />
+      </button>
+      {open && (
+        <div className="absolute top-full right-0 z-50 mt-1 w-52 rounded-lg border border-border bg-card shadow-2xl py-1">
+          <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+            Chart Snapshot
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setOpen(false);
+              window.dispatchEvent(new CustomEvent("kandl:snapshot-copy"));
+            }}
+            className="w-full flex items-center gap-2 px-3 py-1.5 text-xs hover:bg-secondary text-left"
+          >
+            <Copy className="h-3.5 w-3.5 text-primary shrink-0" />
+            <span className="flex-1">Copy chart image</span>
+            <span className="text-[10px] text-muted-foreground font-mono">Alt+S</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setOpen(false);
+              window.dispatchEvent(new CustomEvent("kandl:snapshot-download"));
+            }}
+            className="w-full flex items-center gap-2 px-3 py-1.5 text-xs hover:bg-secondary text-left"
+          >
+            <Download className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+            <span className="flex-1">Download PNG</span>
+          </button>
+          {tick && (
+            <>
+              <div className="my-1 border-t border-border" />
+              <button
+                type="button"
+                onClick={() => {
+                  setOpen(false);
+                  const val = tick.bid.toFixed(pipDigits);
+                  void navigator.clipboard
+                    ?.writeText(val)
+                    .then(() => toast.success("Price Copied", val))
+                    .catch(() => {});
+                }}
+                className="w-full flex items-center gap-2 px-3 py-1.5 text-xs hover:bg-secondary text-left"
+              >
+                <Copy className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                <span className="flex-1">Copy price</span>
+                <span className="text-[10px] font-mono text-muted-foreground">
+                  {tick.bid.toFixed(pipDigits)}
+                </span>
+              </button>
+            </>
+          )}
+        </div>
+      )}
     </div>
   );
 }

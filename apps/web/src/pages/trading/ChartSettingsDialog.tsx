@@ -1,5 +1,6 @@
 import {
   CandlestickChart,
+  Clock,
   Crosshair,
   GripVertical,
   Newspaper,
@@ -10,7 +11,14 @@ import {
 } from "lucide-react";
 import { isHyperliquidMode } from "../../hyperliquid/ui/mode.ts";
 import { useState, type ReactNode } from "react";
-import { type ChartPreferences, updateChartPreferences } from "../../hooks/useChartPreferences.ts";
+import {
+  type ChartPreferences,
+  type ChartStyle,
+  type CrosshairModePref,
+  type LinePatternStyle,
+  type PriceScaleModePref,
+  updateChartPreferences,
+} from "../../hooks/useChartPreferences.ts";
 import { useDragOffset } from "../../hooks/useDragOffset.ts";
 import { cn } from "../../lib/utils.ts";
 import { CHART_COLORS, type ChartColors } from "./constants.ts";
@@ -33,21 +41,86 @@ export interface ChartSettingsDialogProps {
   hasAccount: boolean;
 }
 
-type TabId = "appearance" | "colors" | "trading" | "events" | "challenge";
+type TabId = "appearance" | "colors" | "scales" | "trading" | "events" | "challenge";
 
 const TABS: Array<{ id: TabId; label: string; icon: ReactNode }> = [
-  { id: "appearance", label: "Appearance", icon: <CandlestickChart className="h-3.5 w-3.5" /> },
-  { id: "colors", label: "Colors", icon: <Palette className="h-3.5 w-3.5" /> },
-  { id: "trading", label: "Trading", icon: <Crosshair className="h-3.5 w-3.5" /> },
-  { id: "events", label: "Events", icon: <Newspaper className="h-3.5 w-3.5" /> },
+  { id: "appearance", label: "Candles", icon: <CandlestickChart className="h-3.5 w-3.5" /> },
+  { id: "colors", label: "Canvas", icon: <Palette className="h-3.5 w-3.5" /> },
+  { id: "scales", label: "Scales & Time", icon: <Clock className="h-3.5 w-3.5" /> },
+  { id: "trading", label: "Lines", icon: <Crosshair className="h-3.5 w-3.5" /> },
+  { id: "events", label: "Sessions", icon: <Newspaper className="h-3.5 w-3.5" /> },
   { id: "challenge", label: "Challenge", icon: <Target className="h-3.5 w-3.5" /> },
+];
+
+const CANDLE_PRESETS: Array<{
+  name: string;
+  up: string;
+  down: string;
+  borderUp: string;
+  borderDown: string;
+  wickUp: string;
+  wickDown: string;
+}> = [
+  {
+    name: "TradingView",
+    up: "#089981",
+    down: "#f23645",
+    borderUp: "#089981",
+    borderDown: "#f23645",
+    wickUp: "#089981",
+    wickDown: "#f23645",
+  },
+  {
+    name: "Kandl Emerald",
+    up: "#10b981",
+    down: "#ef4444",
+    borderUp: "#059669",
+    borderDown: "#dc2626",
+    wickUp: "#34d399",
+    wickDown: "#f87171",
+  },
+  {
+    name: "ICT Mono",
+    up: "#e2e8f0",
+    down: "#1e293b",
+    borderUp: "#94a3b8",
+    borderDown: "#64748b",
+    wickUp: "#94a3b8",
+    wickDown: "#64748b",
+  },
+  {
+    name: "Blue / Amber",
+    up: "#2962ff",
+    down: "#ff9800",
+    borderUp: "#2962ff",
+    borderDown: "#ff9800",
+    wickUp: "#5b8aff",
+    wickDown: "#ffb74d",
+  },
+];
+
+const TIMEZONE_OPTIONS: Array<{ value: string; label: string }> = [
+  { value: "local", label: "Local Browser Time" },
+  { value: "UTC", label: "UTC (GMT+0)" },
+  { value: "America/New_York", label: "New York (EST/EDT — ICT)" },
+  { value: "Europe/London", label: "London (GMT/BST)" },
+  { value: "Asia/Bangkok", label: "Bangkok (UTC+7)" },
+  { value: "Asia/Yangon", label: "Yangon (UTC+6:30)" },
+  { value: "Asia/Tokyo", label: "Tokyo (UTC+9)" },
 ];
 
 /** Per-tab "Reset to defaults" payloads. Events tab has none (plugin-driven). */
 const RESET_BY_TAB: Partial<Record<TabId, Partial<ChartPreferences>>> = {
   appearance: {
+    chartStyle: "candles",
     showWicks: true,
     showCandleBorders: true,
+    candleUpColor: "",
+    candleDownColor: "",
+    candleBorderUpColor: "",
+    candleBorderDownColor: "",
+    candleWickUpColor: "",
+    candleWickDownColor: "",
     showVolume: true,
     showGrid: true,
     showWatermark: true,
@@ -57,10 +130,18 @@ const RESET_BY_TAB: Partial<Record<TabId, Partial<ChartPreferences>>> = {
   colors: {
     candleUpColor: "",
     candleDownColor: "",
+    candleBorderUpColor: "",
+    candleBorderDownColor: "",
+    candleWickUpColor: "",
+    candleWickDownColor: "",
     colorBackground: "",
+    colorBackgroundBottom: "",
     colorGrid: "",
+    gridStyle: "dotted",
     colorScaleText: "",
     colorCrosshair: "",
+    crosshairMode: "normal",
+    crosshairStyle: "dashed",
     colorBidLine: "",
     colorAskLine: "",
     colorPositionLong: "",
@@ -68,6 +149,11 @@ const RESET_BY_TAB: Partial<Record<TabId, Partial<ChartPreferences>>> = {
     colorOrderLine: "",
     colorTpLine: "",
     colorSlLine: "",
+  },
+  scales: {
+    priceScaleMode: "normal",
+    priceScaleInverted: false,
+    timezone: "local",
   },
   trading: { showBidLine: true, showAskLine: true, overlayPositionsOnChart: true },
   challenge: {
@@ -205,17 +291,111 @@ function SectionTitle({ children }: { children: ReactNode }) {
   );
 }
 
-function AppearanceTab({ prefs }: { prefs: ChartPreferences }) {
+function AppearanceTab({ prefs, isDark }: { prefs: ChartPreferences; isDark: boolean }) {
   const set = updateChartPreferences;
+  const theme = isDark ? CHART_COLORS.dark : CHART_COLORS.light;
   return (
     <div>
-      <SectionTitle>Candles</SectionTitle>
-      <ToggleRow label="Wicks" checked={prefs.showWicks} onChange={(v) => set({ showWicks: v })} />
+      <SectionTitle>Chart Style</SectionTitle>
+      <div className="grid grid-cols-3 gap-1.5 py-1.5">
+        {(
+          [
+            ["candles", "Candles"],
+            ["hollow", "Hollow"],
+            ["heikin-ashi", "Heikin-Ashi"],
+            ["bars", "OHLC Bars"],
+            ["line", "Line"],
+            ["area", "Area"],
+          ] as Array<[ChartStyle, string]>
+        ).map(([style, label]) => (
+          <button
+            key={style}
+            type="button"
+            onClick={() => set({ chartStyle: style })}
+            className={cn(
+              "rounded border px-2 py-1.5 text-[11px] font-medium transition-colors",
+              prefs.chartStyle === style
+                ? "border-primary bg-primary/15 text-primary"
+                : "border-border bg-secondary/40 text-muted-foreground hover:text-foreground",
+            )}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      <SectionTitle>Candle Presets</SectionTitle>
+      <div className="flex flex-wrap gap-1.5 py-1">
+        {CANDLE_PRESETS.map((p) => (
+          <button
+            key={p.name}
+            type="button"
+            onClick={() =>
+              set({
+                candleUpColor: p.up,
+                candleDownColor: p.down,
+                candleBorderUpColor: p.borderUp,
+                candleBorderDownColor: p.borderDown,
+                candleWickUpColor: p.wickUp,
+                candleWickDownColor: p.wickDown,
+              })
+            }
+            className="inline-flex items-center gap-1.5 rounded border border-border bg-secondary/40 px-2 py-1 text-[11px] hover:bg-secondary"
+          >
+            <span className="h-2.5 w-2.5 rounded-sm" style={{ backgroundColor: p.up }} />
+            <span className="h-2.5 w-2.5 rounded-sm" style={{ backgroundColor: p.down }} />
+            <span>{p.name}</span>
+          </button>
+        ))}
+      </div>
+
+      <SectionTitle>Candle Colors (Up / Down)</SectionTitle>
+      <ColorPairRow
+        label="Body"
+        a={{
+          value: prefs.candleUpColor,
+          fallback: theme.up,
+          onChange: (v) => set({ candleUpColor: v }),
+        }}
+        b={{
+          value: prefs.candleDownColor,
+          fallback: theme.down,
+          onChange: (v) => set({ candleDownColor: v }),
+        }}
+      />
+      <ColorPairRow
+        label="Borders"
+        a={{
+          value: prefs.candleBorderUpColor || prefs.candleUpColor,
+          fallback: theme.up,
+          onChange: (v) => set({ candleBorderUpColor: v }),
+        }}
+        b={{
+          value: prefs.candleBorderDownColor || prefs.candleDownColor,
+          fallback: theme.down,
+          onChange: (v) => set({ candleBorderDownColor: v }),
+        }}
+      />
+      <ColorPairRow
+        label="Wicks"
+        a={{
+          value: prefs.candleWickUpColor || prefs.candleUpColor,
+          fallback: theme.up,
+          onChange: (v) => set({ candleWickUpColor: v }),
+        }}
+        b={{
+          value: prefs.candleWickDownColor || prefs.candleDownColor,
+          fallback: theme.down,
+          onChange: (v) => set({ candleWickDownColor: v }),
+        }}
+      />
+      <ToggleRow label="Show wicks" checked={prefs.showWicks} onChange={(v) => set({ showWicks: v })} />
       <ToggleRow
-        label="Candle borders"
+        label="Show candle borders"
         checked={prefs.showCandleBorders}
         onChange={(v) => set({ showCandleBorders: v })}
       />
+
       <SectionTitle>Chart elements</SectionTitle>
       <ToggleRow
         label="Volume"
@@ -248,23 +428,97 @@ function AppearanceTab({ prefs }: { prefs: ChartPreferences }) {
   );
 }
 
+function ScalesTab({ prefs }: { prefs: ChartPreferences }) {
+  const set = updateChartPreferences;
+  return (
+    <div>
+      <SectionTitle>Price Scale Mode</SectionTitle>
+      <div className="grid grid-cols-3 gap-1.5 py-1.5">
+        {(
+          [
+            ["normal", "Regular"],
+            ["log", "Logarithmic"],
+            ["percentage", "Percentage"],
+          ] as Array<[PriceScaleModePref, string]>
+        ).map(([mode, label]) => (
+          <button
+            key={mode}
+            type="button"
+            onClick={() => set({ priceScaleMode: mode })}
+            className={cn(
+              "rounded border px-2 py-1.5 text-[11px] font-medium transition-colors",
+              prefs.priceScaleMode === mode
+                ? "border-primary bg-primary/15 text-primary"
+                : "border-border bg-secondary/40 text-muted-foreground hover:text-foreground",
+            )}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+      <ToggleRow
+        label="Invert price scale"
+        hint="Flip vertical price axis upside-down"
+        checked={prefs.priceScaleInverted}
+        onChange={(v) => set({ priceScaleInverted: v })}
+      />
+
+      <SectionTitle>Timezone</SectionTitle>
+      <div className="py-1.5">
+        <select
+          value={prefs.timezone || "local"}
+          onChange={(e) => set({ timezone: e.target.value })}
+          className="w-full rounded border border-border bg-background px-2.5 py-1.5 text-xs"
+        >
+          {TIMEZONE_OPTIONS.map((tz) => (
+            <option key={tz.value} value={tz.value}>
+              {tz.label}
+            </option>
+          ))}
+        </select>
+        <p className="mt-1.5 text-[10px] text-muted-foreground">
+          Formats time axis and crosshair timestamps (use New York for ICT killzones).
+        </p>
+      </div>
+    </div>
+  );
+}
+
 function ElementColorRows({ prefs, theme }: { prefs: ChartPreferences; theme: ChartColors }) {
   const set = updateChartPreferences;
   return (
     <>
-      <SectionTitle>Chart elements</SectionTitle>
+      <SectionTitle>Chart canvas</SectionTitle>
       <ColorRow
-        label="Background"
+        label="Background (top / solid)"
         value={prefs.colorBackground}
         fallback={theme.background}
         onChange={(v) => set({ colorBackground: v })}
       />
       <ColorRow
-        label="Grid"
+        label="Background gradient bottom"
+        value={prefs.colorBackgroundBottom}
+        fallback={prefs.colorBackground || theme.background}
+        onChange={(v) => set({ colorBackgroundBottom: v })}
+      />
+      <ColorRow
+        label="Grid color"
         value={prefs.colorGrid}
         fallback={theme.grid}
         onChange={(v) => set({ colorGrid: v })}
       />
+      <div className="flex items-center justify-between gap-4 py-2">
+        <div className="text-xs text-foreground">Grid line style</div>
+        <select
+          value={prefs.gridStyle}
+          onChange={(e) => set({ gridStyle: e.target.value as LinePatternStyle })}
+          className="rounded border border-border bg-background px-2 py-1 text-xs"
+        >
+          <option value="dotted">Dotted</option>
+          <option value="dashed">Dashed</option>
+          <option value="solid">Solid</option>
+        </select>
+      </div>
       <ColorRow
         label="Scales text"
         value={prefs.colorScaleText}
@@ -272,11 +526,33 @@ function ElementColorRows({ prefs, theme }: { prefs: ChartPreferences; theme: Ch
         onChange={(v) => set({ colorScaleText: v })}
       />
       <ColorRow
-        label="Crosshair"
+        label="Crosshair color"
         value={prefs.colorCrosshair}
         fallback={theme.crosshair}
         onChange={(v) => set({ colorCrosshair: v })}
       />
+      <div className="flex items-center justify-between gap-4 py-2">
+        <div className="text-xs text-foreground">Crosshair mode &amp; style</div>
+        <div className="flex items-center gap-1.5">
+          <select
+            value={prefs.crosshairMode}
+            onChange={(e) => set({ crosshairMode: e.target.value as CrosshairModePref })}
+            className="rounded border border-border bg-background px-2 py-1 text-xs"
+          >
+            <option value="normal">Free</option>
+            <option value="magnet">OHLC Magnet</option>
+          </select>
+          <select
+            value={prefs.crosshairStyle}
+            onChange={(e) => set({ crosshairStyle: e.target.value as LinePatternStyle })}
+            className="rounded border border-border bg-background px-2 py-1 text-xs"
+          >
+            <option value="dashed">Dashed</option>
+            <option value="dotted">Dotted</option>
+            <option value="solid">Solid</option>
+          </select>
+        </div>
+      </div>
     </>
   );
 }
@@ -479,8 +755,9 @@ function TabBody({
     "prefs" | "isDark" | "activePlugins" | "onTogglePlugin" | "onOpenNewsConfig" | "hasAccount"
   > & { onClose: () => void };
 }) {
-  if (tab === "appearance") return <AppearanceTab prefs={props.prefs} />;
+  if (tab === "appearance") return <AppearanceTab prefs={props.prefs} isDark={props.isDark} />;
   if (tab === "colors") return <ColorsTab prefs={props.prefs} isDark={props.isDark} />;
+  if (tab === "scales") return <ScalesTab prefs={props.prefs} />;
   if (tab === "trading") return <TradingTab prefs={props.prefs} />;
   if (tab === "events") {
     return (
@@ -507,7 +784,10 @@ export function ChartSettingsDialog(props: ChartSettingsDialogProps) {
   };
   const resetPayload = RESET_BY_TAB[tab];
   // Challenge-rule levels belong to prop-firm accounts; a brokerage account has none.
-  const tabs = isHyperliquidMode() ? TABS.filter((t) => t.id !== "challenge") : TABS;
+  const tabs =
+    isHyperliquidMode() || !props.hasAccount
+      ? TABS.filter((t) => t.id !== "challenge")
+      : TABS;
 
   return (
     <div
@@ -555,7 +835,7 @@ export function ChartSettingsDialog(props: ChartSettingsDialogProps) {
           </div>
         </div>
         {/* Footer */}
-        <div className="flex items-center justify-between border-t border-border px-3 py-2">
+        <div className="flex items-center justify-between border-t border-border px-3 py-2 gap-2">
           {resetPayload ? (
             <button
               onClick={() => updateChartPreferences(resetPayload)}
@@ -567,6 +847,14 @@ export function ChartSettingsDialog(props: ChartSettingsDialogProps) {
           ) : (
             <span />
           )}
+          <a
+            href="https://www.tradingview.com/"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-[10px] text-muted-foreground/60 hover:text-muted-foreground truncate"
+          >
+            Engine: Lightweight Charts™
+          </a>
           <button
             onClick={close}
             className="rounded bg-secondary px-3 py-1 text-xs text-foreground hover:bg-secondary/70"

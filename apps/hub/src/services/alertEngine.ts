@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import type { HubConfig } from "../config.ts";
 import type { SqliteStore } from "../store/sqliteStore.ts";
 import type { TickData } from "./barAggregator.ts";
@@ -14,12 +15,15 @@ interface StoredDrawing {
 }
 
 export interface TriggeredAlertEvent {
+  userId: string;
   source: "drawing" | "price_alert";
   symbol: string;
   price: number;
   target: number;
   direction: "above" | "below";
   label: string;
+  sound: string;
+  telegramEnabled: boolean;
   timestamp: number;
 }
 
@@ -86,12 +90,15 @@ export class AlertEngine {
         const direction: "above" | "below" = price >= target ? "above" : "below";
         const label = d.label?.trim() || `${d.type} @ ${target.toFixed(5).replace(/\.?0+$/, "")}`;
         this.dispatch({
+          userId: row.userId,
           source: "drawing",
           symbol: sym,
           price,
           target,
           direction,
           label,
+          sound: "chime",
+          telegramEnabled: true,
           timestamp: tick.timestamp,
         });
       }
@@ -115,12 +122,15 @@ export class AlertEngine {
 
       this.store.markAlertFired(alert.id, alert.oneShot);
       this.dispatch({
+        userId: alert.userId,
         source: "price_alert",
         symbol: sym,
         price,
         target,
         direction: price >= target ? "above" : "below",
         label: alert.note || `${sym} ${alert.condition} ${target}`,
+        sound: alert.sound || "chime",
+        telegramEnabled: alert.telegramEnabled,
         timestamp: tick.timestamp,
       });
     }
@@ -139,6 +149,22 @@ export class AlertEngine {
   }
 
   private dispatch(ev: TriggeredAlertEvent): void {
+    try {
+      this.store.recordAlertLog({
+        id: crypto.randomUUID(),
+        userId: ev.userId,
+        source: ev.source,
+        symbol: ev.symbol,
+        price: ev.price,
+        target: ev.target,
+        direction: ev.direction,
+        label: ev.label,
+        timestamp: ev.timestamp,
+      });
+    } catch {
+      /* non-fatal log failure */
+    }
+
     for (const listener of this.listeners) {
       try {
         listener(ev);
@@ -146,6 +172,8 @@ export class AlertEngine {
         /* ignore subscriber errors */
       }
     }
+
+    if (!ev.telegramEnabled) return;
 
     const arrow = ev.direction === "above" ? "🟢 Crossed Above" : "🔴 Crossed Below";
     const text = [

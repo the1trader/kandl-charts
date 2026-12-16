@@ -1,5 +1,18 @@
 import { useState, useEffect, useRef } from "react";
-import { BookOpen, Clock, Globe, History, Newspaper, TrendingUp } from "lucide-react";
+import {
+  BookOpen,
+  ChevronDown,
+  ChevronUp,
+  Clock,
+  Globe,
+  History,
+  Newspaper,
+  TrendingUp,
+} from "lucide-react";
+import {
+  updateChartPreferences,
+  useChartPreferences,
+} from "../../hooks/useChartPreferences.ts";
 import { useAuthStore } from "../../services/store.tsx";
 import { useTradingStore } from "../../services/store.tsx";
 import {
@@ -62,6 +75,95 @@ export interface BottomPanelProps {
   height?: number;
   isFeedConnected?: boolean;
   hasTrading?: boolean;
+  collapsed?: boolean;
+  onToggleCollapse?: () => void;
+}
+
+const TZ_CHOICES: Array<{ id: string; label: string; short: string }> = [
+  { id: "UTC", label: "UTC", short: "UTC" },
+  { id: "America/New_York", label: "New York (EST/EDT)", short: "NY" },
+  { id: "Europe/London", label: "London (GMT/BST)", short: "LDN" },
+  { id: "Asia/Yangon", label: "Yangon (UTC+6:30)", short: "MMT" },
+  { id: "Asia/Bangkok", label: "Bangkok (UTC+7)", short: "ICT" },
+  { id: "Asia/Tokyo", label: "Tokyo (UTC+9)", short: "JST" },
+  { id: "local", label: "Local Browser Time", short: "LOCAL" },
+];
+
+function LiveTimezoneClock() {
+  const prefs = useChartPreferences();
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const [open, setOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 1_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) setOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [open]);
+
+  const tz = prefs.timezone;
+  const formatted = (() => {
+    try {
+      const opts: Intl.DateTimeFormatOptions = {
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+        hour12: false,
+      };
+      if (tz !== "local") opts.timeZone = tz;
+      return new Intl.DateTimeFormat("en-GB", opts).format(new Date(nowMs));
+    } catch {
+      return new Date(nowMs).toISOString().slice(11, 19);
+    }
+  })();
+  const shortLabel = TZ_CHOICES.find((c) => c.id === tz)?.short ?? tz;
+
+  return (
+    <div ref={menuRef} className="relative shrink-0">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        title="Click to switch chart timezone"
+        className="flex items-center gap-1 px-2 py-0.5 rounded hover:bg-card text-[11px] font-mono text-muted-foreground hover:text-foreground tabular-nums transition-colors"
+      >
+        <Clock className="h-3 w-3 opacity-70" />
+        <span>{formatted}</span>
+        <span className="text-[10px] font-sans font-medium opacity-80">{shortLabel}</span>
+      </button>
+      {open && (
+        <div className="absolute bottom-full right-0 mb-1.5 z-50 w-48 rounded-lg border border-border bg-card shadow-2xl py-1">
+          <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+            Chart Timezone
+          </div>
+          {TZ_CHOICES.map((c) => (
+            <button
+              key={c.id}
+              type="button"
+              onClick={() => {
+                updateChartPreferences({ timezone: c.id });
+                setOpen(false);
+              }}
+              className={cn(
+                "w-full flex items-center justify-between px-2.5 py-1.5 text-xs hover:bg-secondary text-left",
+                tz === c.id && "bg-primary/15 text-primary font-medium",
+              )}
+            >
+              <span>{c.label}</span>
+              <span className="text-[10px] font-mono opacity-70">{c.short}</span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
 }
 
 export function BottomPanel({
@@ -82,6 +184,8 @@ export function BottomPanel({
   height = 220,
   isFeedConnected = true,
   hasTrading = true,
+  collapsed = false,
+  onToggleCollapse,
 }: BottomPanelProps) {
   const isDemo = useAuthStore((s) => s.isDemo);
   const cancelOrder = useCancelOrder();
@@ -216,19 +320,26 @@ export function BottomPanel({
 
   return (
     <div
-      className="border-t border-border flex flex-col shrink-0 bg-card max-h-[150px] md:max-h-none"
-      style={{ height }}
+      className={cn(
+        "border-t border-border flex flex-col shrink-0 bg-card",
+        collapsed ? "h-8" : "max-h-[150px] md:max-h-none",
+      )}
+      style={collapsed ? undefined : { height }}
     >
       {/* Tab bar */}
-      <div className="flex items-center gap-0.5 px-2 py-1 border-b border-border bg-secondary text-xs overflow-x-auto no-scrollbar">
+      <div className="flex items-center gap-0.5 px-2 py-1 border-b border-border/80 bg-secondary/90 text-xs shrink-0 h-8">
         {visibleTabs.map((t) => (
           <button
             key={t.key}
-            onClick={() => onTabChange(t.key)}
+            type="button"
+            onClick={() => {
+              onTabChange(t.key);
+              if (collapsed && onToggleCollapse) onToggleCollapse();
+            }}
             className={cn(
-              "flex items-center gap-1 px-2.5 py-1 rounded shrink-0 whitespace-nowrap",
-              tab === t.key
-                ? "bg-card text-foreground shadow-sm"
+              "flex items-center gap-1 px-2.5 py-0.5 rounded shrink-0 whitespace-nowrap transition-colors",
+              !collapsed && tab === t.key
+                ? "bg-card text-foreground shadow-sm font-medium"
                 : "text-muted-foreground hover:text-foreground",
             )}
           >
@@ -242,81 +353,104 @@ export function BottomPanel({
           </button>
         ))}
 
-        {tab === "positions" && openPositions.length > 0 && (
-          <div className="ml-auto flex items-center gap-2">
-            <span className={cn("font-mono text-xs font-semibold", pnlClass(totalPnl))}>
-              P&L: {totalPnl >= 0 ? "+" : ""}
-              {formatCurrency(totalPnl)}
-            </span>
-            <Button
-              variant="destructive"
-              size="sm"
-              onClick={handleCloseAll}
-              className="text-[10px] h-5"
-              disabled={closeAllPositions.isPending || isDemo || !isFeedConnected}
-            >
-              Close All
-            </Button>
-          </div>
-        )}
-
-        {activeAccount &&
-          (tab === "positions" || tab === "orders" || tab === "history") &&
-          !(tab === "positions" && openPositions.length > 0) && (
-            <span className="ml-auto text-[10px] text-muted-foreground font-mono px-2">
-              {activeAccount.label || accountId?.slice(0, 8)}
-            </span>
+        <div className="ml-auto flex items-center gap-1.5 shrink-0">
+          {!collapsed && tab === "positions" && openPositions.length > 0 && (
+            <div className="flex items-center gap-2">
+              <span className={cn("font-mono text-xs font-semibold", pnlClass(totalPnl))}>
+                P&L: {totalPnl >= 0 ? "+" : ""}
+                {formatCurrency(totalPnl)}
+              </span>
+              <Button
+                variant="destructive"
+                size="sm"
+                onClick={handleCloseAll}
+                className="text-[10px] h-5"
+                disabled={closeAllPositions.isPending || isDemo || !isFeedConnected}
+              >
+                Close All
+              </Button>
+            </div>
           )}
+
+          {!collapsed &&
+            activeAccount &&
+            (tab === "positions" || tab === "orders" || tab === "history") &&
+            !(tab === "positions" && openPositions.length > 0) && (
+              <span className="text-[10px] text-muted-foreground font-mono px-2">
+                {activeAccount.label || accountId?.slice(0, 8)}
+              </span>
+            )}
+
+          <LiveTimezoneClock />
+
+          {onToggleCollapse && (
+            <button
+              type="button"
+              onClick={onToggleCollapse}
+              title={collapsed ? "Expand bottom panel" : "Collapse bottom panel"}
+              aria-label={collapsed ? "Expand bottom panel" : "Collapse bottom panel"}
+              className="p-1 rounded hover:bg-card text-muted-foreground hover:text-foreground transition-colors"
+            >
+              {collapsed ? (
+                <ChevronUp className="h-3.5 w-3.5" />
+              ) : (
+                <ChevronDown className="h-3.5 w-3.5" />
+              )}
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Content */}
-      <div className="flex-1 overflow-auto">
-        {tab === "positions" && (
-          <PositionsTable
-            positions={openPositions}
-            onClose={handleClosePosition}
-            onModify={onModifyPosition as unknown as ((p: { id: string }) => void) | undefined}
-            onPartialClose={handlePartialClose}
-            onSelectSymbol={onSelectPositionSymbol}
-          />
-        )}
-        {tab === "orders" && (
-          <OrdersTable
-            orders={pendingOrders}
-            onCancel={handleCancel}
-            onModify={onModifyOrder as unknown as ((order: { id: string }) => void) | undefined}
-            onSelectSymbol={onSelectOrderSymbol}
-          />
-        )}
-        {tab === "history" && <TradeHistoryTable accountId={accountId} />}
-        {tab === "journal" && (
-          <TradeJournalPanel
-            entries={journalEntries}
-            isLoading={journalLoading}
-            accountId={accountId}
-            onCreateEntry={
-              onCreateJournal as unknown as (
-                data: Partial<{ notes: string; tags: string[] }> & {
-                  notes: string;
-                  tags: string[];
-                },
-              ) => void
-            }
-            onUpdateEntry={
-              onUpdateJournal as unknown as (
-                id: string,
-                data: Partial<{ notes: string; tags: string[] }> & {
-                  notes: string;
-                  tags: string[];
-                },
-              ) => void
-            }
-            onDeleteEntry={onDeleteJournal}
-          />
-        )}
-        {tab === "calendar" && <EconomicCalendar />}
-        {tab === "news" && <NewsFeed />}
-      </div>
+      {!collapsed && (
+        <div className="flex-1 overflow-auto">
+          {tab === "positions" && (
+            <PositionsTable
+              positions={openPositions}
+              onClose={handleClosePosition}
+              onModify={onModifyPosition as unknown as ((p: { id: string }) => void) | undefined}
+              onPartialClose={handlePartialClose}
+              onSelectSymbol={onSelectPositionSymbol}
+            />
+          )}
+          {tab === "orders" && (
+            <OrdersTable
+              orders={pendingOrders}
+              onCancel={handleCancel}
+              onModify={onModifyOrder as unknown as ((order: { id: string }) => void) | undefined}
+              onSelectSymbol={onSelectOrderSymbol}
+            />
+          )}
+          {tab === "history" && <TradeHistoryTable accountId={accountId} />}
+          {tab === "journal" && (
+            <TradeJournalPanel
+              entries={journalEntries}
+              isLoading={journalLoading}
+              accountId={accountId}
+              onCreateEntry={
+                onCreateJournal as unknown as (
+                  data: Partial<{ notes: string; tags: string[] }> & {
+                    notes: string;
+                    tags: string[];
+                  },
+                ) => void
+              }
+              onUpdateEntry={
+                onUpdateJournal as unknown as (
+                  id: string,
+                  data: Partial<{ notes: string; tags: string[] }> & {
+                    notes: string;
+                    tags: string[];
+                  },
+                ) => void
+              }
+              onDeleteEntry={onDeleteJournal}
+            />
+          )}
+          {tab === "calendar" && <EconomicCalendar />}
+          {tab === "news" && <NewsFeed />}
+        </div>
+      )}
     </div>
   );
 }

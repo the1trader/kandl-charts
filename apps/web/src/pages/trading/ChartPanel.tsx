@@ -26,7 +26,13 @@ import {
   useRef,
   useState,
 } from "react";
+import { KandlCanvasBadge } from "../../components/KandlLogo.tsx";
 import { updateChartPreferences, useChartPreferences } from "../../hooks/useChartPreferences.ts";
+import {
+  copyChartSnapshotToClipboard,
+  downloadChartSnapshot,
+} from "../../lib/chartSnapshot.ts";
+import { toHeikinAshi } from "../../lib/heikinAshi.ts";
 import { BandsIndicator } from "../../lib/chart-plugins/bands-indicator/bands-indicator.ts";
 import { DeltaTooltipPrimitive } from "../../lib/chart-plugins/delta-tooltip/delta-tooltip.ts";
 import {
@@ -65,6 +71,14 @@ import { DRAWING_STYLES_EVENT, getStyleDefaults } from "./drawingStyles.ts";
 import { NewsOverlay } from "./NewsOverlay.tsx";
 import { ObjectTreePanel } from "./ObjectTreePanel.tsx";
 import { useChallengeLevels } from "./useChallengeLevels.ts";
+import { ChartQuickScaleBar, PriceAxisQuickAddButton } from "./ChartOverlayWidgets.tsx";
+import {
+  buildTimeFormatter,
+  toLineStyle,
+  toPriceScaleMode,
+  useAlternateChartSeries,
+  useChartAlertsOverlay,
+} from "./useChartEnhancements.ts";
 import { useIndicators } from "./useIndicators.ts";
 import { useNewsOverlay } from "./useNewsOverlay.ts";
 import { useSlTpDrag } from "./useSlTpDrag.ts";
@@ -270,6 +284,11 @@ export interface ChartPanelProps {
    * staleness watchdog must not treat the old last-bar as a data gap.
    */
   isReplaying?: boolean;
+  /** False in self-hosted charting + alerts mode (hides mock news overlay). */
+  hasTrading?: boolean;
+  onToggleIndicator?: (type: IndicatorType) => void;
+  /** Opens the rich Create Alert dialog prefilled with `price`. */
+  onOpenCreateAlert?: (price?: number) => void;
 }
 
 // ── Chart plugin overlays ─────────────────────────────────────────────────────
@@ -1027,6 +1046,13 @@ function ObjectTreeOverlay({
   selectedIds,
   pipDigits,
   currentTf,
+  activeIndicators,
+  onToggleIndicator,
+  lockAllDrawings,
+  onToggleLockAllDrawings,
+  hideAllDrawings,
+  onToggleHideAllDrawings,
+  onClearDrawings,
   open,
   onToggle,
   onSelect,
@@ -1038,6 +1064,13 @@ function ObjectTreeOverlay({
   selectedIds: string[];
   pipDigits: number;
   currentTf: string;
+  activeIndicators?: IndicatorType[];
+  onToggleIndicator?: (type: IndicatorType) => void;
+  lockAllDrawings?: boolean;
+  onToggleLockAllDrawings?: () => void;
+  hideAllDrawings?: boolean;
+  onToggleHideAllDrawings?: () => void;
+  onClearDrawings?: () => void;
   open: boolean;
   onToggle: () => void;
   onSelect: (d: DrawingLine) => void;
@@ -1045,15 +1078,15 @@ function ObjectTreeOverlay({
   onRemove: (id: string) => void;
   onReorder: (d: DrawingLine, dir: "front" | "back") => void;
 }) {
-  if (drawings.length === 0) return null;
+  if (!open && drawings.length === 0 && (activeIndicators?.length ?? 0) === 0) return null;
   return (
     <>
       <button
         type="button"
-        title="Object tree (drawings)"
+        title="Object tree (drawings & indicators)"
         onClick={onToggle}
         className={cn(
-          "absolute bottom-2 left-2 z-10 p-1.5 rounded-md border border-border bg-card/90 shadow",
+          "absolute bottom-7 left-[106px] z-10 p-1.5 rounded-md border border-border bg-card/90 shadow",
           open ? "text-primary" : "text-muted-foreground hover:text-foreground",
         )}
       >
@@ -1065,6 +1098,13 @@ function ObjectTreeOverlay({
           selectedIds={selectedIds}
           pipDigits={pipDigits}
           currentTf={currentTf}
+          activeIndicators={activeIndicators}
+          onToggleIndicator={onToggleIndicator}
+          lockAllDrawings={lockAllDrawings}
+          onToggleLockAllDrawings={onToggleLockAllDrawings}
+          hideAllDrawings={hideAllDrawings}
+          onToggleHideAllDrawings={onToggleHideAllDrawings}
+          onClearDrawings={onClearDrawings}
           onSelect={onSelect}
           onUpdate={onUpdate}
           onRemove={onRemove}
@@ -1113,6 +1153,9 @@ export function ChartPanel({
   onClearDrawings,
   onClearIndicators,
   isReplaying = false,
+  hasTrading = true,
+  onToggleIndicator,
+  onOpenCreateAlert,
 }: ChartPanelProps) {
   const queryClient = useQueryClient();
   const lastGapRefetchAtRef = useRef<number>(0);
@@ -1228,12 +1271,17 @@ export function ChartPanel({
     [drawings, selectedDrawingIds],
   );
 
-  // Drawings actually shown on this chart: not hidden, and either visible on
-  // all timeframes or scoped to the current one.
-  const visibleDrawings = useMemo(
-    () => drawings.filter((d) => !d.hidden && (d.visibility !== "tf" || d.createdTf === timeframe)),
-    [drawings, timeframe],
-  );
+  // Drawings actually shown on this chart: respects global hideAll/lockAll,
+  // per-drawing hidden flag, and timeframe visibility scope.
+  const visibleDrawings = useMemo(() => {
+    if (chartPrefs.hideAllDrawings) return [];
+    return drawings
+      .filter((d) => !d.hidden && (d.visibility !== "tf" || d.createdTf === timeframe))
+      .map((d) => (chartPrefs.lockAllDrawings ? { ...d, locked: true } : d));
+  }, [drawings, timeframe, chartPrefs.hideAllDrawings, chartPrefs.lockAllDrawings]);
+
+  // TradingView-style "+" quick-alert button position along the right price axis
+  const [axisQuickAdd, setAxisQuickAdd] = useState<{ y: number; price: number } | null>(null);
 
   // Stable refs so the chart-create effect doesn't re-run on every parent render
   // when these props are unstable (e.g. inline onAddDrawing).
@@ -1327,7 +1375,14 @@ export function ChartPanel({
       historicalExtra.view === `${selectedSymbol}:${timeframe}` ? historicalExtra.bars : [];
     return extra.length === 0 ? candles : [...extra, ...candles];
   }, [historicalExtra, candles, selectedSymbol, timeframe]);
-  const { chartData, volumeData } = useChartData(allCandles, colors);
+  const { chartData: rawChartData, volumeData } = useChartData(allCandles, colors);
+  const chartData = useMemo(
+    () =>
+      chartPrefs.chartStyle === "heikin-ashi"
+        ? (toHeikinAshi(rawChartData as Array<CandlestickData<Time> & { time: number }>) as CandlestickData<Time>[])
+        : rawChartData,
+    [rawChartData, chartPrefs.chartStyle],
+  );
 
   const {
     newsConfig,
@@ -1412,6 +1467,10 @@ export function ChartPanel({
 
   const handleAddAlert = useCallback(
     (price: number) => {
+      if (onOpenCreateAlert) {
+        onOpenCreateAlert(price);
+        return;
+      }
       const rounded = parseFloat(price.toFixed(pipDigits));
       onAddDrawing({
         id: crypto.randomUUID(),
@@ -1423,10 +1482,76 @@ export function ChartPanel({
       });
       toast.info("Alert set", `${selectedSymbol} at ${rounded}`);
     },
-    [onAddDrawing, pipDigits, timeframe, selectedSymbol],
+    [onOpenCreateAlert, onAddDrawing, pipDigits, timeframe, selectedSymbol],
   );
 
   useIndicators(chartRef, candleSeriesRef, chartData, activeIndicators, isDark);
+  useChartAlertsOverlay(candleSeriesRef, selectedSymbol, pipDigits, chartEpoch);
+  useAlternateChartSeries(
+    chartRef,
+    candleSeriesRef,
+    chartPrefs.chartStyle,
+    chartData,
+    colors,
+    pipDigits,
+    chartEpoch,
+  );
+
+  // Global toolbar / hotkey command bridge (snapshot, settings, reset view, object tree)
+  useEffect(() => {
+    const captureMeta = () => ({
+      symbol: selectedSymbol,
+      timeframe,
+      priceText: tick ? tick.bid.toFixed(pipDigits) : undefined,
+      isDark,
+    });
+    const onSnapshotCopy = () => {
+      const chart = chartRef.current;
+      if (!chart) return;
+      try {
+        const canvas = chart.takeScreenshot();
+        void copyChartSnapshotToClipboard(canvas, captureMeta())
+          .then((outcome) => {
+            if (outcome === "copied") {
+              toast.success("Snapshot copied", "Chart PNG copied to your clipboard");
+            } else {
+              toast.success("Snapshot saved", "Chart PNG downloaded");
+            }
+          })
+          .catch(() => toast.error("Snapshot failed", "Could not capture chart image"));
+      } catch {
+        toast.error("Snapshot failed", "Chart canvas unavailable");
+      }
+    };
+    const onSnapshotDownload = () => {
+      const chart = chartRef.current;
+      if (!chart) return;
+      try {
+        const canvas = chart.takeScreenshot();
+        void downloadChartSnapshot(canvas, captureMeta())
+          .then(() => toast.success("Snapshot downloaded", `${selectedSymbol} ${timeframe} PNG`))
+          .catch(() => toast.error("Download failed", "Could not export PNG"));
+      } catch {
+        toast.error("Download failed", "Chart canvas unavailable");
+      }
+    };
+    const onOpenSettings = () => setShowChartSettings(true);
+    const onReset = () => handleResetView();
+    const onOpenObjTree = () => setShowObjectTree((v) => !v);
+
+    window.addEventListener("kandl:snapshot-copy", onSnapshotCopy);
+    window.addEventListener("kandl:snapshot-download", onSnapshotDownload);
+    window.addEventListener("kandl:open-settings", onOpenSettings);
+    window.addEventListener("kandl:reset-view", onReset);
+    window.addEventListener("kandl:open-object-tree", onOpenObjTree);
+    return () => {
+      window.removeEventListener("kandl:snapshot-copy", onSnapshotCopy);
+      window.removeEventListener("kandl:snapshot-download", onSnapshotDownload);
+      window.removeEventListener("kandl:open-settings", onOpenSettings);
+      window.removeEventListener("kandl:reset-view", onReset);
+      window.removeEventListener("kandl:open-object-tree", onOpenObjTree);
+    };
+  }, [selectedSymbol, timeframe, tick, pipDigits, isDark, handleResetView]);
 
   // ── Replay trade event markers ─────────────────────────────
   useEffect(() => {
@@ -1475,6 +1600,7 @@ export function ChartPanel({
 
     const chart = createChart(containerRef.current, {
       layout: {
+        attributionLogo: false,
         background: { type: ColorType.Solid, color: colors.background },
         textColor: colors.text,
         fontFamily: "'JetBrains Mono', 'SF Mono', 'Fira Code', 'Cascadia Code', monospace",
@@ -1581,8 +1707,19 @@ export function ChartPanel({
     });
     volumeSeriesRef.current = volumeSeries;
 
-    // Subscribe to crosshair move for OHLCV legend
+    // Subscribe to crosshair move for OHLCV legend + right price-axis "+" alert button
     chart.subscribeCrosshairMove((param) => {
+      if (param?.point && Number.isFinite(param.point.y) && param.point.y > 10) {
+        const p = candleSeries.coordinateToPrice(param.point.y);
+        if (typeof p === "number" && Number.isFinite(p) && p > 0) {
+          setAxisQuickAdd({ y: param.point.y, price: p });
+        } else {
+          setAxisQuickAdd(null);
+        }
+      } else {
+        setAxisQuickAdd(null);
+      }
+
       if (!param?.time) {
         restoreLegendOnLeave(legendRestoredRef, lastCandleRef, legendVolRef, setLegend);
         return;
@@ -1732,22 +1869,32 @@ export function ChartPanel({
 
   // ── Live appearance settings (no chart recreation) ──
   useEffect(() => {
-    // `colors` already carries the user's overrides (mergeChartColors).
     const up = colors.up;
     const down = colors.down;
+    const isHollow = chartPrefs.chartStyle === "hollow";
+    const borderUp = chartPrefs.candleBorderUpColor || up;
+    const borderDown = chartPrefs.candleBorderDownColor || down;
+    const wickUp = chartPrefs.candleWickUpColor || up;
+    const wickDown = chartPrefs.candleWickDownColor || down;
+
     candleSeriesRef.current?.applyOptions({
-      upColor: up,
+      upColor: isHollow ? "transparent" : up,
       downColor: down,
-      borderUpColor: up,
-      borderDownColor: down,
-      wickUpColor: up,
-      wickDownColor: down,
+      borderUpColor: borderUp,
+      borderDownColor: borderDown,
+      wickUpColor: wickUp,
+      wickDownColor: wickDown,
       wickVisible: chartPrefs.showWicks,
-      borderVisible: chartPrefs.showCandleBorders,
+      borderVisible: isHollow ? true : chartPrefs.showCandleBorders,
     });
   }, [
+    chartPrefs.chartStyle,
     chartPrefs.candleUpColor,
     chartPrefs.candleDownColor,
+    chartPrefs.candleBorderUpColor,
+    chartPrefs.candleBorderDownColor,
+    chartPrefs.candleWickUpColor,
+    chartPrefs.candleWickDownColor,
     chartPrefs.showWicks,
     chartPrefs.showCandleBorders,
     colors.up,
@@ -1760,13 +1907,53 @@ export function ChartPanel({
   }, [chartPrefs.showVolume, chartEpoch]);
 
   useEffect(() => {
+    const gridLineStyle = toLineStyle(chartPrefs.gridStyle);
+    const chLineStyle = toLineStyle(chartPrefs.crosshairStyle);
+    const bgOpt = chartPrefs.colorBackgroundBottom
+      ? {
+          type: ColorType.VerticalGradient as const,
+          topColor: colors.background,
+          bottomColor: chartPrefs.colorBackgroundBottom,
+        }
+      : { type: ColorType.Solid as const, color: colors.background };
+    const tzFormatter = buildTimeFormatter(chartPrefs.timezone);
+
     chartRef.current?.applyOptions({
-      grid: {
-        vertLines: { visible: chartPrefs.showGrid },
-        horzLines: { visible: chartPrefs.showGrid },
+      layout: {
+        attributionLogo: false,
+        background: bgOpt,
+        textColor: colors.text,
       },
+      grid: {
+        vertLines: { visible: chartPrefs.showGrid, color: colors.grid, style: gridLineStyle },
+        horzLines: { visible: chartPrefs.showGrid, color: colors.grid, style: gridLineStyle },
+      },
+      crosshair: {
+        mode: chartPrefs.crosshairMode === "magnet" ? CrosshairMode.Magnet : CrosshairMode.Normal,
+        vertLine: { color: colors.crosshair, style: chLineStyle },
+        horzLine: { color: colors.crosshair, style: chLineStyle },
+      },
+      rightPriceScale: {
+        mode: toPriceScaleMode(chartPrefs.priceScaleMode),
+        invertScale: chartPrefs.priceScaleInverted,
+      },
+      ...(tzFormatter ? { localization: { timeFormatter: tzFormatter } } : {}),
     });
-  }, [chartPrefs.showGrid, chartEpoch]);
+  }, [
+    colors.background,
+    colors.text,
+    colors.grid,
+    colors.crosshair,
+    chartPrefs.colorBackgroundBottom,
+    chartPrefs.showGrid,
+    chartPrefs.gridStyle,
+    chartPrefs.crosshairMode,
+    chartPrefs.crosshairStyle,
+    chartPrefs.priceScaleMode,
+    chartPrefs.priceScaleInverted,
+    chartPrefs.timezone,
+    chartEpoch,
+  ]);
 
   // Timeframe change — the chart instance is NOT recreated (so drawings stay
   // attached); instead we update the persistent chart's options and re-point
@@ -2056,12 +2243,23 @@ export function ChartPanel({
         />
       )}
 
-      {/* Object tree: toggle button + panel listing every drawing on the symbol */}
+      {/* Object tree: toggle button + panel listing every drawing & indicator */}
       <ObjectTreeOverlay
         drawings={drawings}
         selectedIds={selectedDrawingIds}
         pipDigits={pipDigits}
         currentTf={timeframe}
+        activeIndicators={activeIndicators}
+        onToggleIndicator={onToggleIndicator}
+        lockAllDrawings={chartPrefs.lockAllDrawings}
+        onToggleLockAllDrawings={() =>
+          updateChartPreferences({ lockAllDrawings: !chartPrefs.lockAllDrawings })
+        }
+        hideAllDrawings={chartPrefs.hideAllDrawings}
+        onToggleHideAllDrawings={() =>
+          updateChartPreferences({ hideAllDrawings: !chartPrefs.hideAllDrawings })
+        }
+        onClearDrawings={onClearDrawings}
         open={showObjectTree}
         onToggle={() => setShowObjectTree((v) => !v)}
         onSelect={handleObjectTreeSelect}
@@ -2070,9 +2268,8 @@ export function ChartPanel({
         onReorder={handleReorderDrawing}
       />
 
-      {/* News overlay (popup, config dialog, button) */}
-      {/* No economic-calendar data source exists for Hyperliquid markets. */}
-      {!isHyperliquidMode() && (
+      {/* News overlay (hidden in pure self-hosted charting mode and Hyperliquid mode) */}
+      {hasTrading && !isHyperliquidMode() && (
         <NewsOverlay
           newsConfig={newsConfig}
           setNewsConfig={setNewsConfig}
@@ -2121,7 +2318,39 @@ export function ChartPanel({
       />
 
       {/* Chart container — cursor is managed imperatively by DrawingToolsManager */}
-      <div ref={containerRef} className="w-full h-full" onContextMenu={handleChartContextMenu} />
+      <div
+        ref={containerRef}
+        className="w-full h-full cursor-crosshair"
+        onContextMenu={handleChartContextMenu}
+        onMouseLeave={() => setAxisQuickAdd(null)}
+        onDoubleClick={() => {
+          if (drawingTool === "none" && selectedDrawingIds.length === 0) {
+            setShowChartSettings(true);
+          }
+        }}
+      />
+
+      {/* Custom Kandl emblem in bottom-left (replaces TradingView canvas watermark) */}
+      <div className="absolute bottom-7 left-3 z-10 pointer-events-none">
+        <KandlCanvasBadge isDark={isDark} />
+      </div>
+
+      {/* TradingView-style bottom-right quick scale bar (Log / % / Auto / Live) */}
+      <ChartQuickScaleBar
+        prefs={chartPrefs}
+        onResetView={handleResetView}
+        onJumpToLive={() => chartRef.current?.timeScale().scrollToRealTime()}
+      />
+
+      {/* TradingView-style "+" quick-alert button along the right price scale */}
+      {axisQuickAdd && drawingTool === "none" && (
+        <PriceAxisQuickAddButton
+          y={axisQuickAdd.y}
+          price={axisQuickAdd.price}
+          pipDigits={pipDigits}
+          onClick={handleAddAlert}
+        />
+      )}
 
       {/* Left tool rail — docked to the chart edge, vertically centred, exactly
           where TradingView puts it. Flyouts open to the right on hover. */}
@@ -2130,8 +2359,20 @@ export function ChartPanel({
         onDrawingTool={(t) => onDrawingToolSelect?.(t)}
         magnetMode={magnetMode}
         onCycleMagnet={onCycleMagnet}
+        stayInDrawingMode={stayInDrawingMode}
+        onToggleStayInDrawingMode={() =>
+          updateChartPreferences({ stayInDrawingMode: !stayInDrawingMode })
+        }
+        lockAllDrawings={chartPrefs.lockAllDrawings}
+        onToggleLockAllDrawings={() =>
+          updateChartPreferences({ lockAllDrawings: !chartPrefs.lockAllDrawings })
+        }
+        hideAllDrawings={chartPrefs.hideAllDrawings}
+        onToggleHideAllDrawings={() =>
+          updateChartPreferences({ hideAllDrawings: !chartPrefs.hideAllDrawings })
+        }
         drawingCount={visibleDrawings.length}
-        onOpenObjectTree={() => setShowObjectTree(true)}
+        onOpenObjectTree={() => setShowObjectTree((v) => !v)}
         onClearDrawings={onClearDrawings}
       />
     </div>

@@ -4,17 +4,22 @@ import {
   ArrowUpRight,
   Circle,
   Equal,
+  Eye,
   EyeOff,
   Layers,
   Layers3,
   ListTree,
-  Magnet,
+  Lock,
+  LockOpen,
   type LucideIcon,
+  Magnet,
   Minus,
   MousePointer2,
   MoveUpRight,
   MoveVertical,
+  PanelLeftClose,
   PenTool,
+  Repeat,
   Ruler,
   Spline,
   Square,
@@ -191,6 +196,12 @@ export interface DrawingToolRailProps {
   onDrawingTool: (t: DrawingTool) => void;
   magnetMode?: MagnetMode;
   onCycleMagnet?: () => void;
+  stayInDrawingMode?: boolean;
+  onToggleStayInDrawingMode?: () => void;
+  lockAllDrawings?: boolean;
+  onToggleLockAllDrawings?: () => void;
+  hideAllDrawings?: boolean;
+  onToggleHideAllDrawings?: () => void;
   drawingCount?: number;
   onOpenObjectTree?: () => void;
   onClearDrawings?: () => void;
@@ -201,6 +212,12 @@ export function DrawingToolRail({
   onDrawingTool,
   magnetMode = "none",
   onCycleMagnet,
+  stayInDrawingMode = false,
+  onToggleStayInDrawingMode,
+  lockAllDrawings = false,
+  onToggleLockAllDrawings,
+  hideAllDrawings = false,
+  onToggleHideAllDrawings,
   drawingCount = 0,
   onOpenObjectTree,
   onClearDrawings,
@@ -270,19 +287,43 @@ export function DrawingToolRail({
 
       <div className="my-0.5 h-px w-5 bg-border/60" />
 
-      {/* Utility row — matches TradingView's magnet / object tree / remove-all */}
+      {/* Utility row — matches TradingView's magnet / stay-in-drawing / lock / hide / object tree / remove-all */}
       {onCycleMagnet && (
         <RailButton
           icon={Magnet}
           title={
             magnetMode === "strong"
-              ? "Magnet: strong"
+              ? "Magnet: strong (OHLC snap)"
               : magnetMode === "weak"
-                ? "Magnet: weak"
+                ? "Magnet: weak (near OHLC)"
                 : "Magnet: off"
           }
           active={magnetMode !== "none"}
           onClick={onCycleMagnet}
+        />
+      )}
+      {onToggleStayInDrawingMode && (
+        <RailButton
+          icon={Repeat}
+          title={stayInDrawingMode ? "Stay in drawing mode: ON" : "Stay in drawing mode: OFF"}
+          active={stayInDrawingMode}
+          onClick={onToggleStayInDrawingMode}
+        />
+      )}
+      {onToggleLockAllDrawings && (
+        <RailButton
+          icon={lockAllDrawings ? Lock : LockOpen}
+          title={lockAllDrawings ? "Unlock all drawings" : "Lock all drawings"}
+          active={lockAllDrawings}
+          onClick={onToggleLockAllDrawings}
+        />
+      )}
+      {onToggleHideAllDrawings && (
+        <RailButton
+          icon={hideAllDrawings ? EyeOff : Eye}
+          title={hideAllDrawings ? "Show all drawings" : "Hide all drawings"}
+          active={hideAllDrawings}
+          onClick={onToggleHideAllDrawings}
         />
       )}
       {onOpenObjectTree && (
@@ -298,7 +339,7 @@ export function DrawingToolRail({
       )}
 
       <div className="my-0.5 h-px w-5 bg-border/60" />
-      <RailButton icon={EyeOff} title="Hide toolbar" onClick={() => setHidden(true)} />
+      <RailButton icon={PanelLeftClose} title="Collapse drawing toolbar" onClick={() => setHidden(true)} />
     </div>
   );
 }

@@ -426,10 +426,23 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
     () => getPipDigits(symbolInfo, selectedSymbol),
     [symbolInfo, selectedSymbol],
   );
-  const isDark =
-    typeof document === "undefined"
-      ? true
-      : !document.documentElement.classList.contains("light");
+  const [isDark, setIsDark] = useState(() => {
+    if (typeof document === "undefined") return true;
+    const saved = safeStorage.getItem("theme");
+    if (saved === "light") document.documentElement.classList.add("light");
+    else if (saved === "dark") document.documentElement.classList.remove("light");
+    return !document.documentElement.classList.contains("light");
+  });
+
+  useEffect(() => {
+    const syncTheme = () => {
+      if (typeof document !== "undefined") {
+        setIsDark(!document.documentElement.classList.contains("light"));
+      }
+    };
+    window.addEventListener("kandl:theme-changed", syncTheme);
+    return () => window.removeEventListener("kandl:theme-changed", syncTheme);
+  }, []);
 
   const value: TerminalContextValue = {
     selectedSymbol,

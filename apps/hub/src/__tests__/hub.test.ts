@@ -338,4 +338,87 @@ describe("BarAggregator history merge + FileBridgeSource + Remote Ingest", () =>
     agg.close();
     store.close();
   });
+
+  it("supports creating, patching, firing, and listing history for price alerts", async () => {
+    const dir = tmpDir();
+    const cfg = makeConfig(dir);
+    const store = new SqliteStore(dir);
+    const agg = new BarAggregator(store);
+    const reg = new InstrumentRegistry(cfg.symbols);
+    const bus = new FanoutBus();
+    const alerts = new AlertEngine(store, cfg);
+
+    const srv = createHubServer({
+      config: cfg,
+      registry: reg,
+      store,
+      aggregator: agg,
+      bus,
+      alerts,
+      bridge: {
+        getStatus: () => ({ connected: true, lastTickAt: Date.now(), lastHeartbeatAt: Date.now() }),
+        requestHistory: () => false,
+      },
+      getFeedSource: () => "exness-mt5",
+    });
+    await srv.start();
+    const addr = srv.server.address() as net.AddressInfo;
+    const base = `http://127.0.0.1:${addr.port}`;
+
+    const created = (await fetch(`${base}/api/alerts`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        symbol: "XAUUSD",
+        condition: "above",
+        targetPrice: 2700,
+        note: "Breakout",
+        oneShot: true,
+        sound: "radar",
+        telegramEnabled: false,
+      }),
+    }).then((r) => r.json())) as { id: string; sound: string; telegramEnabled: boolean };
+
+    expect(created.sound).toBe("radar");
+    expect(created.telegramEnabled).toBe(false);
+
+    // Pause via PATCH, then re-enable with updated target price
+    const patched = (await fetch(`${base}/api/alerts/${created.id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ targetPrice: 2705, enabled: true, sound: "cash" }),
+    }).then((r) => r.json())) as { targetPrice: number; sound: string; enabled: boolean };
+    expect(patched).toMatchObject({ targetPrice: 2705, sound: "cash", enabled: true });
+
+    // Trigger via AlertEngine and verify alert_logs history
+    const fired: TriggeredAlertEvent[] = [];
+    alerts.onAlert((ev) => fired.push(ev));
+    const now = Date.now();
+    alerts.evaluateTick({ symbol: "XAUUSD", bid: 2704.0, ask: 2704.2, timestamp: now });
+    alerts.evaluateTick({ symbol: "XAUUSD", bid: 2706.0, ask: 2706.2, timestamp: now + 1000 });
+
+    expect(fired).toHaveLength(1);
+    expect(fired[0]).toMatchObject({
+      symbol: "XAUUSD",
+      target: 2705,
+      sound: "cash",
+      telegramEnabled: false,
+    });
+
+    const history = (await fetch(`${base}/api/alerts/history`).then((r) => r.json())) as Array<{
+      symbol: string;
+      target: number;
+      label: string;
+    }>;
+    expect(history).toHaveLength(1);
+    expect(history[0]).toMatchObject({
+      symbol: "XAUUSD",
+      target: 2705,
+      label: "Breakout",
+    });
+
+    await srv.stop();
+    agg.close();
+    store.close();
+  });
 });

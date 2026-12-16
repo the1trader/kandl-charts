@@ -104,7 +104,7 @@ export function createHubServer(deps: HubServerDeps) {
     } else {
       res.setHeader("Access-Control-Allow-Origin", "*");
     }
-    res.setHeader("Access-Control-Allow-Methods", "GET,PUT,POST,DELETE,OPTIONS");
+    res.setHeader("Access-Control-Allow-Methods", "GET,PUT,POST,PATCH,DELETE,OPTIONS");
     res.setHeader("Access-Control-Allow-Headers", "Content-Type,Authorization,X-Kandl-User,X-Bridge-Token");
     if (req.method === "OPTIONS") {
       res.writeHead(204);
@@ -265,6 +265,12 @@ export function createHubServer(deps: HubServerDeps) {
         return;
       }
 
+      if (pathname === "/api/alerts/history" && req.method === "GET") {
+        const limit = Number(reqUrl.searchParams.get("limit") || 100);
+        sendJson(res, 200, store.listAlertLogs(userId, Number.isFinite(limit) ? limit : 100));
+        return;
+      }
+
       if (pathname === "/api/alerts" && req.method === "POST") {
         const body = await readBodyJson<{
           symbol?: string;
@@ -272,6 +278,8 @@ export function createHubServer(deps: HubServerDeps) {
           targetPrice?: number;
           note?: string;
           oneShot?: boolean;
+          sound?: string;
+          telegramEnabled?: boolean;
         }>(req);
         const sym = body?.symbol?.toUpperCase() || "";
         const condition = body?.condition || "cross";
@@ -293,8 +301,50 @@ export function createHubServer(deps: HubServerDeps) {
           note: String(body?.note || "").slice(0, 140),
           enabled: true,
           oneShot: body?.oneShot !== false,
+          sound: typeof body?.sound === "string" ? body.sound.slice(0, 32) : "chime",
+          telegramEnabled: body?.telegramEnabled !== false,
         });
         sendJson(res, 201, created);
+        return;
+      }
+
+      if (pathname.startsWith("/api/alerts/") && pathname !== "/api/alerts/test" && req.method === "PATCH") {
+        const id = decodeURIComponent(pathname.slice("/api/alerts/".length));
+        const body = await readBodyJson<{
+          condition?: "above" | "below" | "cross";
+          targetPrice?: number;
+          note?: string;
+          enabled?: boolean;
+          oneShot?: boolean;
+          sound?: string;
+          telegramEnabled?: boolean;
+        }>(req);
+        if (!body) {
+          sendJson(res, 400, { error: "Invalid JSON body" });
+          return;
+        }
+        if (body.condition !== undefined && !["above", "below", "cross"].includes(body.condition)) {
+          sendJson(res, 400, { error: "Invalid condition" });
+          return;
+        }
+        if (body.targetPrice !== undefined && (!Number.isFinite(body.targetPrice) || body.targetPrice <= 0)) {
+          sendJson(res, 400, { error: "Invalid targetPrice" });
+          return;
+        }
+        const updated = store.updateAlert(id, userId, {
+          ...(body.condition !== undefined ? { condition: body.condition } : {}),
+          ...(body.targetPrice !== undefined ? { targetPrice: Number(body.targetPrice) } : {}),
+          ...(body.note !== undefined ? { note: String(body.note).slice(0, 140) } : {}),
+          ...(body.enabled !== undefined ? { enabled: Boolean(body.enabled) } : {}),
+          ...(body.oneShot !== undefined ? { oneShot: Boolean(body.oneShot) } : {}),
+          ...(body.sound !== undefined ? { sound: String(body.sound).slice(0, 32) } : {}),
+          ...(body.telegramEnabled !== undefined ? { telegramEnabled: Boolean(body.telegramEnabled) } : {}),
+        });
+        if (!updated) {
+          sendJson(res, 404, { error: "Alert not found" });
+          return;
+        }
+        sendJson(res, 200, updated);
         return;
       }
 

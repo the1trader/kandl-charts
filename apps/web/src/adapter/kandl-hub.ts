@@ -8,6 +8,7 @@ import type {
   StorageDriver,
   Unsubscribe,
 } from "./types.ts";
+import { playAlertSound } from "../lib/alertSounds.ts";
 import { safeStorage } from "../lib/safe-storage.ts";
 import type { Candle, Symbol } from "../services/schemas.ts";
 import { toast } from "../services/toast.ts";
@@ -28,8 +29,30 @@ export interface PriceAlertItem {
   note: string;
   enabled: boolean;
   oneShot: boolean;
+  sound?: string;
+  telegramEnabled?: boolean;
   lastFiredAt: number;
   createdAt: number;
+}
+
+export interface AlertLogItem {
+  id: string;
+  userId: string;
+  source: "drawing" | "price_alert";
+  symbol: string;
+  price: number;
+  target: number;
+  direction: "above" | "below";
+  label: string;
+  timestamp: number;
+}
+
+export const ALERTS_CHANGED_EVENT = "kandl-alerts-changed";
+
+export function notifyAlertsChanged(): void {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event(ALERTS_CHANGED_EVENT));
+  }
 }
 
 const statusListeners = new Set<(status: HubFeedStatus) => void>();
@@ -115,22 +138,51 @@ async function hubFetch<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const kandlAlertsApi = {
   list: () => hubFetch<PriceAlertItem[]>("/api/alerts"),
-  create: (input: {
+  history: (limit = 100) => hubFetch<AlertLogItem[]>(`/api/alerts/history?limit=${limit}`),
+  create: async (input: {
     symbol: string;
     condition: "above" | "below" | "cross";
     targetPrice: number;
     note?: string;
     oneShot?: boolean;
-  }) =>
-    hubFetch<PriceAlertItem>("/api/alerts", {
+    sound?: string;
+    telegramEnabled?: boolean;
+  }) => {
+    const created = await hubFetch<PriceAlertItem>("/api/alerts", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(input),
-    }),
-  remove: (id: string) =>
-    hubFetch<{ ok: boolean }>(`/api/alerts/${encodeURIComponent(id)}`, {
+    });
+    notifyAlertsChanged();
+    return created;
+  },
+  update: async (
+    id: string,
+    patch: Partial<{
+      condition: "above" | "below" | "cross";
+      targetPrice: number;
+      note: string;
+      enabled: boolean;
+      oneShot: boolean;
+      sound: string;
+      telegramEnabled: boolean;
+    }>,
+  ) => {
+    const updated = await hubFetch<PriceAlertItem>(`/api/alerts/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    });
+    notifyAlertsChanged();
+    return updated;
+  },
+  remove: async (id: string) => {
+    const res = await hubFetch<{ ok: boolean }>(`/api/alerts/${encodeURIComponent(id)}`, {
       method: "DELETE",
-    }),
+    });
+    notifyAlertsChanged();
+    return res;
+  },
   sendTest: () =>
     hubFetch<{ ok: boolean; error?: string }>("/api/alerts/test", {
       method: "POST",
@@ -239,7 +291,10 @@ export function createKandlHubAdapter(): OpenChartsAdapter {
           const sym = String(data.symbol || "");
           const dir = data.direction === "above" ? "above" : "below";
           const label = String(data.label || data.target || "");
+          const sound = typeof data.sound === "string" ? data.sound : undefined;
+          playAlertSound(sound);
           toast.info(`Alert · ${sym}`, `Crossed ${dir}: ${label}`);
+          notifyAlertsChanged();
         }
       } catch {
         /* ignore malformed frame */

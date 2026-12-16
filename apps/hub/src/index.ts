@@ -30,7 +30,16 @@ async function main() {
   let sim: SimProvider | null = null;
 
   alerts.onAlert((ev) => {
-    bus.broadcast({ type: "alert", ...ev });
+    bus.sendToUser(ev.userId, {
+      type: "alert",
+      symbol: ev.symbol,
+      price: ev.price,
+      target: ev.target,
+      direction: ev.direction,
+      label: ev.label,
+      sound: ev.sound,
+      timestamp: ev.timestamp,
+    });
   });
 
   const handleTick = (tick: { symbol: string; bid: number; ask: number; timestamp: number }) => {

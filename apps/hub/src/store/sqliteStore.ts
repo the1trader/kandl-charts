@@ -24,8 +24,22 @@ export interface PriceAlert {
   note: string;
   enabled: boolean;
   oneShot: boolean;
+  sound: string;
+  telegramEnabled: boolean;
   lastFiredAt: number;
   createdAt: number;
+}
+
+export interface AlertLogEntry {
+  id: string;
+  userId: string;
+  source: "drawing" | "price_alert";
+  symbol: string;
+  price: number;
+  target: number;
+  direction: "above" | "below";
+  label: string;
+  timestamp: number;
 }
 
 export class SqliteStore {
@@ -71,13 +85,42 @@ export class SqliteStore {
         note TEXT NOT NULL DEFAULT '',
         enabled INTEGER NOT NULL DEFAULT 1,
         one_shot INTEGER NOT NULL DEFAULT 1,
+        sound TEXT NOT NULL DEFAULT 'chime',
+        telegram_enabled INTEGER NOT NULL DEFAULT 1,
         last_fired_at INTEGER NOT NULL DEFAULT 0,
         created_at INTEGER NOT NULL
       );
 
       CREATE INDEX IF NOT EXISTS idx_alerts_symbol
         ON alerts(symbol, enabled);
+
+      CREATE TABLE IF NOT EXISTS alert_logs (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        source TEXT NOT NULL,
+        symbol TEXT NOT NULL,
+        price REAL NOT NULL,
+        target REAL NOT NULL,
+        direction TEXT NOT NULL,
+        label TEXT NOT NULL DEFAULT '',
+        timestamp INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_alert_logs_user
+        ON alert_logs(user_id, timestamp DESC);
     `);
+
+    // Safe forward migrations for existing SQLite files
+    try {
+      this.db.exec(`ALTER TABLE alerts ADD COLUMN sound TEXT NOT NULL DEFAULT 'chime'`);
+    } catch {
+      /* already migrated */
+    }
+    try {
+      this.db.exec(`ALTER TABLE alerts ADD COLUMN telegram_enabled INTEGER NOT NULL DEFAULT 1`);
+    } catch {
+      /* already migrated */
+    }
   }
 
   upsertCandles(symbol: string, timeframe: string, bars: readonly StoredCandle[]): void {
@@ -210,12 +253,19 @@ export class SqliteStore {
     return rows.map(mapAlertRow);
   }
 
-  createAlert(alert: Omit<PriceAlert, "lastFiredAt" | "createdAt">): PriceAlert {
+  createAlert(
+    alert: Omit<PriceAlert, "lastFiredAt" | "createdAt" | "sound" | "telegramEnabled"> & {
+      sound?: string;
+      telegramEnabled?: boolean;
+    },
+  ): PriceAlert {
     const now = Date.now();
+    const sound = alert.sound?.trim() || "chime";
+    const telegramEnabled = alert.telegramEnabled !== false;
     this.db
       .prepare(
-        `INSERT INTO alerts (id, user_id, symbol, condition, target_price, note, enabled, one_shot, last_fired_at, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+        `INSERT INTO alerts (id, user_id, symbol, condition, target_price, note, enabled, one_shot, sound, telegram_enabled, last_fired_at, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
       )
       .run(
         alert.id,
@@ -226,9 +276,98 @@ export class SqliteStore {
         alert.note,
         alert.enabled ? 1 : 0,
         alert.oneShot ? 1 : 0,
+        sound,
+        telegramEnabled ? 1 : 0,
         now,
       );
-    return { ...alert, symbol: alert.symbol.toUpperCase(), lastFiredAt: 0, createdAt: now };
+    return {
+      ...alert,
+      symbol: alert.symbol.toUpperCase(),
+      sound,
+      telegramEnabled,
+      lastFiredAt: 0,
+      createdAt: now,
+    };
+  }
+
+  updateAlert(
+    id: string,
+    userId: string,
+    patch: Partial<
+      Pick<PriceAlert, "condition" | "targetPrice" | "note" | "enabled" | "oneShot" | "sound" | "telegramEnabled">
+    >,
+  ): PriceAlert | null {
+    const existing = this.db
+      .prepare(`SELECT * FROM alerts WHERE id = ? AND user_id = ?`)
+      .get(id, userId) as Record<string, unknown> | undefined;
+    if (!existing) return null;
+    const cur = mapAlertRow(existing);
+    const next: PriceAlert = {
+      ...cur,
+      ...(patch.condition !== undefined ? { condition: patch.condition } : {}),
+      ...(patch.targetPrice !== undefined ? { targetPrice: patch.targetPrice } : {}),
+      ...(patch.note !== undefined ? { note: patch.note } : {}),
+      ...(patch.enabled !== undefined ? { enabled: patch.enabled } : {}),
+      ...(patch.oneShot !== undefined ? { oneShot: patch.oneShot } : {}),
+      ...(patch.sound !== undefined ? { sound: patch.sound } : {}),
+      ...(patch.telegramEnabled !== undefined ? { telegramEnabled: patch.telegramEnabled } : {}),
+    };
+    this.db
+      .prepare(
+        `UPDATE alerts
+         SET condition = ?, target_price = ?, note = ?, enabled = ?, one_shot = ?, sound = ?, telegram_enabled = ?
+         WHERE id = ? AND user_id = ?`,
+      )
+      .run(
+        next.condition,
+        next.targetPrice,
+        next.note,
+        next.enabled ? 1 : 0,
+        next.oneShot ? 1 : 0,
+        next.sound,
+        next.telegramEnabled ? 1 : 0,
+        id,
+        userId,
+      );
+    return next;
+  }
+
+  recordAlertLog(entry: AlertLogEntry): void {
+    this.db
+      .prepare(
+        `INSERT INTO alert_logs (id, user_id, source, symbol, price, target, direction, label, timestamp)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        entry.id,
+        entry.userId,
+        entry.source,
+        entry.symbol.toUpperCase(),
+        entry.price,
+        entry.target,
+        entry.direction,
+        entry.label,
+        entry.timestamp,
+      );
+  }
+
+  listAlertLogs(userId: string, limit = 100): AlertLogEntry[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM alert_logs WHERE user_id = ? ORDER BY timestamp DESC LIMIT ?`,
+      )
+      .all(userId, Math.min(500, Math.max(1, limit))) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      userId: String(r.user_id),
+      source: String(r.source) as AlertLogEntry["source"],
+      symbol: String(r.symbol),
+      price: Number(r.price),
+      target: Number(r.target),
+      direction: String(r.direction) as AlertLogEntry["direction"],
+      label: String(r.label ?? ""),
+      timestamp: Number(r.timestamp),
+    }));
   }
 
   markAlertFired(id: string, disable: boolean): void {
@@ -259,6 +398,8 @@ function mapAlertRow(r: Record<string, unknown>): PriceAlert {
     note: String(r.note ?? ""),
     enabled: Number(r.enabled) === 1,
     oneShot: Number(r.one_shot) === 1,
+    sound: String(r.sound ?? "chime"),
+    telegramEnabled: r.telegram_enabled === undefined ? true : Number(r.telegram_enabled) === 1,
     lastFiredAt: Number(r.last_fired_at ?? 0),
     createdAt: Number(r.created_at ?? 0),
   };

@@ -1,4 +1,5 @@
 import type { DrawingLine } from "../../../pages/trading/constants";
+import { playAlertSound } from "../../alertSounds.ts";
 
 // Client-side line-cross alerts: when the live mid price crosses a drawing that
 // has `alertEnabled`, the chart fires an in-session toast + sound. (Server-side
@@ -44,21 +45,7 @@ export function detectCrossings(
   return out;
 }
 
-/** Short WebAudio beep for a fired alert (best-effort; silent if unavailable). */
+/** Play the user's configured in-app alert sound (respects mute/volume). */
 export function playAlertBeep(): void {
-  if (typeof AudioContext === "undefined") return;
-  try {
-    const ac = new AudioContext();
-    const osc = ac.createOscillator();
-    const gain = ac.createGain();
-    osc.frequency.value = 880;
-    gain.gain.value = 0.05;
-    osc.connect(gain);
-    gain.connect(ac.destination);
-    osc.start();
-    osc.stop(ac.currentTime + 0.15);
-    osc.onended = () => ac.close();
-  } catch {
-    /* audio unavailable */
-  }
+  playAlertSound();
 }

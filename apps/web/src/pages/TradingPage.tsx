@@ -1,9 +1,23 @@
-import { useCallback, useRef, useState } from "react";
+import {
+  ArrowUpDown,
+  Bell,
+  HelpCircle,
+  Layers,
+  Layers2,
+  List,
+  type LucideIcon,
+  Newspaper,
+  Settings,
+  Star,
+} from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { MobileAccountBar, MobileTradingPanel } from "../components/MobileTradingPanel.tsx";
 import { NewsFeed as MarketNewsFeed } from "../components/TradingPowerFeatures.tsx";
 import { TradingViewTechnicalAnalysis } from "../components/TradingViewWidgets.tsx";
+import { isHyperliquidMode } from "../hyperliquid/ui/mode.ts";
 import type { IndicatorType } from "../lib/indicators.ts";
 import { safeStorage } from "../lib/safe-storage.ts";
+import { cn } from "../lib/utils.ts";
 import type { PlaceOrderInput } from "../services/schemas.ts";
 import { updateChartPreferences } from "../hooks/useChartPreferences.ts";
 import { useTradingStore } from "../services/store.tsx";
@@ -11,13 +25,76 @@ import { useTerminal } from "../terminal/use-terminal.ts";
 import { BottomPanel } from "./trading/BottomPanel.tsx";
 import { ChartPanel } from "./trading/ChartPanel.tsx";
 import { ChartToolbar } from "./trading/ChartToolbar.tsx";
-import { REPLAY_ENABLED } from "./trading/constants.ts";
+import { REPLAY_ENABLED, type Timeframe } from "./trading/constants.ts";
+import { CreateAlertModal } from "./trading/CreateAlertModal.tsx";
 import { DOMPanel } from "./trading/DOMPanel.tsx";
 import { MarketClosedBanner } from "./trading/MarketClosedBanner.tsx";
 import { OrderPanel } from "./trading/OrderPanel.tsx";
 import { ReplayScrubber } from "./trading/ReplayScrubber.tsx";
+import { ShortcutsDialog } from "./trading/ShortcutsDialog.tsx";
 import { TelegramAlertsPanel } from "./trading/TelegramAlertsPanel.tsx";
 import { WatchlistPanel } from "./trading/WatchlistPanel.tsx";
+
+type RightPanelId = "order" | "dom" | "watchlist" | "alerts" | "news" | "tv-analysis";
+
+const QUICK_TF_MAP: Record<string, Timeframe> = {
+  "1": "1m",
+  "1m": "1m",
+  "5": "5m",
+  "5m": "5m",
+  "15": "15m",
+  "15m": "15m",
+  "30": "30m",
+  "30m": "30m",
+  "60": "1h",
+  "1h": "1h",
+  "240": "4h",
+  "4h": "4h",
+  d: "1d",
+  "1d": "1d",
+  w: "1w",
+  "1w": "1w",
+};
+
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || target.isContentEditable;
+}
+
+function DockIconButton({
+  icon: Icon,
+  label,
+  active,
+  accentClass,
+  onClick,
+}: {
+  icon: LucideIcon;
+  label: string;
+  active?: boolean;
+  accentClass?: string;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      title={label}
+      aria-label={label}
+      className={cn(
+        "relative flex items-center justify-center w-8 h-8 rounded-md transition-colors",
+        active
+          ? "bg-primary/15 text-primary"
+          : "text-muted-foreground hover:text-foreground hover:bg-secondary",
+      )}
+    >
+      {active && (
+        <span className="absolute right-0 top-1.5 bottom-1.5 w-0.5 rounded-full bg-primary" />
+      )}
+      <Icon className={cn("h-4 w-4", accentClass)} />
+    </button>
+  );
+}
 
 /**
  * The default terminal layout.
@@ -98,11 +175,194 @@ export function TradingPage() {
   const [bottomTab, setBottomTab] = useState<
     "positions" | "orders" | "history" | "journal" | "calendar" | "news"
   >(hasTrading ? "positions" : "journal");
-  const [rightPanel, setRightPanel] = useState<
-    "order" | "dom" | "watchlist" | "alerts" | "news" | "tv-analysis"
-  >("watchlist");
+  const [bottomCollapsed, setBottomCollapsed] = useState<boolean>(() => {
+    const saved = safeStorage.getItem("bottomPanelCollapsed");
+    if (saved === "true") return true;
+    if (saved === "false") return false;
+    // In pure charting + alerts mode, maximize chart height by collapsing the bottom drawer by default.
+    return !hasTrading;
+  });
+  const [rightPanel, setRightPanel] = useState<RightPanelId>("watchlist");
   const [showRightPanel, setShowRightPanel] = useState(true);
+  const [rightPanelWidth, setRightPanelWidth] = useState<number>(() => {
+    const saved = safeStorage.getItem("rightPanelWidth");
+    const parsed = saved ? parseInt(saved, 10) : 300;
+    return Number.isFinite(parsed) && parsed >= 220 && parsed <= 480 ? parsed : 300;
+  });
   const [mobilePanelOpen, setMobilePanelOpen] = useState(false);
+  const [showAlertModal, setShowAlertModal] = useState(false);
+  const [alertModalPrice, setAlertModalPrice] = useState<number | undefined>(undefined);
+  const [showShortcuts, setShowShortcuts] = useState(false);
+  const [quickTfInput, setQuickTfInput] = useState("");
+  const quickTfTimerRef = useRef<number | null>(null);
+
+  const toggleBottomCollapsed = useCallback(() => {
+    setBottomCollapsed((prev) => {
+      const next = !prev;
+      safeStorage.setItem("bottomPanelCollapsed", String(next));
+      return next;
+    });
+  }, []);
+
+  const handleSelectRightPanel = useCallback(
+    (panel: RightPanelId) => {
+      if (showRightPanel && rightPanel === panel) {
+        setShowRightPanel(false);
+      } else {
+        setRightPanel(panel);
+        setShowRightPanel(true);
+      }
+    },
+    [showRightPanel, rightPanel],
+  );
+
+  const openCreateAlert = useCallback(
+    (price?: number) => {
+      setAlertModalPrice(price ?? tick?.bid);
+      setShowAlertModal(true);
+    },
+    [tick?.bid],
+  );
+
+  // ── Horizontal resize: right panel width ──
+  const handleRightResizeStart = useCallback(
+    (e: React.MouseEvent) => {
+      e.preventDefault();
+      const startX = e.clientX;
+      const startW = rightPanelWidth;
+      const onMove = (ev: MouseEvent) => {
+        const delta = startX - ev.clientX;
+        const next = Math.max(220, Math.min(480, startW + delta));
+        setRightPanelWidth(next);
+      };
+      const onUp = () => {
+        setRightPanelWidth((w) => {
+          safeStorage.setItem("rightPanelWidth", String(w));
+          return w;
+        });
+        window.removeEventListener("mousemove", onMove);
+        window.removeEventListener("mouseup", onUp);
+      };
+      window.addEventListener("mousemove", onMove);
+      window.addEventListener("mouseup", onUp);
+    },
+    [rightPanelWidth],
+  );
+
+  // ── TradingView-style global keyboard shortcuts & quick interval typing ──
+  useEffect(() => {
+    const clearQuickTf = () => {
+      setQuickTfInput("");
+      if (quickTfTimerRef.current !== null) {
+        window.clearTimeout(quickTfTimerRef.current);
+        quickTfTimerRef.current = null;
+      }
+    };
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (isEditableTarget(e.target)) return;
+      const mod = e.metaKey || e.ctrlKey;
+
+      if (mod && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        window.dispatchEvent(new CustomEvent("kandl:open-symbol-search"));
+        return;
+      }
+      if (mod && e.key === ",") {
+        e.preventDefault();
+        window.dispatchEvent(new CustomEvent("kandl:open-settings"));
+        return;
+      }
+      if (mod && e.shiftKey && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        window.dispatchEvent(new CustomEvent("kandl:snapshot-copy"));
+        return;
+      }
+      if (e.altKey && !mod) {
+        const code = e.code;
+        if (code === "KeyA") {
+          e.preventDefault();
+          openCreateAlert();
+          return;
+        }
+        if (code === "KeyS") {
+          e.preventDefault();
+          window.dispatchEvent(new CustomEvent("kandl:snapshot-copy"));
+          return;
+        }
+        if (code === "KeyR") {
+          e.preventDefault();
+          window.dispatchEvent(new CustomEvent("kandl:reset-view"));
+          return;
+        }
+        if (code === "KeyL") {
+          e.preventDefault();
+          updateChartPreferences({
+            priceScaleMode: chartPrefs.priceScaleMode === "log" ? "normal" : "log",
+          });
+          return;
+        }
+        if (code === "KeyP") {
+          e.preventDefault();
+          updateChartPreferences({
+            priceScaleMode:
+              chartPrefs.priceScaleMode === "percentage" ? "normal" : "percentage",
+          });
+          return;
+        }
+      }
+
+      if (mod || e.altKey) return;
+
+      if (e.key === "/") {
+        e.preventDefault();
+        setShowIndicatorMenu((v) => !v);
+        return;
+      }
+      if (e.key === "?") {
+        e.preventDefault();
+        setShowShortcuts((v) => !v);
+        return;
+      }
+      if (quickTfInput) {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          clearQuickTf();
+          return;
+        }
+        if (e.key === "Backspace") {
+          e.preventDefault();
+          setQuickTfInput((prev) => prev.slice(0, -1));
+          return;
+        }
+        if (e.key === "Enter") {
+          e.preventDefault();
+          const matched = QUICK_TF_MAP[quickTfInput.toLowerCase()];
+          if (matched && !isReplaying) handleTimeframeChange(matched);
+          clearQuickTf();
+          return;
+        }
+      }
+      if (/^[0-9dDwWhHmM]$/.test(e.key) && !isReplaying) {
+        const nextBuf = (quickTfInput + e.key).slice(0, 4);
+        setQuickTfInput(nextBuf);
+        if (quickTfTimerRef.current !== null) window.clearTimeout(quickTfTimerRef.current);
+        quickTfTimerRef.current = window.setTimeout(() => setQuickTfInput(""), 2_500);
+      }
+    };
+
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("keydown", onKeyDown);
+      if (quickTfTimerRef.current !== null) window.clearTimeout(quickTfTimerRef.current);
+    };
+  }, [
+    chartPrefs.priceScaleMode,
+    handleTimeframeChange,
+    isReplaying,
+    openCreateAlert,
+    quickTfInput,
+  ]);
 
   // ── Vertical resize: chart vs bottom panel ──
   const [bottomPanelHeight, setBottomPanelHeight] = useState(() => {
@@ -189,7 +449,7 @@ export function TradingPage() {
         drawings={drawings}
         onClearDrawings={clearDrawings}
         rightPanel={rightPanel}
-        onRightPanel={setRightPanel}
+        onRightPanel={handleSelectRightPanel}
         showRightPanel={showRightPanel}
         onToggleRightPanel={() => setShowRightPanel((v) => !v)}
         tick={tick}
@@ -207,6 +467,11 @@ export function TradingPage() {
         onToggleStayInDrawingMode={() =>
           updateChartPreferences({ stayInDrawingMode: !chartPrefs.stayInDrawingMode })
         }
+        onUndoDrawing={undoDrawing}
+        onRedoDrawing={redoDrawing}
+        onOpenCreateAlert={() => openCreateAlert()}
+        onOpenShortcuts={() => setShowShortcuts(true)}
+        isDark={isDark}
       />
 
       <MarketClosedBanner symbolInfo={symbolInfo} />
@@ -250,7 +515,29 @@ export function TradingPage() {
               onQuickOrder={handleQuickOrder}
               onClearDrawings={clearDrawings}
               onClearIndicators={handleClearIndicators}
+              hasTrading={hasTrading}
+              onToggleIndicator={toggleIndicator}
+              onOpenCreateAlert={openCreateAlert}
             />
+
+            {/* TradingView-style quick timeframe typing pill */}
+            {quickTfInput && (
+              <div className="pointer-events-none absolute inset-x-0 top-10 z-40 flex justify-center">
+                <div className="rounded-lg border border-border bg-card/95 px-4 py-2 shadow-2xl backdrop-blur-sm text-center">
+                  <div className="text-[10px] uppercase tracking-wider text-muted-foreground">
+                    Change Interval
+                  </div>
+                  <div className="text-lg font-mono font-bold text-foreground">
+                    {quickTfInput.toUpperCase()}
+                    {QUICK_TF_MAP[quickTfInput.toLowerCase()] && (
+                      <span className="ml-2 text-xs text-primary font-normal">
+                        → {QUICK_TF_MAP[quickTfInput.toLowerCase()]} (Enter)
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Replay timeline scrubber */}
@@ -258,14 +545,16 @@ export function TradingPage() {
             <ReplayScrubber accountId={effectiveAccountId} />
           )}
 
-          {/* ── Resize Handle ── */}
-          <div
-            onMouseDown={handleResizeStart}
-            onTouchStart={handleResizeStart}
-            className="hidden md:flex h-1.5 cursor-row-resize items-center justify-center hover:bg-primary/20 active:bg-primary/30 transition-colors group border-t border-border bg-secondary/40 touch-none"
-          >
-            <div className="w-8 h-0.5 rounded-full bg-border group-hover:bg-primary/50 transition-colors" />
-          </div>
+          {/* ── Resize Handle (only when bottom panel is expanded) ── */}
+          {!bottomCollapsed && (
+            <div
+              onMouseDown={handleResizeStart}
+              onTouchStart={handleResizeStart}
+              className="hidden md:flex h-1.5 cursor-row-resize items-center justify-center hover:bg-primary/20 active:bg-primary/30 transition-colors group border-t border-border bg-secondary/40 touch-none"
+            >
+              <div className="w-8 h-0.5 rounded-full bg-border group-hover:bg-primary/50 transition-colors" />
+            </div>
+          )}
 
           {/* Bottom Panel */}
           <BottomPanel
@@ -281,6 +570,8 @@ export function TradingPage() {
             height={bottomPanelHeight}
             isFeedConnected={isFeedConnected}
             hasTrading={hasTrading}
+            collapsed={bottomCollapsed}
+            onToggleCollapse={toggleBottomCollapsed}
             journalEntries={journalEntries}
             journalLoading={journalLoading}
             onCreateJournal={createJournal}
@@ -289,63 +580,158 @@ export function TradingPage() {
           />
         </div>
 
-        {/* Right Panel */}
+        {/* Right Panel + Horizontal Resize Handle */}
         {showRightPanel && (
-          <div className="hidden md:flex w-full md:w-[280px] xl:w-[320px] border-t md:border-t-0 md:border-l border-border flex-col bg-card overflow-hidden shrink-0 md:max-h-none">
-            {rightPanel === "order" && (
-              <OrderPanel
-                symbol={selectedSymbol}
-                symbolInfo={symbolInfo}
-                tick={tick}
-                accountId={activeAccountId}
-                oneClick={oneClick}
-                onToggleOneClick={toggleOneClick}
-                onConfirmOrder={setConfirmOrder}
-                accountBalance={account?.balance}
-                isFeedConnected={isFeedConnected}
-                soundMuted={soundMuted}
-                onToggleMute={toggleSoundMute}
-                onOrderSuccess={onOrderSuccess}
-              />
-            )}
-            {rightPanel === "dom" && <DOMPanel symbol={selectedSymbol} tick={tick} />}
-            {rightPanel === "watchlist" && (
-              <WatchlistPanel
-                symbols={symbols}
-                ticks={ticks}
-                selectedSymbol={selectedSymbol}
-                onSelect={setSelectedSymbol}
-                oneClick={oneClick}
-                accountId={activeAccountId}
-                isFeedConnected={isFeedConnected}
-              />
-            )}
-            {rightPanel === "alerts" && (
-              <TelegramAlertsPanel
-                symbol={selectedSymbol}
-                currentPrice={tick?.bid}
-                drawings={drawings}
-              />
-            )}
-            {rightPanel === "news" && (
-              <div className="flex-1 overflow-y-auto p-2 space-y-2">
-                <MarketNewsFeed symbol={selectedSymbol} />
-              </div>
-            )}
-            {rightPanel === "tv-analysis" && (
-              <div className="flex-1 overflow-hidden">
-                <TradingViewTechnicalAnalysis
+          <>
+            <div
+              onMouseDown={handleRightResizeStart}
+              title="Drag to resize panel"
+              className="hidden md:flex w-1 cursor-col-resize items-center justify-center hover:bg-primary/30 active:bg-primary/40 transition-colors bg-border/60 shrink-0"
+            />
+            <div
+              className="hidden md:flex flex-col bg-card overflow-hidden shrink-0"
+              style={{ width: rightPanelWidth }}
+            >
+              {rightPanel === "order" && (
+                <OrderPanel
                   symbol={selectedSymbol}
-                  theme={isDark ? "dark" : "light"}
-                  interval={timeframe}
-                  width="100%"
-                  height="100%"
+                  symbolInfo={symbolInfo}
+                  tick={tick}
+                  accountId={activeAccountId}
+                  oneClick={oneClick}
+                  onToggleOneClick={toggleOneClick}
+                  onConfirmOrder={setConfirmOrder}
+                  accountBalance={account?.balance}
+                  isFeedConnected={isFeedConnected}
+                  soundMuted={soundMuted}
+                  onToggleMute={toggleSoundMute}
+                  onOrderSuccess={onOrderSuccess}
                 />
-              </div>
-            )}
-          </div>
+              )}
+              {rightPanel === "dom" && <DOMPanel symbol={selectedSymbol} tick={tick} />}
+              {rightPanel === "watchlist" && (
+                <WatchlistPanel
+                  symbols={symbols}
+                  ticks={ticks}
+                  selectedSymbol={selectedSymbol}
+                  onSelect={setSelectedSymbol}
+                  oneClick={oneClick}
+                  accountId={activeAccountId}
+                  isFeedConnected={isFeedConnected}
+                />
+              )}
+              {rightPanel === "alerts" && (
+                <TelegramAlertsPanel
+                  symbol={selectedSymbol}
+                  currentPrice={tick?.bid}
+                  pipDigits={pipDigits}
+                  drawings={drawings}
+                  onOpenCreateModal={() => openCreateAlert()}
+                />
+              )}
+              {rightPanel === "news" && (
+                <div className="flex-1 overflow-y-auto p-2 space-y-2">
+                  <MarketNewsFeed symbol={selectedSymbol} />
+                </div>
+              )}
+              {rightPanel === "tv-analysis" && (
+                <div className="flex-1 overflow-hidden">
+                  <TradingViewTechnicalAnalysis
+                    symbol={selectedSymbol}
+                    theme={isDark ? "dark" : "light"}
+                    interval={timeframe}
+                    width="100%"
+                    height="100%"
+                  />
+                </div>
+              )}
+            </div>
+          </>
         )}
+
+        {/* TradingView / FreeChart-style Far-Right Vertical Icon Dock */}
+        <aside className="hidden md:flex flex-col items-center w-10 py-1.5 gap-1 border-l border-border bg-card shrink-0 select-none">
+          <DockIconButton
+            icon={List}
+            label="Watchlist"
+            active={showRightPanel && rightPanel === "watchlist"}
+            onClick={() => handleSelectRightPanel("watchlist")}
+          />
+          <DockIconButton
+            icon={Bell}
+            label="Telegram & Price Alerts"
+            active={showRightPanel && rightPanel === "alerts"}
+            accentClass={
+              showRightPanel && rightPanel === "alerts" ? "text-amber-400" : undefined
+            }
+            onClick={() => handleSelectRightPanel("alerts")}
+          />
+          <DockIconButton
+            icon={Layers2}
+            label="Object Tree"
+            onClick={() => window.dispatchEvent(new CustomEvent("kandl:open-object-tree"))}
+          />
+          {hasTrading && (
+            <>
+              <div className="w-5 border-t border-border my-0.5" />
+              <DockIconButton
+                icon={ArrowUpDown}
+                label="Order Panel"
+                active={showRightPanel && rightPanel === "order"}
+                onClick={() => handleSelectRightPanel("order")}
+              />
+              <DockIconButton
+                icon={Layers}
+                label="Depth of Market"
+                active={showRightPanel && rightPanel === "dom"}
+                onClick={() => handleSelectRightPanel("dom")}
+              />
+              {!isHyperliquidMode() && (
+                <>
+                  <DockIconButton
+                    icon={Newspaper}
+                    label="News"
+                    active={showRightPanel && rightPanel === "news"}
+                    onClick={() => handleSelectRightPanel("news")}
+                  />
+                  <DockIconButton
+                    icon={Star}
+                    label="Technical Analysis"
+                    active={showRightPanel && rightPanel === "tv-analysis"}
+                    onClick={() => handleSelectRightPanel("tv-analysis")}
+                  />
+                </>
+              )}
+            </>
+          )}
+          <div className="flex-1" />
+          <DockIconButton
+            icon={Settings}
+            label="Chart Settings (⌘,)"
+            onClick={() => window.dispatchEvent(new CustomEvent("kandl:open-settings"))}
+          />
+          <DockIconButton
+            icon={HelpCircle}
+            label="Keyboard Shortcuts (?)"
+            onClick={() => setShowShortcuts(true)}
+          />
+        </aside>
       </div>
+
+      {/* Rich Create Price Alert Dialog (Alt+A or + on price axis) */}
+      {showAlertModal && (
+        <CreateAlertModal
+          open={showAlertModal}
+          onClose={() => setShowAlertModal(false)}
+          symbol={selectedSymbol}
+          symbols={symbols}
+          defaultPrice={alertModalPrice ?? tick?.bid}
+          pipDigits={pipDigits}
+        />
+      )}
+
+      {/* Keyboard Shortcuts Reference Dialog (?) */}
+      <ShortcutsDialog open={showShortcuts} onClose={() => setShowShortcuts(false)} />
 
       {/* ── Mobile Trading Panel (small screens only, trading adapters) ──── */}
       {hasTrading && (

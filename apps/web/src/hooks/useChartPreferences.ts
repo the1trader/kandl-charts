@@ -6,6 +6,11 @@ import {
   writeTraderPrefs as writeScopedTraderPrefs,
 } from "./useTraderPreferences.ts";
 
+export type ChartStyle = "candles" | "hollow" | "heikin-ashi" | "bars" | "line" | "area";
+export type LinePatternStyle = "dotted" | "dashed" | "solid";
+export type CrosshairModePref = "normal" | "magnet";
+export type PriceScaleModePref = "normal" | "log" | "percentage";
+
 export interface ChartPreferences {
   showBidLine: boolean;
   showAskLine: boolean;
@@ -16,18 +21,33 @@ export interface ChartPreferences {
   magnetMode: MagnetMode;
   /** Keep the drawing tool armed after each placement. */
   stayInDrawingMode: boolean;
+  /** Global drawing locks & visibility (TradingView left-rail controls). */
+  lockAllDrawings: boolean;
+  hideAllDrawings: boolean;
   /** Plugin IDs that are currently active (persisted across page loads). */
   activePlugins: string[];
-  // ── Appearance (Chart Settings dialog) ──
+  // ── Chart style & candle customization ──
+  chartStyle: ChartStyle;
   /** Hex override for up candles; empty string = theme default. */
   candleUpColor: string;
   /** Hex override for down candles; empty string = theme default. */
   candleDownColor: string;
+  candleBorderUpColor: string;
+  candleBorderDownColor: string;
+  candleWickUpColor: string;
+  candleWickDownColor: string;
   // ── Color overrides (Chart Settings → Colors; empty = theme default) ──
   colorBackground: string;
+  colorBackgroundBottom: string;
   colorGrid: string;
+  gridStyle: LinePatternStyle;
   colorScaleText: string;
   colorCrosshair: string;
+  crosshairMode: CrosshairModePref;
+  crosshairStyle: LinePatternStyle;
+  priceScaleMode: PriceScaleModePref;
+  priceScaleInverted: boolean;
+  timezone: string;
   colorBidLine: string;
   colorAskLine: string;
   colorPositionLong: string;
@@ -66,13 +86,27 @@ const DEFAULT_CHART_PREFS: ChartPreferences = {
   drawingMagnet: false,
   magnetMode: "none",
   stayInDrawingMode: false,
+  lockAllDrawings: false,
+  hideAllDrawings: false,
   activePlugins: [],
+  chartStyle: "candles",
   candleUpColor: "",
   candleDownColor: "",
+  candleBorderUpColor: "",
+  candleBorderDownColor: "",
+  candleWickUpColor: "",
+  candleWickDownColor: "",
   colorBackground: "",
+  colorBackgroundBottom: "",
   colorGrid: "",
+  gridStyle: "dotted",
   colorScaleText: "",
   colorCrosshair: "",
+  crosshairMode: "normal",
+  crosshairStyle: "dashed",
+  priceScaleMode: "normal",
+  priceScaleInverted: false,
+  timezone: "local",
   colorBidLine: "",
   colorAskLine: "",
   colorPositionLong: "",
@@ -102,6 +136,9 @@ const BOOL_PREF_KEYS = [
   "overlayPositionsOnChart",
   "drawingMagnet",
   "stayInDrawingMode",
+  "lockAllDrawings",
+  "hideAllDrawings",
+  "priceScaleInverted",
   "showWicks",
   "showCandleBorders",
   "showVolume",
@@ -120,10 +157,16 @@ const BOOL_PREF_KEYS = [
 const STRING_PREF_KEYS = [
   "candleUpColor",
   "candleDownColor",
+  "candleBorderUpColor",
+  "candleBorderDownColor",
+  "candleWickUpColor",
+  "candleWickDownColor",
   "colorBackground",
+  "colorBackgroundBottom",
   "colorGrid",
   "colorScaleText",
   "colorCrosshair",
+  "timezone",
   "colorBidLine",
   "colorAskLine",
   "colorPositionLong",
@@ -156,10 +199,16 @@ export const TEMPLATE_PREF_KEYS = [
   "challengeProfitTargetLine",
   "candleUpColor",
   "candleDownColor",
+  "candleBorderUpColor",
+  "candleBorderDownColor",
+  "candleWickUpColor",
+  "candleWickDownColor",
   "colorBackground",
+  "colorBackgroundBottom",
   "colorGrid",
   "colorScaleText",
   "colorCrosshair",
+  "timezone",
   "colorBidLine",
   "colorAskLine",
   "colorPositionLong",
@@ -173,6 +222,34 @@ export type TemplatePrefKey = (typeof TEMPLATE_PREF_KEYS)[number];
 
 function toMagnetMode(input: string | undefined): MagnetMode | undefined {
   return input === "weak" || input === "strong" || input === "none" ? input : undefined;
+}
+
+function toChartStyle(input: string | undefined): ChartStyle {
+  if (
+    input === "candles" ||
+    input === "hollow" ||
+    input === "heikin-ashi" ||
+    input === "bars" ||
+    input === "line" ||
+    input === "area"
+  ) {
+    return input;
+  }
+  return "candles";
+}
+
+function toLinePattern(input: string | undefined, fallback: LinePatternStyle): LinePatternStyle {
+  if (input === "dotted" || input === "dashed" || input === "solid") return input;
+  return fallback;
+}
+
+function toCrosshairMode(input: string | undefined): CrosshairModePref {
+  return input === "magnet" ? "magnet" : "normal";
+}
+
+function toPriceScaleMode(input: string | undefined): PriceScaleModePref {
+  if (input === "log" || input === "percentage") return input;
+  return "normal";
 }
 
 function readTraderPrefs(): TraderPrefs {
@@ -214,6 +291,11 @@ export function getChartPreferencesFromStorage(): ChartPreferences {
   // Migrate the old boolean magnet flag to the tri-state when unset.
   result.magnetMode =
     toMagnetMode(prefs.magnetMode) ?? (toBool(prefs.drawingMagnet, false) ? "weak" : "none");
+  result.chartStyle = toChartStyle(prefs.chartStyle);
+  result.gridStyle = toLinePattern(prefs.gridStyle, "dotted");
+  result.crosshairStyle = toLinePattern(prefs.crosshairStyle, "dashed");
+  result.crosshairMode = toCrosshairMode(prefs.crosshairMode);
+  result.priceScaleMode = toPriceScaleMode(prefs.priceScaleMode);
   result.activePlugins = toStringArray(prefs.activePlugins, DEFAULT_CHART_PREFS.activePlugins);
   return result;
 }

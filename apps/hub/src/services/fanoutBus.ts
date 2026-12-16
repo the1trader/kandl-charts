@@ -33,6 +33,7 @@ export type FanoutPayload =
       target: number;
       direction: "above" | "below";
       label: string;
+      sound?: string;
       timestamp: number;
     };
 
@@ -65,6 +66,16 @@ export class FanoutBus {
     for (const client of this.clients) {
       if (client.ws.readyState !== WebSocket.OPEN) continue;
       if (symbol && client.symbols && !client.symbols.has(symbol)) continue;
+      client.ws.send(raw);
+    }
+  }
+
+  sendToUser(userId: string, payload: FanoutPayload): void {
+    if (this.clients.size === 0) return;
+    const raw = JSON.stringify(payload);
+    for (const client of this.clients) {
+      if (client.ws.readyState !== WebSocket.OPEN) continue;
+      if (client.userId !== userId) continue;
       client.ws.send(raw);
     }
   }
