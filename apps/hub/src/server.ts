@@ -53,7 +53,14 @@ export interface RemoteIngestPayload {
     account?: number;
     server?: string;
     company?: string;
-    symbols?: Array<{ symbol: string; brokerSymbol?: string; digits?: number }>;
+    serverOffsetSec?: number;
+    symbols?: Array<{
+      symbol: string;
+      brokerSymbol?: string;
+      digits?: number;
+      tickSize?: number;
+      contractSize?: number;
+    }>;
   };
   ticks?: Array<{ symbol: string; bid: number; ask: number; timestamp?: number }>;
   bars?: Array<{

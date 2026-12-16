@@ -3,15 +3,24 @@ import path from "node:path";
 import type { Timeframe } from "../services/barAggregator.ts";
 import type { StoredCandle } from "../store/sqliteStore.ts";
 
+export interface FileBridgeSymbolMeta {
+  symbol: string;
+  brokerSymbol?: string;
+  digits?: number;
+  tickSize?: number;
+  contractSize?: number;
+}
+
 export interface FileBridgeStatus {
   connected: boolean;
   account?: number;
   server?: string;
   company?: string;
   tradeAllowed?: boolean;
+  serverOffsetSec?: number;
   lastTickAt: number | null;
   lastHeartbeatAt: number | null;
-  symbols?: Array<{ symbol: string; brokerSymbol?: string; digits?: number }>;
+  symbols?: FileBridgeSymbolMeta[];
 }
 
 export interface FileBridgeCallbacks {
@@ -25,7 +34,7 @@ const TIMEFRAMES: Timeframe[] = ["1m", "5m", "15m", "30m", "1h", "4h", "1d", "1w
 
 /** If neither status heartbeat nor quotes updated in this window, EA stopped. */
 const STALE_HEARTBEAT_MS = 20_000;
-const POLL_MS = 250;
+const POLL_MS = 100;
 
 /**
  * Tails the files published atomically by KandlBridge.mq5 into MetaTrader's
@@ -70,8 +79,9 @@ export class FileBridgeSource {
   private pump(): void {
     const now = Date.now();
     const gotStatus = this.readStatus(now);
-    const gotQuote = this.readQuotes();
+    // Read MT5 history before live quotes so authoritative OHLCV seeds BarAggregator before ticks arrive
     this.readHistoryFiles();
+    const gotQuote = this.readQuotes();
 
     if (gotQuote) {
       this.status.lastTickAt = now;
@@ -119,7 +129,7 @@ export class FileBridgeSource {
     }
     if (!text.trim()) return false;
 
-    const symbols: Array<{ symbol: string; brokerSymbol?: string; digits?: number }> = [];
+    const symbols: FileBridgeSymbolMeta[] = [];
     for (const line of text.split("\n")) {
       const trimmed = line.trim();
       if (!trimmed) continue;
@@ -132,13 +142,24 @@ export class FileBridgeSource {
         this.status.company = trimmed.slice(8).trim();
       } else if (trimmed.startsWith("tradeAllowed=")) {
         this.status.tradeAllowed = trimmed.slice(13).trim() === "1";
+      } else if (trimmed.startsWith("serverOffsetSec=")) {
+        const n = Number(trimmed.slice(16));
+        if (Number.isFinite(n)) this.status.serverOffsetSec = n;
       } else if (trimmed.startsWith("symbol=")) {
         const parts = trimmed.slice(7).split("|");
         if (parts[0]) {
+          const digits = parts[2] !== undefined && parts[2] !== "" ? Number(parts[2]) : undefined;
+          const tickSize = parts[3] !== undefined && parts[3] !== "" ? Number(parts[3]) : undefined;
+          const contractSize = parts[4] !== undefined && parts[4] !== "" ? Number(parts[4]) : undefined;
           symbols.push({
             symbol: parts[0],
-            brokerSymbol: parts[1],
-            digits: parts[2] ? Number(parts[2]) : undefined,
+            brokerSymbol: parts[1] || undefined,
+            digits: digits !== undefined && Number.isFinite(digits) && digits >= 0 ? digits : undefined,
+            tickSize: tickSize !== undefined && Number.isFinite(tickSize) && tickSize > 0 ? tickSize : undefined,
+            contractSize:
+              contractSize !== undefined && Number.isFinite(contractSize) && contractSize > 0
+                ? contractSize
+                : undefined,
           });
         }
       }
@@ -210,8 +231,16 @@ export class FileBridgeSource {
       return;
     }
 
+    const histFiles: string[] = [];
+    const recentFiles: string[] = [];
     for (const name of entries) {
-      if (!name.startsWith("kandl_hist_") || !name.endsWith(".csv")) continue;
+      if (!name.endsWith(".csv")) continue;
+      if (name.startsWith("kandl_hist_")) histFiles.push(name);
+      else if (name.startsWith("kandl_recent_")) recentFiles.push(name);
+    }
+
+    // Ingest full history CSVs before recent 5-bar refresh CSVs
+    for (const name of [...histFiles, ...recentFiles]) {
       const file = path.join(this.dir, name);
       let mtime = 0;
       try {
@@ -222,7 +251,8 @@ export class FileBridgeSource {
       if (this.historyMtimes.get(name) === mtime) continue;
       this.historyMtimes.set(name, mtime);
 
-      const base = name.slice("kandl_hist_".length, -".csv".length);
+      const prefix = name.startsWith("kandl_recent_") ? "kandl_recent_" : "kandl_hist_";
+      const base = name.slice(prefix.length, -".csv".length);
       const sep = base.lastIndexOf("_");
       if (sep <= 0) continue;
       const symbol = base.slice(0, sep).toUpperCase();

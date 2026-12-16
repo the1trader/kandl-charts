@@ -4,7 +4,7 @@ import { safeStorage } from "../../lib/safe-storage.ts";
 export interface ChartTemplateContent {
   version: 1;
   /** Snapshot of the TEMPLATE_PREF_KEYS subset of ChartPreferences. */
-  prefs: Record<string, string | boolean>;
+  prefs: Record<string, string | boolean | number>;
   indicators: string[];
   plugins: string[];
 }

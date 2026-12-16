@@ -70,6 +70,10 @@ export class FanoutBus {
     }
   }
 
+  broadcastCandle(candle: Extract<FanoutPayload, { type: "candle" }>): void {
+    this.broadcast(candle);
+  }
+
   sendToUser(userId: string, payload: FanoutPayload): void {
     if (this.clients.size === 0) return;
     const raw = JSON.stringify(payload);

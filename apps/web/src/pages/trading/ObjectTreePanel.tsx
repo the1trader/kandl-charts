@@ -4,6 +4,7 @@ import {
   ArrowRight,
   ArrowUpToLine,
   Circle,
+  Code2,
   Equal,
   Eye,
   EyeOff,
@@ -21,6 +22,11 @@ import {
   Type,
   X,
 } from "lucide-react";
+import {
+  deleteCustomScript,
+  toggleCustomScript,
+  useCustomScripts,
+} from "../../lib/custom-indicators/store.ts";
 import type { IndicatorType } from "../../lib/indicators.ts";
 import { cn } from "../../lib/utils.ts";
 import type { DrawingLine } from "./constants.ts";
@@ -171,11 +177,14 @@ export function ObjectTreePanel({
   onReorder,
   onClose,
 }: ObjectTreePanelProps) {
+  const customScripts = useCustomScripts();
+  const enabledScriptsCount = customScripts.filter((s) => s.enabled).length;
+
   return (
     <div className="absolute top-2 right-2 bottom-10 z-20 w-64 flex flex-col rounded-lg bg-card border border-border shadow-xl">
       <div className="flex items-center justify-between px-2.5 py-1.5 border-b border-border gap-1">
         <span className="text-xs font-semibold">
-          Object Tree ({drawings.length + activeIndicators.length})
+          Object Tree ({drawings.length + activeIndicators.length + enabledScriptsCount})
         </span>
         <div className="flex items-center gap-0.5">
           {onToggleHideAllDrawings && (
@@ -228,6 +237,59 @@ export function ObjectTreePanel({
                     <Trash2 className="h-3 w-3" />
                   </RowIconButton>
                 )}
+              </div>
+            ))}
+          </div>
+        )}
+        {customScripts.length > 0 && (
+          <div className="mb-1.5 border-b border-border/60 pb-1">
+            <div className="px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+              Custom Scripts ({enabledScriptsCount}/{customScripts.length})
+            </div>
+            {customScripts.map((s) => (
+              <div
+                key={s.id}
+                className={cn(
+                  "flex items-center gap-1 px-2 py-1 rounded text-xs hover:bg-secondary",
+                  !s.enabled && "opacity-60",
+                )}
+              >
+                <RowIconButton
+                  title={s.enabled ? `Hide ${s.name}` : `Show ${s.name}`}
+                  onClick={() => toggleCustomScript(s.id)}
+                >
+                  {s.enabled ? (
+                    <Eye className="h-3 w-3 text-primary" />
+                  ) : (
+                    <EyeOff className="h-3 w-3" />
+                  )}
+                </RowIconButton>
+                <span className="flex-1 min-w-0 flex items-center gap-1.5">
+                  <span className="truncate font-medium">{s.name}</span>
+                  {s.enabled && (
+                    <span className="shrink-0 rounded bg-emerald-500/15 px-1 py-0.5 text-[9px] font-medium text-emerald-400">
+                      Active
+                    </span>
+                  )}
+                </span>
+                <RowIconButton
+                  title={`Edit ${s.name}`}
+                  onClick={() =>
+                    window.dispatchEvent(
+                      new CustomEvent("kandl:open-script-editor", {
+                        detail: { scriptId: s.id },
+                      }),
+                    )
+                  }
+                >
+                  <Code2 className="h-3 w-3" />
+                </RowIconButton>
+                <RowIconButton
+                  title={`Delete ${s.name}`}
+                  onClick={() => deleteCustomScript(s.id)}
+                >
+                  <Trash2 className="h-3 w-3" />
+                </RowIconButton>
               </div>
             ))}
           </div>

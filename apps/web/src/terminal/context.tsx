@@ -290,10 +290,7 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
 
   // ── Candles: small first paint, deeper history a beat later
   const chartKey = `${selectedSymbol}:${timeframe}`;
-  const firstPaintCandleLimit = useMemo(
-    () => (typeof window !== "undefined" && window.innerWidth < 768 ? 500 : 400),
-    [],
-  );
+  const firstPaintCandleLimit = 500;
   const [deepenedFor, setDeepenedFor] = useState<string | null>(null);
   const candleLimit =
     deepenedFor === chartKey ? deepLimitFor(timeframe) : firstPaintCandleLimit;
@@ -418,8 +415,7 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
   );
 
   const account = useTradingStore((s) => s.accounts.find((a) => a.id === activeAccountId));
-  const liveCandleUpdates = useTradingStore((s) => s.liveCandleUpdates);
-  const liveCandle = liveCandleUpdates[chartKey];
+  const liveCandle = useTradingStore((s) => s.liveCandleUpdates[chartKey]);
   const tick = ticks[selectedSymbol];
   const symbolInfo = symbols.find((s) => s.name === selectedSymbol) as Symbol | undefined;
   const pipDigits = useMemo(

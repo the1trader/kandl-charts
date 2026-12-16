@@ -1,0 +1,429 @@
+/**
+ * Built-in Kandl Script templates — ready-to-run examples covering ICT trading
+ * sessions, daily key levels, trend overlays, anchored VWAP, and sub-pane
+ * oscillators.
+ */
+
+import type { BuiltInScriptTemplate, ScriptDefinition } from "./types.ts";
+
+const ICT_SESSIONS_CODE = `// ICT Killzones & Trading Sessions
+// Draws shaded High/Low range boxes, 50% equilibrium midlines, and session labels.
+
+const tz = input.select("tz", "Timezone", "America/New_York", [
+  "America/New_York",
+  "UTC",
+  "Europe/London",
+  "Asia/Tokyo",
+], { group: "General" });
+
+const showMidline = input.bool("showMidline", "Show 50% Midline", true, { group: "General" });
+const showLabels = input.bool("showLabels", "Show Labels", true, { group: "General" });
+const extendActive = input.bool("extendActive", "Extend Active Box Right", true, { group: "General" });
+
+const showAsia = input.bool("showAsia", "Enable Asia", true, { group: "Asia" });
+const asiaWin = input.session("asiaWin", "Asia Window", "20:00-00:00", { group: "Asia" });
+const asiaColor = input.color("asiaColor", "Asia Color", "#8b5cf6", { group: "Asia" });
+
+const showLondon = input.bool("showLondon", "Enable London", true, { group: "London" });
+const londonWin = input.session("londonWin", "London Window", "02:00-05:00", { group: "London" });
+const londonColor = input.color("londonColor", "London Color", "#3b82f6", { group: "London" });
+
+const showNyAm = input.bool("showNyAm", "Enable NY AM", true, { group: "NY AM" });
+const nyAmWin = input.session("nyAmWin", "NY AM Window", "07:30-11:00", { group: "NY AM" });
+const nyAmColor = input.color("nyAmColor", "NY AM Color", "#10b981", { group: "NY AM" });
+
+const showNyPm = input.bool("showNyPm", "Enable NY PM", true, { group: "NY PM" });
+const nyPmWin = input.session("nyPmWin", "NY PM Window", "13:30-16:00", { group: "NY PM" });
+const nyPmColor = input.color("nyPmColor", "NY PM Color", "#f59e0b", { group: "NY PM" });
+
+const defs = [
+  { enabled: showAsia, spec: asiaWin, color: asiaColor, name: "Asia" },
+  { enabled: showLondon, spec: londonWin, color: londonColor, name: "London" },
+  { enabled: showNyAm, spec: nyAmWin, color: nyAmColor, name: "NY AM" },
+  { enabled: showNyPm, spec: nyPmWin, color: nyPmColor, name: "NY PM" },
+];
+
+function withAlpha(hex, alphaHex) {
+  if (typeof hex === "string" && hex.startsWith("#") && hex.length === 7) {
+    return hex + alphaHex;
+  }
+  return hex;
+}
+
+for (const def of defs) {
+  if (!def.enabled) continue;
+  const ranges = sessions.sessionRanges(candles, def.spec, tz);
+  for (const r of ranges) {
+    box({
+      startTime: r.startTime,
+      endTime: r.endTime,
+      high: r.high,
+      low: r.low,
+      fillColor: withAlpha(def.color, "22"),
+      borderColor: withAlpha(def.color, "b3"),
+      borderWidth: 1,
+      borderStyle: "solid",
+      midlineColor: showMidline ? withAlpha(def.color, "88") : undefined,
+      label: showLabels ? def.name : undefined,
+      labelColor: def.color,
+      labelPosition: "top",
+      extendRight: extendActive && r.isActive,
+    });
+  }
+}
+`;
+
+const MIDNIGHT_PDHL_CODE = `// NY Midnight Open & Previous Day High / Low (PDH / PDL)
+// Plots each day's 00:00 open and carries prior-day High/Low levels forward.
+
+const tz = input.select("tz", "Session Timezone", "America/New_York", [
+  "America/New_York",
+  "UTC",
+  "Europe/London",
+], { group: "General" });
+
+const daysBack = input.number("daysBack", "Days to Display", 5, {
+  min: 1,
+  max: 30,
+  step: 1,
+  group: "General",
+});
+
+const showMidnight = input.bool("showMidnight", "Show Midnight Open", true, { group: "Levels" });
+const midnightColor = input.color("midnightColor", "Midnight Open Color", "#f59e0b", { group: "Levels" });
+
+const showPdhl = input.bool("showPdhl", "Show PDH / PDL", true, { group: "Levels" });
+const pdhColor = input.color("pdhColor", "PDH Color", "#ef4444", { group: "Levels" });
+const pdlColor = input.color("pdlColor", "PDL Color", "#22c55e", { group: "Levels" });
+const showAxisLabels = input.bool("showAxisLabels", "Current Day Price-Axis Labels", true, { group: "Levels" });
+
+const days = sessions.dailyLevels(candles, tz);
+const sliceStart = Math.max(0, days.length - Math.floor(daysBack));
+
+for (let i = sliceStart; i < days.length; i++) {
+  const d = days[i];
+  const isToday = i === days.length - 1;
+
+  if (showMidnight) {
+    line({
+      startTime: d.startTime,
+      endTime: d.endTime,
+      startPrice: d.open,
+      endPrice: d.open,
+      color: midnightColor,
+      lineWidth: isToday ? 1.5 : 1,
+      lineStyle: "dashed",
+      label: "00:00 Open",
+    });
+    if (isToday && showAxisLabels) {
+      hline(d.open, {
+        color: midnightColor,
+        lineWidth: 1,
+        lineStyle: "dotted",
+        title: "NY Midnight",
+        axisLabel: true,
+      });
+    }
+  }
+
+  if (showPdhl && d.prevHigh !== null && d.prevLow !== null) {
+    line({
+      startTime: d.startTime,
+      endTime: d.endTime,
+      startPrice: d.prevHigh,
+      endPrice: d.prevHigh,
+      color: pdhColor,
+      lineWidth: isToday ? 1.5 : 1,
+      lineStyle: "solid",
+      label: "PDH",
+    });
+    line({
+      startTime: d.startTime,
+      endTime: d.endTime,
+      startPrice: d.prevLow,
+      endPrice: d.prevLow,
+      color: pdlColor,
+      lineWidth: isToday ? 1.5 : 1,
+      lineStyle: "solid",
+      label: "PDL",
+    });
+
+    if (isToday && showAxisLabels) {
+      hline(d.prevHigh, {
+        color: pdhColor,
+        lineWidth: 1,
+        lineStyle: "dotted",
+        title: "PDH",
+        axisLabel: true,
+      });
+      hline(d.prevLow, {
+        color: pdlColor,
+        lineWidth: 1,
+        lineStyle: "dotted",
+        title: "PDL",
+        axisLabel: true,
+      });
+    }
+  }
+}
+`;
+
+const EMA_RIBBON_CODE = `// EMA Ribbon (9 / 21 / 50 / 200)
+// Four configurable exponential moving averages with optional fast/mid cross markers.
+
+const len1 = input.number("len1", "Fast EMA", 9, { min: 2, max: 500, step: 1, group: "Lengths" });
+const len2 = input.number("len2", "Medium EMA", 21, { min: 2, max: 500, step: 1, group: "Lengths" });
+const len3 = input.number("len3", "Slow EMA", 50, { min: 2, max: 500, step: 1, group: "Lengths" });
+const len4 = input.number("len4", "Trend EMA", 200, { min: 2, max: 500, step: 1, group: "Lengths" });
+
+const col1 = input.color("col1", "Fast Color", "#38bdf8", { group: "Style" });
+const col2 = input.color("col2", "Medium Color", "#818cf8", { group: "Style" });
+const col3 = input.color("col3", "Slow Color", "#f59e0b", { group: "Style" });
+const col4 = input.color("col4", "Trend Color", "#f43f5e", { group: "Style" });
+const showCross = input.bool("showCross", "Show Fast/Med Cross Markers", true, { group: "Style" });
+
+const e1 = ta.ema(close, len1);
+const e2 = ta.ema(close, len2);
+const e3 = ta.ema(close, len3);
+const e4 = ta.ema(close, len4);
+
+plot(e1, { id: "ema1", title: "EMA " + len1, color: col1, lineWidth: 1.5, pane: "main" });
+plot(e2, { id: "ema2", title: "EMA " + len2, color: col2, lineWidth: 1.5, pane: "main" });
+plot(e3, { id: "ema3", title: "EMA " + len3, color: col3, lineWidth: 1.5, pane: "main" });
+plot(e4, { id: "ema4", title: "EMA " + len4, color: col4, lineWidth: 2, pane: "main" });
+
+if (showCross) {
+  const bull = ta.crossover(e1, e2);
+  const bear = ta.crossunder(e1, e2);
+  for (let i = 0; i < candles.length; i++) {
+    if (bull[i]) {
+      marker({
+        time: candles[i].time,
+        position: "belowBar",
+        shape: "arrowUp",
+        color: "#22c55e",
+        text: "Bull",
+      });
+    } else if (bear[i]) {
+      marker({
+        time: candles[i].time,
+        position: "aboveBar",
+        shape: "arrowDown",
+        color: "#ef4444",
+        text: "Bear",
+      });
+    }
+  }
+}
+`;
+
+const SESSION_VWAP_CODE = `// Session VWAP + Standard Deviation Bands
+// Anchors VWAP daily in the selected timezone with +/-1σ and +/-2σ volatility bands.
+
+const tz = input.select("tz", "Reset Timezone", "America/New_York", [
+  "America/New_York",
+  "UTC",
+  "Europe/London",
+], { group: "VWAP" });
+
+const stdevLen = input.number("stdevLen", "Band StdDev Length", 20, {
+  min: 5,
+  max: 200,
+  step: 1,
+  group: "Bands",
+});
+const mult1 = input.number("mult1", "Inner Band Mult", 1, { min: 0.25, max: 5, step: 0.25, group: "Bands" });
+const mult2 = input.number("mult2", "Outer Band Mult", 2, { min: 0.5, max: 6, step: 0.25, group: "Bands" });
+const showOuter = input.bool("showOuter", "Show Outer Bands", true, { group: "Bands" });
+
+const vwapColor = input.color("vwapColor", "VWAP Color", "#fbbf24", { group: "Style" });
+const band1Color = input.color("band1Color", "Inner Band Color", "#38bdf8", { group: "Style" });
+const band2Color = input.color("band2Color", "Outer Band Color", "#a855f7", { group: "Style" });
+
+const v = ta.vwap(candles, tz);
+const dev = ta.stdev(close, stdevLen);
+
+const u1 = v.map((val, i) => (val !== null && dev[i] !== null ? val + dev[i] * mult1 : null));
+const l1 = v.map((val, i) => (val !== null && dev[i] !== null ? val - dev[i] * mult1 : null));
+
+plot(v, { id: "vwap", title: "Session VWAP", color: vwapColor, lineWidth: 2, pane: "main" });
+plot(u1, { id: "vwap_u1", title: "+1σ", color: band1Color, lineWidth: 1, lineStyle: "dashed", pane: "main" });
+plot(l1, { id: "vwap_l1", title: "-1σ", color: band1Color, lineWidth: 1, lineStyle: "dashed", pane: "main" });
+
+if (showOuter) {
+  const u2 = v.map((val, i) => (val !== null && dev[i] !== null ? val + dev[i] * mult2 : null));
+  const l2 = v.map((val, i) => (val !== null && dev[i] !== null ? val - dev[i] * mult2 : null));
+  plot(u2, { id: "vwap_u2", title: "+2σ", color: band2Color, lineWidth: 1, lineStyle: "dotted", pane: "main" });
+  plot(l2, { id: "vwap_l2", title: "-2σ", color: band2Color, lineWidth: 1, lineStyle: "dotted", pane: "main" });
+}
+`;
+
+const CUSTOM_RSI_CODE = `// Custom RSI Oscillator (Sub-pane)
+// Wilder's RSI plotted in a dedicated oscillator sub-pane with OB/OS levels & signals.
+
+const len = input.number("len", "RSI Length", 14, { min: 2, max: 100, step: 1, group: "RSI" });
+const ob = input.number("ob", "Overbought", 70, { min: 55, max: 95, step: 1, group: "Levels" });
+const os = input.number("os", "Oversold", 30, { min: 5, max: 45, step: 1, group: "Levels" });
+const lineColor = input.color("lineColor", "RSI Line Color", "#a855f7", { group: "Style" });
+const showSignals = input.bool("showSignals", "Show Reversal Markers", true, { group: "Style" });
+
+const rsiSeries = ta.rsi(close, len);
+
+setOscRange(0, 100);
+plot(rsiSeries, { id: "rsi", title: "RSI(" + len + ")", color: lineColor, lineWidth: 1.5, pane: "osc" });
+hline(ob, { color: "#ef4444", lineWidth: 1, lineStyle: "dashed", title: "OB " + ob, pane: "osc" });
+hline(50, { color: "#64748b", lineWidth: 1, lineStyle: "dotted", title: "Mid 50", pane: "osc" });
+hline(os, { color: "#22c55e", lineWidth: 1, lineStyle: "dashed", title: "OS " + os, pane: "osc" });
+
+if (showSignals) {
+  const crossUp = ta.crossover(rsiSeries, os);
+  const crossDown = ta.crossunder(rsiSeries, ob);
+  for (let i = 0; i < candles.length; i++) {
+    if (crossUp[i]) {
+      marker({
+        time: candles[i].time,
+        position: "belowBar",
+        shape: "circle",
+        color: "#22c55e",
+        text: "OS",
+      });
+    } else if (crossDown[i]) {
+      marker({
+        time: candles[i].time,
+        position: "aboveBar",
+        shape: "circle",
+        color: "#ef4444",
+        text: "OB",
+      });
+    }
+  }
+}
+`;
+
+export const BUILT_IN_TEMPLATES: readonly BuiltInScriptTemplate[] = [
+  {
+    id: "ict-sessions",
+    name: "ICT Killzones & Trading Sessions",
+    description:
+      "Asia, London, NY AM, and NY PM killzone range boxes with 50% equilibrium midlines in NY time.",
+    category: "sessions",
+    code: ICT_SESSIONS_CODE,
+    defaultInputs: {
+      tz: "America/New_York",
+      showMidline: true,
+      showLabels: true,
+      extendActive: true,
+      showAsia: true,
+      asiaWin: "20:00-00:00",
+      asiaColor: "#8b5cf6",
+      showLondon: true,
+      londonWin: "02:00-05:00",
+      londonColor: "#3b82f6",
+      showNyAm: true,
+      nyAmWin: "07:30-11:00",
+      nyAmColor: "#10b981",
+      showNyPm: true,
+      nyPmWin: "13:30-16:00",
+      nyPmColor: "#f59e0b",
+    },
+  },
+  {
+    id: "midnight-pdhl",
+    name: "NY Midnight Open & Prev Day H/L",
+    description:
+      "Plots each day's 00:00 New York open and carries Previous Day High/Low levels forward.",
+    category: "sessions",
+    code: MIDNIGHT_PDHL_CODE,
+    defaultInputs: {
+      tz: "America/New_York",
+      daysBack: 5,
+      showMidnight: true,
+      midnightColor: "#f59e0b",
+      showPdhl: true,
+      pdhColor: "#ef4444",
+      pdlColor: "#22c55e",
+      showAxisLabels: true,
+    },
+  },
+  {
+    id: "ema-ribbon",
+    name: "EMA Ribbon (9 / 21 / 50 / 200)",
+    description:
+      "Four exponential moving averages with optional fast/medium crossover markers.",
+    category: "overlay",
+    code: EMA_RIBBON_CODE,
+    defaultInputs: {
+      len1: 9,
+      len2: 21,
+      len3: 50,
+      len4: 200,
+      col1: "#38bdf8",
+      col2: "#818cf8",
+      col3: "#f59e0b",
+      col4: "#f43f5e",
+      showCross: true,
+    },
+  },
+  {
+    id: "session-vwap",
+    name: "Session VWAP + StdDev Bands",
+    description:
+      "Daily-resetting VWAP in your chosen session timezone with ±1σ and ±2σ volatility bands.",
+    category: "overlay",
+    code: SESSION_VWAP_CODE,
+    defaultInputs: {
+      tz: "America/New_York",
+      stdevLen: 20,
+      mult1: 1,
+      mult2: 2,
+      showOuter: true,
+      vwapColor: "#fbbf24",
+      band1Color: "#38bdf8",
+      band2Color: "#a855f7",
+    },
+  },
+  {
+    id: "custom-rsi",
+    name: "Custom RSI Oscillator (Sub-pane)",
+    description:
+      "Wilder's RSI rendered in a dedicated sub-pane with configurable OB/OS levels and reversal markers.",
+    category: "oscillator",
+    code: CUSTOM_RSI_CODE,
+    defaultInputs: {
+      len: 14,
+      ob: 70,
+      os: 30,
+      lineColor: "#a855f7",
+      showSignals: true,
+    },
+  },
+];
+
+export function getBuiltInTemplate(templateId: string): BuiltInScriptTemplate | undefined {
+  return BUILT_IN_TEMPLATES.find((t) => t.id === templateId);
+}
+
+/**
+ * Default starter scripts pre-populated on first visit (both disabled by
+ * default so the chart stays uncluttered until the trader 1-click toggles one).
+ */
+export function createDefaultSeedScripts(now = Date.now()): ScriptDefinition[] {
+  const seedIds = ["ict-sessions", "midnight-pdhl"] as const;
+  const out: ScriptDefinition[] = [];
+
+  for (const id of seedIds) {
+    const tpl = getBuiltInTemplate(id);
+    if (!tpl) continue;
+    out.push({
+      id: `seed-${tpl.id}`,
+      name: tpl.name,
+      description: tpl.description,
+      code: tpl.code,
+      enabled: false,
+      inputs: { ...tpl.defaultInputs },
+      updatedAt: now,
+      builtInTemplateId: tpl.id,
+    });
+  }
+  return out;
+}

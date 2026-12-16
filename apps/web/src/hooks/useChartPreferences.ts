@@ -6,10 +6,22 @@ import {
   writeTraderPrefs as writeScopedTraderPrefs,
 } from "./useTraderPreferences.ts";
 
-export type ChartStyle = "candles" | "hollow" | "heikin-ashi" | "bars" | "line" | "area";
+export type ChartStyle =
+  | "candles"
+  | "hollow"
+  | "heikin-ashi"
+  | "bars"
+  | "line"
+  | "area"
+  | "baseline"
+  | "step-line"
+  | "high-low"
+  | "volume-candles";
 export type LinePatternStyle = "dotted" | "dashed" | "solid";
 export type CrosshairModePref = "normal" | "magnet";
 export type PriceScaleModePref = "normal" | "log" | "percentage";
+export type TimeFormatPref = "24h" | "12h";
+export type DateFormatPref = "dd MMM yy" | "yyyy-MM-dd" | "MM/dd/yyyy" | "dd/MM/yyyy";
 
 export interface ChartPreferences {
   showBidLine: boolean;
@@ -36,7 +48,22 @@ export interface ChartPreferences {
   candleBorderDownColor: string;
   candleWickUpColor: string;
   candleWickDownColor: string;
-  // ── Color overrides (Chart Settings → Colors; empty = theme default) ──
+  colorBarsByPrevClose: boolean;
+  candleOpacity: number;
+  lineSeriesColor: string;
+  /** -1 = Auto, 0..8 = fixed decimal places. */
+  pricePrecision: number;
+  showCountdownOnScale: boolean;
+  showHighLowLines: boolean;
+  showPrevDayCloseLine: boolean;
+  colorPrevDayCloseLine: string;
+  // ── Status line granularity ──
+  showStatusOhlc: boolean;
+  showStatusChange: boolean;
+  showStatusVolume: boolean;
+  showStatusBidAsk: boolean;
+  showStatusIndicators: boolean;
+  // ── Color overrides & scales/lines (empty = theme default) ──
   colorBackground: string;
   colorBackgroundBottom: string;
   colorGrid: string;
@@ -55,6 +82,25 @@ export interface ChartPreferences {
   colorOrderLine: string;
   colorTpLine: string;
   colorSlLine: string;
+  showAlertLines: boolean;
+  colorAlertLine: string;
+  alertLineStyle: LinePatternStyle;
+  priceScaleMarginTop: number;
+  priceScaleMarginBottom: number;
+  /** 0 = Auto, 1..50 = explicit bar offset. */
+  rightOffsetBars: number;
+  timeFormat: TimeFormatPref;
+  dateFormat: DateFormatPref;
+  // ── Canvas customization ──
+  showVertGrid: boolean;
+  showHorzGrid: boolean;
+  watermarkText: string;
+  colorWatermark: string;
+  watermarkOpacity: number;
+  watermarkFontSize: number;
+  scaleFontSize: number;
+  showDrawingRail: boolean;
+  showCrosshairLabels: boolean;
   // ── Chart templates ──
   /** Name of the template the chart currently tracks ("" = none). */
   activeChartTemplate: string;
@@ -79,7 +125,7 @@ type TraderPrefs = Record<string, string>;
 
 const CHART_PREFS_UPDATED_EVENT = "chart-preferences-updated";
 
-const DEFAULT_CHART_PREFS: ChartPreferences = {
+export const DEFAULT_CHART_PREFS: ChartPreferences = {
   showBidLine: true,
   showAskLine: true,
   overlayPositionsOnChart: true,
@@ -96,6 +142,19 @@ const DEFAULT_CHART_PREFS: ChartPreferences = {
   candleBorderDownColor: "",
   candleWickUpColor: "",
   candleWickDownColor: "",
+  colorBarsByPrevClose: false,
+  candleOpacity: 100,
+  lineSeriesColor: "",
+  pricePrecision: -1,
+  showCountdownOnScale: true,
+  showHighLowLines: false,
+  showPrevDayCloseLine: false,
+  colorPrevDayCloseLine: "",
+  showStatusOhlc: true,
+  showStatusChange: true,
+  showStatusVolume: true,
+  showStatusBidAsk: true,
+  showStatusIndicators: true,
   colorBackground: "",
   colorBackgroundBottom: "",
   colorGrid: "",
@@ -114,6 +173,23 @@ const DEFAULT_CHART_PREFS: ChartPreferences = {
   colorOrderLine: "",
   colorTpLine: "",
   colorSlLine: "",
+  showAlertLines: true,
+  colorAlertLine: "",
+  alertLineStyle: "dashed",
+  priceScaleMarginTop: 6,
+  priceScaleMarginBottom: 18,
+  rightOffsetBars: 0,
+  timeFormat: "24h",
+  dateFormat: "dd MMM yy",
+  showVertGrid: true,
+  showHorzGrid: true,
+  watermarkText: "",
+  colorWatermark: "",
+  watermarkOpacity: 4,
+  watermarkFontSize: 56,
+  scaleFontSize: 11,
+  showDrawingRail: true,
+  showCrosshairLabels: true,
   activeChartTemplate: "",
   chartTemplateAutosave: false,
   showWicks: true,
@@ -139,6 +215,18 @@ const BOOL_PREF_KEYS = [
   "lockAllDrawings",
   "hideAllDrawings",
   "priceScaleInverted",
+  "colorBarsByPrevClose",
+  "showCountdownOnScale",
+  "showHighLowLines",
+  "showPrevDayCloseLine",
+  "showStatusOhlc",
+  "showStatusChange",
+  "showStatusVolume",
+  "showStatusBidAsk",
+  "showStatusIndicators",
+  "showAlertLines",
+  "showDrawingRail",
+  "showCrosshairLabels",
   "showWicks",
   "showCandleBorders",
   "showVolume",
@@ -161,6 +249,8 @@ const STRING_PREF_KEYS = [
   "candleBorderDownColor",
   "candleWickUpColor",
   "candleWickDownColor",
+  "lineSeriesColor",
+  "colorPrevDayCloseLine",
   "colorBackground",
   "colorBackgroundBottom",
   "colorGrid",
@@ -174,8 +264,37 @@ const STRING_PREF_KEYS = [
   "colorOrderLine",
   "colorTpLine",
   "colorSlLine",
+  "colorAlertLine",
+  "watermarkText",
+  "colorWatermark",
   "activeChartTemplate",
 ] as const;
+
+type NumberPrefKey =
+  | "candleOpacity"
+  | "pricePrecision"
+  | "priceScaleMarginTop"
+  | "priceScaleMarginBottom"
+  | "rightOffsetBars"
+  | "watermarkOpacity"
+  | "watermarkFontSize"
+  | "scaleFontSize";
+
+/** Numeric preference keys with inclusive [min, max] clamping bounds. */
+const NUMBER_PREF_KEYS: ReadonlyArray<readonly [NumberPrefKey, number, number]> = [
+  ["candleOpacity", 20, 100],
+  ["pricePrecision", -1, 8],
+  ["priceScaleMarginTop", 0, 35],
+  ["priceScaleMarginBottom", 0, 40],
+  ["rightOffsetBars", 0, 50],
+  ["watermarkOpacity", 1, 25],
+  ["watermarkFontSize", 20, 120],
+  ["scaleFontSize", 9, 16],
+];
+
+const NUMBER_PREF_BOUNDS = new Map<string, readonly [number, number]>(
+  NUMBER_PREF_KEYS.map(([key, min, max]) => [key, [min, max] as const]),
+);
 
 /**
  * Preference keys captured in a chart template snapshot — appearance, colors
@@ -183,6 +302,7 @@ const STRING_PREF_KEYS = [
  * drawing-mode) and the template bookkeeping keys themselves.
  */
 export const TEMPLATE_PREF_KEYS = [
+  "chartStyle",
   "showBidLine",
   "showAskLine",
   "overlayPositionsOnChart",
@@ -190,9 +310,44 @@ export const TEMPLATE_PREF_KEYS = [
   "showCandleBorders",
   "showVolume",
   "showGrid",
+  "showVertGrid",
+  "showHorzGrid",
   "showWatermark",
   "showCountdown",
+  "showCountdownOnScale",
   "showOhlcLegend",
+  "showStatusOhlc",
+  "showStatusChange",
+  "showStatusVolume",
+  "showStatusBidAsk",
+  "showStatusIndicators",
+  "showHighLowLines",
+  "showPrevDayCloseLine",
+  "colorPrevDayCloseLine",
+  "showAlertLines",
+  "colorAlertLine",
+  "alertLineStyle",
+  "colorBarsByPrevClose",
+  "candleOpacity",
+  "lineSeriesColor",
+  "pricePrecision",
+  "priceScaleMode",
+  "priceScaleInverted",
+  "priceScaleMarginTop",
+  "priceScaleMarginBottom",
+  "rightOffsetBars",
+  "timeFormat",
+  "dateFormat",
+  "gridStyle",
+  "crosshairMode",
+  "crosshairStyle",
+  "showCrosshairLabels",
+  "watermarkText",
+  "colorWatermark",
+  "watermarkOpacity",
+  "watermarkFontSize",
+  "scaleFontSize",
+  "showDrawingRail",
   "challengeOverlay",
   "challengeDailyLossLine",
   "challengeMaxDrawdownLine",
@@ -220,20 +375,26 @@ export const TEMPLATE_PREF_KEYS = [
 
 export type TemplatePrefKey = (typeof TEMPLATE_PREF_KEYS)[number];
 
+const VALID_CHART_STYLES: ReadonlySet<string> = new Set<ChartStyle>([
+  "candles",
+  "hollow",
+  "heikin-ashi",
+  "bars",
+  "line",
+  "area",
+  "baseline",
+  "step-line",
+  "high-low",
+  "volume-candles",
+]);
+
 function toMagnetMode(input: string | undefined): MagnetMode | undefined {
   return input === "weak" || input === "strong" || input === "none" ? input : undefined;
 }
 
 function toChartStyle(input: string | undefined): ChartStyle {
-  if (
-    input === "candles" ||
-    input === "hollow" ||
-    input === "heikin-ashi" ||
-    input === "bars" ||
-    input === "line" ||
-    input === "area"
-  ) {
-    return input;
+  if (input && VALID_CHART_STYLES.has(input)) {
+    return input as ChartStyle;
   }
   return "candles";
 }
@@ -250,6 +411,34 @@ function toCrosshairMode(input: string | undefined): CrosshairModePref {
 function toPriceScaleMode(input: string | undefined): PriceScaleModePref {
   if (input === "log" || input === "percentage") return input;
   return "normal";
+}
+
+function toTimeFormat(input: string | undefined): TimeFormatPref {
+  return input === "12h" ? "12h" : "24h";
+}
+
+function toDateFormat(input: string | undefined): DateFormatPref {
+  if (
+    input === "dd MMM yy" ||
+    input === "yyyy-MM-dd" ||
+    input === "MM/dd/yyyy" ||
+    input === "dd/MM/yyyy"
+  ) {
+    return input;
+  }
+  return "dd MMM yy";
+}
+
+function toClampedNumber(
+  input: string | undefined,
+  fallback: number,
+  min: number,
+  max: number,
+): number {
+  if (input == null || input === "") return fallback;
+  const parsed = Number(input);
+  if (!Number.isFinite(parsed)) return fallback;
+  return Math.min(max, Math.max(min, Math.round(parsed)));
 }
 
 function readTraderPrefs(): TraderPrefs {
@@ -288,14 +477,23 @@ export function getChartPreferencesFromStorage(): ChartPreferences {
   for (const key of STRING_PREF_KEYS) {
     result[key] = prefs[key] ?? DEFAULT_CHART_PREFS[key];
   }
+  for (const [key, min, max] of NUMBER_PREF_KEYS) {
+    result[key] = toClampedNumber(prefs[key], DEFAULT_CHART_PREFS[key], min, max);
+  }
+  // Independent grid toggles fall back to legacy `showGrid` when unset.
+  result.showVertGrid = toBool(prefs.showVertGrid, result.showGrid);
+  result.showHorzGrid = toBool(prefs.showHorzGrid, result.showGrid);
   // Migrate the old boolean magnet flag to the tri-state when unset.
   result.magnetMode =
     toMagnetMode(prefs.magnetMode) ?? (toBool(prefs.drawingMagnet, false) ? "weak" : "none");
   result.chartStyle = toChartStyle(prefs.chartStyle);
   result.gridStyle = toLinePattern(prefs.gridStyle, "dotted");
   result.crosshairStyle = toLinePattern(prefs.crosshairStyle, "dashed");
+  result.alertLineStyle = toLinePattern(prefs.alertLineStyle, "dashed");
   result.crosshairMode = toCrosshairMode(prefs.crosshairMode);
   result.priceScaleMode = toPriceScaleMode(prefs.priceScaleMode);
+  result.timeFormat = toTimeFormat(prefs.timeFormat);
+  result.dateFormat = toDateFormat(prefs.dateFormat);
   result.activePlugins = toStringArray(prefs.activePlugins, DEFAULT_CHART_PREFS.activePlugins);
   return result;
 }
@@ -304,9 +502,32 @@ export function updateChartPreferences(patch: Partial<ChartPreferences>): Trader
   const next: TraderPrefs = { ...readTraderPrefs() };
   for (const [key, value] of Object.entries(patch)) {
     if (value == null) continue;
-    // Strings store raw; booleans/arrays serialise to "true"/"false"/JSON —
-    // the exact formats toBool/toStringArray parse back.
-    next[key] = typeof value === "string" ? value : JSON.stringify(value);
+    if (typeof value === "number") {
+      const bounds = NUMBER_PREF_BOUNDS.get(key);
+      const clamped = bounds
+        ? Math.min(bounds[1], Math.max(bounds[0], Math.round(value)))
+        : value;
+      next[key] = String(clamped);
+    } else if (typeof value === "string") {
+      next[key] = value;
+    } else {
+      // Booleans/arrays serialise to "true"/"false"/JSON —
+      // the exact formats toBool/toStringArray parse back.
+      next[key] = JSON.stringify(value);
+    }
+  }
+
+  // Keep legacy `showGrid` and independent `showVertGrid` / `showHorzGrid` in sync.
+  if (patch.showGrid !== undefined && patch.showVertGrid === undefined && patch.showHorzGrid === undefined) {
+    next.showVertGrid = JSON.stringify(patch.showGrid);
+    next.showHorzGrid = JSON.stringify(patch.showGrid);
+  } else if (
+    (patch.showVertGrid !== undefined || patch.showHorzGrid !== undefined) &&
+    patch.showGrid === undefined
+  ) {
+    const vert = toBool(next.showVertGrid, DEFAULT_CHART_PREFS.showVertGrid);
+    const horz = toBool(next.showHorzGrid, DEFAULT_CHART_PREFS.showHorzGrid);
+    next.showGrid = JSON.stringify(vert || horz);
   }
 
   const userId = useAuthStore.getState().user?.id;

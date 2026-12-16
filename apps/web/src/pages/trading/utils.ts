@@ -3,20 +3,28 @@ import type { CandleData } from "../../lib/indicators.ts";
 import { KNOWN_CURRENCIES } from "./constants.ts";
 import type { Timeframe } from "./constants.ts";
 
-/** Derive pip (decimal) precision from symbolInfo.tickSize or symbol name */
+/** Derive authoritative decimal precision from MT5 digits, tickSize, or symbol name */
 export function getPipDigits(
-  symbolInfo?: { tickSize?: number | string },
+  symbolInfo?: { digits?: number; tickSize?: number | string },
   symbolName?: string,
 ): number {
+  if (
+    typeof symbolInfo?.digits === "number" &&
+    Number.isFinite(symbolInfo.digits) &&
+    symbolInfo.digits >= 0 &&
+    symbolInfo.digits <= 8
+  ) {
+    return Math.round(symbolInfo.digits);
+  }
   const symbolDecimals = _symbolNameDecimals(symbolName);
   if (symbolInfo?.tickSize) {
-    const s = String(symbolInfo.tickSize);
-    const tickDecimals = s.includes(".")
-      ? s.split(".")[1]!.replace(/0+$/, "").length || s.split(".")[1]!.length
-      : 0;
-    // Use the higher of tick-derived or symbol-name-derived so forex pairs
-    // (tickSize=0.0001) still show 5 decimal places instead of 4.
-    return Math.max(tickDecimals, symbolDecimals, 2);
+    const num = Number(symbolInfo.tickSize);
+    if (Number.isFinite(num) && num > 0) {
+      const fixed = num.toFixed(10).replace(/0+$/, "");
+      const dot = fixed.indexOf(".");
+      const tickDecimals = dot < 0 ? 0 : Math.min(8, fixed.length - dot - 1);
+      return Math.max(tickDecimals, symbolDecimals, 2);
+    }
   }
   return symbolDecimals;
 }
@@ -24,10 +32,30 @@ export function getPipDigits(
 function _symbolNameDecimals(symbolName?: string): number {
   if (!symbolName) return 5;
   const n = symbolName.toUpperCase();
-  if (n.includes("JPY") || n.includes("XAU") || n.includes("GOLD")) return 3;
+  if (n.includes("JPY") || n.includes("XAU") || n.includes("GOLD") || n.includes("XAG") || n.includes("SILVER")) {
+    return 3;
+  }
   if (n.includes("BTC") || n.includes("ETH")) return 2;
   if (n.includes("US30") || n.includes("SPX") || n.includes("NAS") || n.includes("DAX")) return 2;
   return 5;
+}
+
+/** Format spread in standard trader pips (e.g. 0.020 on 3-digit XAUUSD = "2.0", 0.00012 on 5-digit EURUSD = "1.2"). */
+export function formatSpreadPips(
+  bid: number,
+  ask: number,
+  symbolInfo?: { digits?: number; pipSize?: number; tickSize?: number | string },
+  symbolName?: string,
+): string {
+  const diff = Math.max(0, ask - bid);
+  const digits = getPipDigits(symbolInfo, symbolName);
+  const pipSize =
+    symbolInfo?.pipSize && symbolInfo.pipSize > 0
+      ? symbolInfo.pipSize
+      : digits === 5 || digits === 3
+        ? 10 ** -(digits - 1)
+        : 10 ** -digits;
+  return (diff / pipSize).toFixed(1);
 }
 
 /** Get the minMove for lightweight-charts priceFormat from pip digits */
@@ -46,16 +74,26 @@ export function toUnixMs(ts: number): number {
   return ts > 1e12 ? ts : ts * 1000;
 }
 
-/** Convert candles for indicator lib */
-export function toIndicatorCandles(candles: CandlestickData<Time>[]): CandleData[] {
-  return candles.map((c) => ({
-    time: c.time as number,
-    open: c.open,
-    high: c.high,
-    low: c.low,
-    close: c.close,
-    volume: 0,
-  }));
+/** Convert candles for indicator lib, preserving real volume when provided */
+export function toIndicatorCandles(
+  candles: CandlestickData<Time>[],
+  volumes?: Array<{ time: Time; value: number }>,
+): CandleData[] {
+  const volMap =
+    volumes && volumes.length > 0
+      ? new Map<number, number>(volumes.map((v) => [v.time as number, v.value]))
+      : null;
+  return candles.map((c) => {
+    const t = c.time as number;
+    return {
+      time: t,
+      open: c.open,
+      high: c.high,
+      low: c.low,
+      close: c.close,
+      volume: volMap?.get(t) ?? 0,
+    };
+  });
 }
 
 /** Format seconds remaining as M:SS or H:MM:SS */

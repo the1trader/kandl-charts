@@ -36,7 +36,7 @@ function snapshotContent(
   indicators: IndicatorType[],
   plugins: string[],
 ): ChartTemplateContent {
-  const snapshot: Record<string, string | boolean> = {};
+  const snapshot: Record<string, string | boolean | number> = {};
   for (const key of TEMPLATE_PREF_KEYS) {
     snapshot[key] = prefs[key];
   }
@@ -44,7 +44,7 @@ function snapshotContent(
 }
 
 function contentToPrefsPatch(content: ChartTemplateContent): Partial<ChartPreferences> {
-  const patch: Record<string, string | boolean> = {};
+  const patch: Record<string, string | boolean | number> = {};
   for (const key of TEMPLATE_PREF_KEYS) {
     const value = content.prefs[key];
     if (value !== undefined) patch[key] = value;

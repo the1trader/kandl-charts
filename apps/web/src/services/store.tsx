@@ -388,6 +388,7 @@ export const useTradingStore = create<TradingState>((set, get) => ({
 
   loadSymbols: async () => {
     const symbols = await api.getSymbols();
+    _symbolDecimals.clear();
     set({ symbols });
     if (symbols.length > 0) {
       const cur = get().selectedSymbol;
@@ -418,7 +419,13 @@ export const useTradingStore = create<TradingState>((set, get) => ({
     // 3. Resolve symbol-correct decimal precision (cached after first hit)
     if (!_symbolDecimals.has(symbolName)) {
       const sym = get().symbols.find((s) => s.name === symbolName);
-      if (sym) _symbolDecimals.set(symbolName, _pipDecimals(sym.tickSize));
+      if (sym) {
+        const d =
+          typeof sym.digits === "number" && Number.isFinite(sym.digits)
+            ? sym.digits
+            : _pipDecimals(sym.tickSize);
+        _symbolDecimals.set(symbolName, d);
+      }
     }
     const decimals = _symbolDecimals.get(symbolName) ?? 5;
     _pendingTicks.set(symbolName, {
@@ -456,7 +463,13 @@ export const useTradingStore = create<TradingState>((set, get) => ({
     }
     if (!_symbolDecimals.has(symbolName)) {
       const sym = get().symbols.find((s) => s.name === symbolName);
-      if (sym) _symbolDecimals.set(symbolName, _pipDecimals(sym.tickSize));
+      if (sym) {
+        const d =
+          typeof sym.digits === "number" && Number.isFinite(sym.digits)
+            ? sym.digits
+            : _pipDecimals(sym.tickSize);
+        _symbolDecimals.set(symbolName, d);
+      }
     }
     const decimals = _symbolDecimals.get(symbolName) ?? 5;
     _pendingLiveTicks.set(symbolName, {

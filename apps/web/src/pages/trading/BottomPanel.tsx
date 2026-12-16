@@ -4,6 +4,7 @@ import {
   ChevronDown,
   ChevronUp,
   Clock,
+  Code2,
   Globe,
   History,
   Newspaper,
@@ -26,7 +27,7 @@ import type {
   CreateJournalEntryInput,
   UpdateJournalEntryInput,
 } from "../../services/api/journal.ts";
-import type { Account, ClosedPosition, Order, Position } from "../../services/schemas.ts";
+import type { Account, Candle, ClosedPosition, Order, Position } from "../../services/schemas.ts";
 import { Button } from "../../components/ui/button.tsx";
 import { TradeJournalPanel } from "../../components/TradingDialogs.tsx";
 import {
@@ -35,7 +36,9 @@ import {
 } from "../../components/TradingViewWidgets.tsx";
 import { toast } from "../../services/toast.ts";
 import { formatCurrency, formatNumber, formatDate, cn, pnlClass } from "../../lib/utils.ts";
-import { MOCK_EVENTS, MOCK_NEWS } from "./constants.ts";
+import { MOCK_EVENTS, MOCK_NEWS, type Timeframe } from "./constants.ts";
+import { useCustomScripts } from "../../lib/custom-indicators/store.ts";
+import { ScriptEditorPanel } from "./ScriptEditorPanel.tsx";
 import { PositionsTable } from "./PositionsTable.tsx";
 import { OrdersTable } from "./OrdersTable.tsx";
 import { computeLivePnl, computeLivePrice } from "../../lib/livePnl.ts";
@@ -58,8 +61,8 @@ function getErrorMessage(error: unknown): string {
 }
 
 export interface BottomPanelProps {
-  tab: "positions" | "orders" | "history" | "journal" | "calendar" | "news";
-  onTabChange: (t: "positions" | "orders" | "history" | "journal" | "calendar" | "news") => void;
+  tab: "positions" | "orders" | "history" | "journal" | "scripts" | "calendar" | "news";
+  onTabChange: (t: BottomPanelProps["tab"]) => void;
   positions: Position[];
   orders: Order[];
   accountId: string | null;
@@ -77,6 +80,9 @@ export interface BottomPanelProps {
   hasTrading?: boolean;
   collapsed?: boolean;
   onToggleCollapse?: () => void;
+  candles?: Candle[];
+  selectedSymbol?: string;
+  timeframe?: Timeframe;
 }
 
 const TZ_CHOICES: Array<{ id: string; label: string; short: string }> = [
@@ -186,6 +192,9 @@ export function BottomPanel({
   hasTrading = true,
   collapsed = false,
   onToggleCollapse,
+  candles = [],
+  selectedSymbol = "XAUUSD",
+  timeframe = "15m",
 }: BottomPanelProps) {
   const isDemo = useAuthStore((s) => s.isDemo);
   const cancelOrder = useCancelOrder();
@@ -282,6 +291,8 @@ export function BottomPanel({
     (order) => order.status === "PENDING" || order.status === "NEW",
   );
   const totalPnl = openPositions.reduce((sum, position) => sum + (position.unrealizedPnl || 0), 0);
+  const customScripts = useCustomScripts();
+  const enabledScriptCount = customScripts.filter((s) => s.enabled).length;
 
   const tabs: {
     key: typeof tab;
@@ -308,23 +319,35 @@ export function BottomPanel({
       icon: BookOpen,
       count: journalEntries.length,
     },
+    {
+      key: "scripts",
+      label: "Kandl Script",
+      icon: Code2,
+      count: enabledScriptCount,
+    },
     { key: "calendar", label: "Calendar", icon: Globe },
     { key: "news", label: "News", icon: Newspaper },
   ];
   // Hide trading-only & sample/third-party tabs when running in pure charting + alerts mode.
   const visibleTabs = !hasTrading
-    ? tabs.filter((t) => t.key === "journal")
+    ? tabs.filter((t) => t.key === "journal" || t.key === "scripts")
     : isHyperliquidMode()
       ? tabs.filter((t) => t.key !== "calendar" && t.key !== "news")
       : tabs;
+
+  const effectiveHeight = tab === "scripts" ? Math.max(height, 320) : height;
 
   return (
     <div
       className={cn(
         "border-t border-border flex flex-col shrink-0 bg-card",
-        collapsed ? "h-8" : "max-h-[150px] md:max-h-none",
+        collapsed
+          ? "h-8"
+          : tab === "scripts"
+            ? "max-h-[60vh] md:max-h-none"
+            : "max-h-[150px] md:max-h-none",
       )}
-      style={collapsed ? undefined : { height }}
+      style={collapsed ? undefined : { height: effectiveHeight }}
     >
       {/* Tab bar */}
       <div className="flex items-center gap-0.5 px-2 py-1 border-b border-border/80 bg-secondary/90 text-xs shrink-0 h-8">
@@ -403,7 +426,7 @@ export function BottomPanel({
 
       {/* Content */}
       {!collapsed && (
-        <div className="flex-1 overflow-auto">
+        <div className="flex-1 min-h-0 overflow-auto">
           {tab === "positions" && (
             <PositionsTable
               positions={openPositions}
@@ -445,6 +468,13 @@ export function BottomPanel({
                 ) => void
               }
               onDeleteEntry={onDeleteJournal}
+            />
+          )}
+          {tab === "scripts" && (
+            <ScriptEditorPanel
+              candles={candles}
+              symbol={selectedSymbol}
+              timeframe={timeframe}
             />
           )}
           {tab === "calendar" && <EconomicCalendar />}

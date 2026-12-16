@@ -157,6 +157,8 @@ export const SymbolSchema = z.object({
   displayName: z.string().nullable(),
   category: z.string(),
   contractSize: z.number(),
+  digits: z.number().optional(),
+  pipSize: z.number().optional(),
   tickSize: z.number(),
   tickValue: z.number(),
   marginPercent: z.number(),

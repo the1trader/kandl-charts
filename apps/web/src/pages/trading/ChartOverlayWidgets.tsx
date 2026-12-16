@@ -94,3 +94,24 @@ export function PriceAxisQuickAddButton({
     </button>
   );
 }
+
+/** TradingView-style bar countdown pill tucked directly below the live price tag on the right price axis. */
+export function PriceAxisCountdownBadge({
+  y,
+  text,
+  color = "#363a45",
+}: {
+  y: number;
+  text: string;
+  color?: string;
+}) {
+  if (!text || !Number.isFinite(y)) return null;
+  return (
+    <div
+      style={{ top: Math.max(12, y + 10), backgroundColor: color || "#363a45" }}
+      className="pointer-events-none select-none absolute right-0.5 z-20 min-w-[54px] rounded-sm px-1.5 py-[1px] text-center font-mono text-[10px] font-semibold leading-[14px] text-white shadow-sm"
+    >
+      {text}
+    </div>
+  );
+}

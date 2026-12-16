@@ -7,7 +7,7 @@ import { createHubServer, type FeedStatusProvider, type RemoteIngestPayload } fr
 import { AlertEngine } from "./services/alertEngine.ts";
 import { BarAggregator, TIMEFRAMES, type Timeframe } from "./services/barAggregator.ts";
 import { FanoutBus } from "./services/fanoutBus.ts";
-import { SqliteStore } from "./store/sqliteStore.ts";
+import { SqliteStore, type StoredCandle } from "./store/sqliteStore.ts";
 
 const VALID_TFS = new Set<string>(TIMEFRAMES);
 const REMOTE_STALE_MS = 20_000;
@@ -51,10 +51,23 @@ async function main() {
     alerts.evaluateTick(tick);
   };
 
+  const handleBars = (symbol: string, tf: Timeframe, bars: StoredCandle[]) => {
+    const healed = aggregator.ingestHistory(symbol, tf, bars);
+    if (healed) {
+      bus.broadcastCandle(healed);
+    }
+  };
+
   const announceConnected = (info: {
     account?: number;
     server?: string;
-    symbols?: Array<{ symbol: string; brokerSymbol?: string; digits?: number }>;
+    symbols?: Array<{
+      symbol: string;
+      brokerSymbol?: string;
+      digits?: number;
+      tickSize?: number;
+      contractSize?: number;
+    }>;
   }) => {
     if (usingSim && sim) {
       sim.stop();
@@ -115,7 +128,7 @@ async function main() {
     if (Array.isArray(payload.bars)) {
       for (const batch of payload.bars) {
         if (!batch.symbol || !VALID_TFS.has(batch.timeframe) || !Array.isArray(batch.bars)) continue;
-        aggregator.ingestHistory(
+        handleBars(
           batch.symbol,
           batch.timeframe as Timeframe,
           batch.bars.map((b) => ({
@@ -155,7 +168,7 @@ async function main() {
       onHello: (info) => announceConnected(info),
       onDisconnect: announceDisconnected,
       onTick: handleTick,
-      onBars: (symbol, tf, bars) => aggregator.ingestHistory(symbol, tf, bars),
+      onBars: handleBars,
     });
     feed = server;
     startFeed = () => server.start();
@@ -191,7 +204,7 @@ async function main() {
       onHello: (info) => announceConnected(info),
       onDisconnect: announceDisconnected,
       onTick: handleTick,
-      onBars: (symbol, tf, bars) => aggregator.ingestHistory(symbol, tf, bars),
+      onBars: handleBars,
     });
     feed = {
       getStatus: () => (source.getStatus().connected ? source.getStatus() : { ...remoteStatus }),
@@ -232,7 +245,7 @@ async function main() {
     usingSim = true;
     sim = new SimProvider(
       config.symbols,
-      (symbol, tf, bars) => aggregator.ingestHistory(symbol, tf, bars),
+      handleBars,
       handleTick,
     );
     sim.start();

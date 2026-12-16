@@ -4,7 +4,7 @@
 //|   Atomically writes live quotes, heartbeat, & OHLC CSVs to Files |
 //+------------------------------------------------------------------+
 #property copyright "KandlCharts"
-#property version   "1.10"
+#property version   "1.11"
 #property strict
 
 input string   InpHubHost            = "127.0.0.1"; // (legacy TCP host - unused in file mode)
@@ -15,6 +15,7 @@ input int      InpPollMs             = 100;         // Tick Poll Interval (ms)
 input int      InpInitialBars        = 500;         // Bars per TF per symbol
 input int      InpReconnectSec       = 5;           // Retry interval for unresolved symbols/history
 input int      InpHistoryRefreshSec  = 300;         // Full history republish interval (sec)
+input int      InpRecentRefreshSec   = 20;          // Recent 5-bar sync interval (sec)
 input int      InpHeartbeatSec       = 5;           // Status heartbeat interval (sec)
 
 struct SymbolSlot {
@@ -35,6 +36,7 @@ SymbolSlot g_slots[];
 datetime   g_lastRetryCheck = 0;
 datetime   g_lastHeartbeat = 0;
 datetime   g_lastHistoryRefresh = 0;
+datetime   g_lastRecentRefresh = 0;
 long       g_lastAccount = 0;
 string     g_lastServer = "";
 
@@ -207,8 +209,11 @@ void WriteStatusFile() {
    s += StringFormat("account=%I64d\n", AccountInfoInteger(ACCOUNT_LOGIN));
    s += StringFormat("server=%s\n", AccountInfoString(ACCOUNT_SERVER));
    s += StringFormat("company=%s\n", AccountInfoString(ACCOUNT_COMPANY));
-   s += StringFormat("updated=%I64d\n", (long)TimeLocal());
-   s += StringFormat("terminal=%I64d\n", (long)TimeCurrent());
+   long gmtNow = (long)TimeGMT();
+   long termNow = (long)TimeCurrent();
+   s += StringFormat("updated=%I64d\n", gmtNow);
+   s += StringFormat("terminal=%I64d\n", termNow);
+   s += StringFormat("serverOffsetSec=%I64d\n", termNow - gmtNow);
    s += StringFormat("connected=%d\n", (int)TerminalInfoInteger(TERMINAL_CONNECTED));
    s += StringFormat("tradeAllowed=%d\n", (int)AccountInfoInteger(ACCOUNT_TRADE_ALLOWED));
    for (int i = 0; i < ArraySize(g_slots); i++) {
@@ -253,7 +258,7 @@ ENUM_TIMEFRAMES ParseTf(const string tf) {
    return PERIOD_CURRENT;
 }
 
-bool WriteHistoryFile(int slotIdx, int tfIdx, int count) {
+bool WriteHistoryFile(int slotIdx, int tfIdx, int count, const string prefix = "kandl_hist_") {
    if (slotIdx < 0 || slotIdx >= ArraySize(g_slots)) return false;
    if (!g_slots[slotIdx].resolved) return false;
 
@@ -274,7 +279,7 @@ bool WriteHistoryFile(int slotIdx, int tfIdx, int count) {
       return false;
    }
 
-   string name = StringFormat("kandl_hist_%s_%s.csv", canonical, tfStr);
+   string name = StringFormat("%s%s_%s.csv", prefix, canonical, tfStr);
    string tmp = name + ".tmp";
    int h = FileOpen(tmp, FILE_WRITE | FILE_TXT | FILE_ANSI);
    if (h == INVALID_HANDLE) {
@@ -333,6 +338,16 @@ void SyncHistoryQueue(bool forceAll) {
    }
 }
 
+void SyncRecentBars(int recentCount = 5) {
+   for (int i = 0; i < ArraySize(g_slots); i++) {
+      if (!g_slots[i].resolved) continue;
+      for (int t = 0; t < 8; t++) {
+         if (!g_slots[i].histOk[t]) continue;
+         WriteHistoryFile(i, t, recentCount, "kandl_recent_");
+      }
+   }
+}
+
 bool PollTicks() {
    bool changed = false;
    for (int i = 0; i < ArraySize(g_slots); i++) {
@@ -369,8 +384,9 @@ int OnInit() {
    g_lastRetryCheck = TimeLocal();
    g_lastHeartbeat = TimeLocal();
    g_lastHistoryRefresh = TimeLocal();
+   g_lastRecentRefresh = TimeLocal();
    EventSetMillisecondTimer(MathMax(50, InpPollMs));
-   PrintFormat("[KandlBridge] v1.10 atomic file transport active (investor-safe).");
+   PrintFormat("[KandlBridge] v1.11 atomic file transport active (investor-safe).");
    return(INIT_SUCCEEDED);
 }
 
@@ -399,6 +415,8 @@ void OnTimer() {
       WriteStatusFile();
       SyncHistoryQueue(true);
       WriteQuotesFile();
+      g_lastHistoryRefresh = now;
+      g_lastRecentRefresh = now;
    }
 
    // Retry unresolved symbols & incomplete history exports
@@ -414,9 +432,16 @@ void OnTimer() {
       WriteStatusFile();
    }
 
+   // Lightweight recent-bar sync (latest 5 bars) to keep live wicks & exact tick_volume faithful to MT5
+   if (InpRecentRefreshSec > 0 && now - g_lastRecentRefresh >= MathMax(5, InpRecentRefreshSec)) {
+      g_lastRecentRefresh = now;
+      SyncRecentBars(5);
+   }
+
    // Periodic full history refresh to heal any missed candles
    if (now - g_lastHistoryRefresh >= MathMax(30, InpHistoryRefreshSec)) {
       g_lastHistoryRefresh = now;
+      g_lastRecentRefresh = now;
       SyncHistoryQueue(true);
    }
 }

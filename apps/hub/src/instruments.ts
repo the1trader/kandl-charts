@@ -5,6 +5,7 @@ export interface InstrumentSpec {
   category: string;
   contractSize: number;
   tickSize: number;
+  pipSize: number;
   tickValue: number;
   marginPercent: number;
   maxLeverage: number;
@@ -18,7 +19,21 @@ export interface InstrumentSpec {
   digits: number;
 }
 
-const BASE_SPECS: Record<string, Omit<InstrumentSpec, "id" | "name">> = {
+export function computePipSize(symbol: string, digits: number, tickSize: number, category?: string): number {
+  const sym = symbol.toUpperCase();
+  if ((sym.startsWith("XAU") || sym.startsWith("XAG")) && digits === 3) {
+    return 0.01;
+  }
+  if (sym.includes("JPY") && digits === 3) {
+    return 0.01;
+  }
+  if (digits === 5 && (!category || category === "FOREX")) {
+    return 0.0001;
+  }
+  return tickSize;
+}
+
+const BASE_SPECS: Record<string, Omit<InstrumentSpec, "id" | "name" | "pipSize">> = {
   XAUUSD: {
     displayName: "Gold / US Dollar",
     category: "METALS",
@@ -138,7 +153,12 @@ export class InstrumentRegistry {
         isActive: true,
         digits: 5,
       };
-      this.specs.set(sym, { id: sym, name: sym, ...base });
+      this.specs.set(sym, {
+        id: sym,
+        name: sym,
+        ...base,
+        pipSize: computePipSize(sym, base.digits, base.tickSize, base.category),
+      });
     }
   }
 
@@ -156,11 +176,23 @@ export class InstrumentRegistry {
       const existing = this.specs.get(sym);
       if (!existing) continue;
       if (item.brokerSymbol) existing.brokerSymbol = item.brokerSymbol;
-      if (typeof item.digits === "number" && item.digits > 0) existing.digits = item.digits;
-      if (typeof item.tickSize === "number" && item.tickSize > 0) existing.tickSize = item.tickSize;
-      if (typeof item.contractSize === "number" && item.contractSize > 0) {
+      const prevDigits = existing.digits;
+      if (typeof item.digits === "number" && Number.isInteger(item.digits) && item.digits >= 0) {
+        existing.digits = item.digits;
+      }
+      if (typeof item.tickSize === "number" && Number.isFinite(item.tickSize) && item.tickSize > 0) {
+        existing.tickSize = item.tickSize;
+      } else if (existing.digits !== prevDigits) {
+        existing.tickSize = Number(Math.pow(10, -existing.digits).toFixed(existing.digits));
+      }
+      if (
+        typeof item.contractSize === "number" &&
+        Number.isFinite(item.contractSize) &&
+        item.contractSize > 0
+      ) {
         existing.contractSize = item.contractSize;
       }
+      existing.pipSize = computePipSize(sym, existing.digits, existing.tickSize, existing.category);
     }
   }
 

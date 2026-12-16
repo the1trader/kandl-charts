@@ -15,6 +15,7 @@ import {
   ChevronDown,
   Circle,
   Clock,
+  Code2,
   Copy,
   Crosshair,
   Download,
@@ -72,7 +73,7 @@ import {
 } from "./constants.ts";
 import { ChartTemplatesMenu } from "./ChartTemplatesMenu.tsx";
 import { ReplayHUD } from "./ReplayHUD.tsx";
-import { getPipDigits } from "./utils.ts";
+import { formatSpreadPips, getPipDigits } from "./utils.ts";
 
 export interface ChartToolbarProps {
   selectedSymbol: string;
@@ -103,6 +104,7 @@ export interface ChartToolbarProps {
   onToggleRightPanel: () => void;
   tick?: { bid: number; ask: number; timestamp: number };
   symbolInfo?: {
+    digits?: number;
     tickSize?: number;
     pipSize?: number;
     lotSize?: number;
@@ -244,12 +246,10 @@ export function ChartToolbar({
       (s.displayName || "").toLowerCase().includes(symbolFilter.toLowerCase()),
   );
 
-  // Spread in pips/points: (ask - bid) / pipSize. Previously this multiplied
-  // by contractSize which produced a meaningless quote-currency-per-lot number
-  // (e.g. 9 pips on GBPJPY rendered as "900").
+  // Spread in standard trader pips via shared precision helper.
   const pipDigits = getPipDigits(symbolInfo, selectedSymbol);
   const spread = tick
-    ? ((tick.ask - tick.bid) * 10 ** pipDigits).toFixed(1)
+    ? formatSpreadPips(tick.bid, tick.ask, symbolInfo, selectedSymbol)
     : "--";
 
   return (
@@ -427,17 +427,11 @@ export function ChartToolbar({
       {tick && (
         <div className="flex items-center gap-1 md:gap-1.5 px-1.5 md:px-2 border-l border-r border-border shrink-0">
           <span className="inline-flex items-center gap-1 px-1 md:px-1.5 py-0.5 rounded bg-[#089981]/15 text-[#089981] font-mono font-bold text-[12px] md:text-[13px] tabular-nums tracking-tight">
-            {formatNumber(
-              tick.bid,
-              symbolInfo?.tickSize ? String(symbolInfo.tickSize).split(".")[1]?.length || 2 : 5,
-            )}
+            {formatNumber(tick.bid, pipDigits)}
           </span>
           <span className="text-muted-foreground text-[10px] font-medium">/</span>
           <span className="inline-flex items-center gap-1 px-1 md:px-1.5 py-0.5 rounded bg-[#f23645]/15 text-[#f23645] font-mono font-bold text-[12px] md:text-[13px] tabular-nums tracking-tight">
-            {formatNumber(
-              tick.ask,
-              symbolInfo?.tickSize ? String(symbolInfo.tickSize).split(".")[1]?.length || 2 : 5,
-            )}
+            {formatNumber(tick.ask, pipDigits)}
           </span>
           <span className="text-muted-foreground text-[10px] font-medium ml-0.5 hidden 2xl:inline">
             Sprd: {spread}
@@ -517,10 +511,11 @@ export function ChartToolbar({
           </button>
 
           {showIndicatorMenu && (
-            <div className="absolute top-full left-0 z-50 mt-1 w-64 bg-card border border-border rounded-lg shadow-xl p-2 space-y-0.5">
+            <div className="absolute top-full left-0 z-50 mt-1 w-72 bg-card border border-border rounded-lg shadow-xl p-2 space-y-0.5">
               {INDICATOR_REGISTRY.map((ind) => (
                 <button
                   key={ind.type}
+                  type="button"
                   onClick={() => onToggleIndicator(ind.type)}
                   className={cn(
                     "w-full flex items-center gap-2 px-2 py-1.5 rounded text-sm hover:bg-secondary text-left",
@@ -535,6 +530,18 @@ export function ChartToolbar({
                   <span className="text-[10px] text-muted-foreground">{ind.pane}</span>
                 </button>
               ))}
+              <div className="my-1.5 border-t border-border" />
+              <button
+                type="button"
+                onClick={() => {
+                  onToggleIndicatorMenu();
+                  window.dispatchEvent(new CustomEvent("kandl:open-script-editor"));
+                }}
+                className="w-full flex items-center gap-2 px-2 py-1.5 rounded text-xs font-medium text-primary hover:bg-primary/10 text-left transition-colors"
+              >
+                <Code2 className="h-3.5 w-3.5 shrink-0" />
+                <span className="flex-1">Kandl Script Studio (Custom Indicators)</span>
+              </button>
             </div>
           )}
         </div>
@@ -680,6 +687,10 @@ const CHART_STYLE_OPTIONS: Array<{
   { id: "bars", label: "OHLC Bars", icon: BarChart2 },
   { id: "line", label: "Line", icon: LineChart },
   { id: "area", label: "Area", icon: AreaChart },
+  { id: "baseline", label: "Baseline", icon: Activity },
+  { id: "step-line", label: "Step Line", icon: TrendingUp },
+  { id: "high-low", label: "High-Low", icon: MoveVertical },
+  { id: "volume-candles", label: "Volume Candles", icon: BarChart3 },
 ];
 
 function ChartStyleDropdown({

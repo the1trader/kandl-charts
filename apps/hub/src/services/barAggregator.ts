@@ -71,25 +71,64 @@ export class BarAggregator {
     }
   }
 
-  ingestHistory(symbol: string, tf: Timeframe, bars: readonly StoredCandle[]): void {
-    if (bars.length === 0) return;
+  ingestHistory(symbol: string, tf: Timeframe, bars: readonly StoredCandle[]): CandleUpdateEvent | null {
+    if (bars.length === 0) return null;
     const sym = symbol.toUpperCase();
-    const key_fn = (b: StoredCandle) => b.time;
-    void key_fn;
     this.store.upsertCandles(sym, tf, bars);
     const newest = bars[bars.length - 1];
-    if (newest) {
-      const key = `${sym}:${tf}`;
-      const cur = this.active.get(key);
-      if (!cur || newest.time > cur.time) {
-        this.active.set(key, { ...newest });
-      } else if (newest.time === cur.time) {
-        // Preserve the latest live tick close while merging historical highs/lows/volume
-        cur.high = Math.max(cur.high, newest.high);
-        cur.low = Math.min(cur.low, newest.low);
-        cur.volume = Math.max(cur.volume, newest.volume);
+    if (!newest) return null;
+
+    const key = `${sym}:${tf}`;
+    const cur = this.active.get(key);
+    if (!cur || newest.time > cur.time) {
+      this.active.set(key, { ...newest });
+      this.dirtyBars.delete(key);
+      return {
+        type: "candle",
+        symbol: sym,
+        timeframe: tf,
+        open: newest.open,
+        high: newest.high,
+        low: newest.low,
+        close: newest.close,
+        volume: newest.volume,
+        timestamp: newest.time,
+      };
+    }
+
+    if (newest.time === cur.time) {
+      const nextHigh = Math.max(cur.high, newest.high, newest.open, cur.close);
+      const nextLow = Math.min(cur.low, newest.low, newest.open, cur.close);
+      const nextVolume = Math.max(cur.volume, newest.volume);
+      const changed =
+        cur.open !== newest.open ||
+        nextHigh !== cur.high ||
+        nextLow !== cur.low ||
+        nextVolume !== cur.volume;
+
+      // Always trust MT5's authoritative open while preserving the latest live tick close
+      cur.open = newest.open;
+      cur.high = nextHigh;
+      cur.low = nextLow;
+      cur.volume = nextVolume;
+      this.dirtyBars.set(key, { symbol: sym, tf, bar: { ...cur } });
+
+      if (changed) {
+        return {
+          type: "candle",
+          symbol: sym,
+          timeframe: tf,
+          open: cur.open,
+          high: cur.high,
+          low: cur.low,
+          close: cur.close,
+          volume: cur.volume,
+          timestamp: cur.time,
+        };
       }
     }
+
+    return null;
   }
 
   onTick(tick: TickData): CandleUpdateEvent[] {

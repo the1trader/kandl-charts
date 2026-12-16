@@ -227,50 +227,110 @@ describe("TcpBridgeServer", () => {
 });
 
 describe("BarAggregator history merge + FileBridgeSource + Remote Ingest", () => {
-  it("preserves live tick close when history refresh overlaps current bar", () => {
+  it("preserves live tick close while healing wrong open from history and flushing healed open to SQLite", () => {
     const store = new SqliteStore(tmpDir());
     const agg = new BarAggregator(store);
 
     const t0 = Date.UTC(2026, 11, 8, 10, 0, 10);
     const barTime = bucketTimeSec(t0, "1m");
+    // Tick arrives before history: creates dirty bar with corrupted open=2652.5
     agg.onTick({ symbol: "XAUUSD", bid: 2652.5, ask: 2652.6, timestamp: t0 });
 
-    // Older history snapshot arrives for the same minute with higher high and stale close
-    agg.ingestHistory("XAUUSD", "1m", [
+    // Authoritative MT5 history snapshot arrives for the same minute with true open=2650.0
+    const healed = agg.ingestHistory("XAUUSD", "1m", [
       { time: barTime, open: 2650.0, high: 2654.0, low: 2649.0, close: 2651.0, volume: 42 },
     ]);
 
-    const active = agg.getActiveCandle("XAUUSD", "1m");
-    expect(active).toMatchObject({
-      time: barTime,
+    expect(healed).toMatchObject({
+      type: "candle",
+      symbol: "XAUUSD",
+      timeframe: "1m",
+      timestamp: barTime,
+      open: 2650.0,
       high: 2654.0,
       low: 2649.0,
       close: 2652.5,
       volume: 42,
     });
 
+    const active = agg.getActiveCandle("XAUUSD", "1m");
+    expect(active).toMatchObject({
+      time: barTime,
+      open: 2650.0,
+      high: 2654.0,
+      low: 2649.0,
+      close: 2652.5,
+      volume: 42,
+    });
+
+    // Flush must persist the healed open (2650.0) and live tick close (2652.5), NOT the corrupted open (2652.5)
+    agg.flush();
+    const persisted = store.getCandles("XAUUSD", "1m");
+    expect(persisted).toHaveLength(1);
+    expect(persisted[0]).toMatchObject({
+      time: barTime,
+      open: 2650.0,
+      high: 2654.0,
+      low: 2649.0,
+      close: 2652.5,
+      volume: 42,
+    });
+
+    // Newer history bar replaces active and clears stale dirty bar so flush does not overwrite finalized bar
+    const nextBarTime = barTime + 60;
+    const replaced = agg.ingestHistory("XAUUSD", "1m", [
+      { time: barTime, open: 2650.0, high: 2655.0, low: 2649.0, close: 2653.0, volume: 60 },
+      { time: nextBarTime, open: 2653.0, high: 2654.0, low: 2652.0, close: 2653.5, volume: 5 },
+    ]);
+    expect(replaced).toMatchObject({
+      type: "candle",
+      timestamp: nextBarTime,
+      open: 2653.0,
+      close: 2653.5,
+    });
+    agg.flush();
+    const allPersisted = store.getCandles("XAUUSD", "1m");
+    expect(allPersisted).toHaveLength(2);
+    expect(allPersisted[0]).toMatchObject({ time: barTime, open: 2650.0, high: 2655.0, close: 2653.0, volume: 60 });
+    expect(allPersisted[1]).toMatchObject({ time: nextBarTime, open: 2653.0, close: 2653.5, volume: 5 });
+
     agg.close();
     store.close();
   });
 
-  it("FileBridgeSource parses status heartbeat, quotes, and CSV bars", () => {
+  it("FileBridgeSource reads history before quotes and parses tickSize, contractSize, and serverOffsetSec", () => {
     const dir = tmpDir();
     fs.writeFileSync(
       path.join(dir, "kandl_status.txt"),
-      "account=10000001\nserver=Exness-MT5Real8\nsymbol=XAUUSD|XAUUSDz|2|0.01|100\n",
+      [
+        "account=10000001",
+        "server=Exness-MT5Real8",
+        "serverOffsetSec=0",
+        "symbol=XAUUSD|XAUUSD|3|0.001|100",
+        "symbol=XAGUSD|XAGUSD|3|0.001|5000",
+        "symbol=EURUSD|EURUSD|5|1e-05|100000",
+        "",
+      ].join("\n"),
     );
     fs.writeFileSync(
       path.join(dir, "kandl_quotes.txt"),
-      `XAUUSD|2661.20|2661.32|${Date.now()}\n`,
+      `XAUUSD|2661.205|2661.325|${Date.now()}\n`,
     );
     fs.writeFileSync(
       path.join(dir, "kandl_hist_XAUUSD_15m.csv"),
-      "1700000000,2655.00,2660.00,2654.00,2659.50,80\n",
+      "1700000000,2655.000,2660.000,2654.000,2659.500,80\n",
+    );
+    fs.writeFileSync(
+      path.join(dir, "kandl_recent_XAUUSD_15m.csv"),
+      "1700000000,2655.000,2661.000,2654.000,2660.500,95\n",
     );
 
-    const onHello = vi.fn();
-    const onTick = vi.fn();
-    const onBars = vi.fn();
+    const callOrder: string[] = [];
+    const onHello = vi.fn(() => callOrder.push("hello"));
+    const onTick = vi.fn(() => callOrder.push("tick"));
+    const onBars = vi.fn((_sym: string, _tf: string, bars: Array<{ volume: number }>) => {
+      callOrder.push(`bars:${bars[0]?.volume}`);
+    });
     const fb = new FileBridgeSource(dir, {
       onHello,
       onDisconnect: vi.fn(),
@@ -280,12 +340,127 @@ describe("BarAggregator history merge + FileBridgeSource + Remote Ingest", () =>
     fb.start();
     fb.stop();
 
-    expect(fb.getStatus().connected).toBe(true);
-    expect(onHello).toHaveBeenCalled();
-    expect(onTick).toHaveBeenCalledWith(expect.objectContaining({ symbol: "XAUUSD", bid: 2661.2 }));
-    expect(onBars).toHaveBeenCalledWith("XAUUSD", "15m", [
+    const status = fb.getStatus();
+    expect(status.connected).toBe(true);
+    expect(status.serverOffsetSec).toBe(0);
+    expect(status.symbols).toEqual([
+      { symbol: "XAUUSD", brokerSymbol: "XAUUSD", digits: 3, tickSize: 0.001, contractSize: 100 },
+      { symbol: "XAGUSD", brokerSymbol: "XAGUSD", digits: 3, tickSize: 0.001, contractSize: 5000 },
+      { symbol: "EURUSD", brokerSymbol: "EURUSD", digits: 5, tickSize: 0.00001, contractSize: 100000 },
+    ]);
+
+    // History (full then recent) MUST fire before live quotes
+    expect(callOrder.slice(0, 3)).toEqual(["bars:80", "bars:95", "tick"]);
+    expect(onHello).toHaveBeenCalledWith(
+      expect.objectContaining({
+        serverOffsetSec: 0,
+        symbols: expect.arrayContaining([
+          expect.objectContaining({ symbol: "XAUUSD", digits: 3, tickSize: 0.001, contractSize: 100 }),
+          expect.objectContaining({ symbol: "XAGUSD", digits: 3, tickSize: 0.001, contractSize: 5000 }),
+        ]),
+      }),
+    );
+    expect(onTick).toHaveBeenCalledWith(expect.objectContaining({ symbol: "XAUUSD", bid: 2661.205 }));
+    expect(onBars).toHaveBeenNthCalledWith(1, "XAUUSD", "15m", [
       { time: 1700000000, open: 2655, high: 2660, low: 2654, close: 2659.5, volume: 80 },
     ]);
+    expect(onBars).toHaveBeenNthCalledWith(2, "XAUUSD", "15m", [
+      { time: 1700000000, open: 2655, high: 2661, low: 2654, close: 2660.5, volume: 95 },
+    ]);
+  });
+
+  it("InstrumentRegistry updates digits, tickSize, contractSize, and pipSize accurately", () => {
+    const reg = new InstrumentRegistry(["XAUUSD", "XAGUSD", "EURUSD", "GBPUSD", "EURJPY", "GBPJPY"]);
+    reg.updateFromBridge([
+      { symbol: "XAUUSD", brokerSymbol: "XAUUSD", digits: 3, tickSize: 0.001, contractSize: 100 },
+      { symbol: "XAGUSD", brokerSymbol: "XAGUSD", digits: 3, tickSize: 0.001, contractSize: 5000 },
+      { symbol: "EURUSD", brokerSymbol: "EURUSD", digits: 5, tickSize: 0.00001, contractSize: 100000 },
+      { symbol: "EURJPY", brokerSymbol: "EURJPY", digits: 3, tickSize: 0.001, contractSize: 100000 },
+    ]);
+
+    expect(reg.get("XAUUSD")).toMatchObject({
+      digits: 3,
+      tickSize: 0.001,
+      pipSize: 0.01,
+      contractSize: 100,
+    });
+    expect(reg.get("XAGUSD")).toMatchObject({
+      digits: 3,
+      tickSize: 0.001,
+      pipSize: 0.01,
+      contractSize: 5000,
+    });
+    expect(reg.get("EURUSD")).toMatchObject({
+      digits: 5,
+      tickSize: 0.00001,
+      pipSize: 0.0001,
+      contractSize: 100000,
+    });
+    expect(reg.get("EURJPY")).toMatchObject({
+      digits: 3,
+      tickSize: 0.001,
+      pipSize: 0.01,
+      contractSize: 100000,
+    });
+  });
+
+  it("GET /api/symbols exposes updated digits, tickSize, pipSize, and contractSize", async () => {
+    const dir = tmpDir();
+    const cfg = makeConfig(dir);
+    const store = new SqliteStore(dir);
+    const agg = new BarAggregator(store);
+    const reg = new InstrumentRegistry(cfg.symbols);
+    reg.updateFromBridge([
+      { symbol: "XAUUSD", brokerSymbol: "XAUUSD", digits: 3, tickSize: 0.001, contractSize: 100 },
+      { symbol: "XAGUSD", brokerSymbol: "XAGUSD", digits: 3, tickSize: 0.001, contractSize: 5000 },
+    ]);
+    const bus = new FanoutBus();
+    const alerts = new AlertEngine(store, cfg);
+    const srv = createHubServer({
+      config: cfg,
+      registry: reg,
+      store,
+      aggregator: agg,
+      bus,
+      alerts,
+      bridge: {
+        getStatus: () => ({ connected: true, lastTickAt: Date.now(), lastHeartbeatAt: Date.now() }),
+        requestHistory: () => false,
+      },
+      getFeedSource: () => "exness-mt5",
+    });
+    await srv.start();
+    const addr = srv.server.address() as net.AddressInfo;
+    const symbols = (await fetch(`http://127.0.0.1:${addr.port}/api/symbols`).then((r) => r.json())) as Array<{
+      name: string;
+      digits: number;
+      tickSize: number;
+      pipSize: number;
+      contractSize: number;
+    }>;
+
+    expect(symbols.find((s) => s.name === "XAUUSD")).toMatchObject({
+      digits: 3,
+      tickSize: 0.001,
+      pipSize: 0.01,
+      contractSize: 100,
+    });
+    expect(symbols.find((s) => s.name === "XAGUSD")).toMatchObject({
+      digits: 3,
+      tickSize: 0.001,
+      pipSize: 0.01,
+      contractSize: 5000,
+    });
+    expect(symbols.find((s) => s.name === "EURUSD")).toMatchObject({
+      digits: 5,
+      tickSize: 0.00001,
+      pipSize: 0.0001,
+      contractSize: 100000,
+    });
+
+    await srv.stop();
+    agg.close();
+    store.close();
   });
 
   it("POST /api/bridge/ingest enforces BRIDGE_TOKEN and forwards payload", async () => {

@@ -2,6 +2,7 @@ import { lazy, Suspense, useState, useCallback, useMemo } from "react";
 import { Star } from "lucide-react";
 import { usePlaceOrder } from "../../services/queries.ts";
 import { formatNumber, cn } from "../../lib/utils.ts";
+import { getPipDigits } from "./utils.ts";
 import { toast } from "../../services/toast.ts";
 import { safeStorage } from "../../lib/safe-storage.ts";
 import { isHyperliquidMode } from "../../hyperliquid/ui/mode.ts";
@@ -19,6 +20,7 @@ export interface WatchlistPanelProps {
     displayName?: string | null;
     assetClass?: string;
     category?: string;
+    digits?: number;
     tickSize?: number;
     isActive?: boolean;
   }>;
@@ -148,18 +150,7 @@ function GenericWatchlistPanel({
         {filtered.map((s) => {
           const t = ticks[s.name];
           const isFav = favorites.has(s.name);
-          const decimals = (() => {
-            const ts = s.tickSize;
-            if (ts && Number.isFinite(ts) && ts > 0) {
-              const fixed = ts.toFixed(10).replace(/0+$/, "");
-              const dot = fixed.indexOf(".");
-              return dot < 0 ? 0 : Math.min(6, fixed.length - dot - 1);
-            }
-            if (s.name.endsWith("JPY")) return 3;
-            if (s.name.startsWith("XAU")) return 2;
-            if (s.name.startsWith("XAG")) return 3;
-            return 5;
-          })();
+          const decimals = getPipDigits(s, s.name);
           const handleQuickTrade = (side: "BUY" | "SELL") => {
             if (!isFeedConnected) {
               toast.warning("No Data Feed", "Cannot trade while disconnected");

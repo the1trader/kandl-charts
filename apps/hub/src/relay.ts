@@ -54,6 +54,7 @@ async function main() {
                   account: statusPayload.account,
                   server: statusPayload.server,
                   company: statusPayload.company,
+                  serverOffsetSec: statusPayload.serverOffsetSec,
                   symbols: statusPayload.symbols,
                 },
               }
@@ -90,7 +91,17 @@ async function main() {
       pendingTicks.set(tick.symbol, tick);
     },
     onBars: (symbol, timeframe, bars) => {
-      pendingBars.set(`${symbol}:${timeframe}`, { symbol, timeframe, bars });
+      const key = `${symbol}:${timeframe}`;
+      const existing = pendingBars.get(key);
+      if (!existing) {
+        pendingBars.set(key, { symbol, timeframe, bars });
+      } else {
+        const byTime = new Map<number, StoredCandle>();
+        for (const b of existing.bars) byTime.set(b.time, b);
+        for (const b of bars) byTime.set(b.time, b);
+        const merged = Array.from(byTime.values()).sort((a, b) => a.time - b.time);
+        pendingBars.set(key, { symbol, timeframe, bars: merged });
+      }
     },
   });
 

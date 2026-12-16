@@ -1,6 +1,7 @@
 import {
   ArrowUpDown,
   Bell,
+  Code2,
   HelpCircle,
   Layers,
   Layers2,
@@ -173,7 +174,7 @@ export function TradingPage() {
   const effectiveAccountId = activeAccountId ?? (hasTrading ? null : "kandl-owner");
   const [showIndicatorMenu, setShowIndicatorMenu] = useState(false);
   const [bottomTab, setBottomTab] = useState<
-    "positions" | "orders" | "history" | "journal" | "calendar" | "news"
+    "positions" | "orders" | "history" | "journal" | "scripts" | "calendar" | "news"
   >(hasTrading ? "positions" : "journal");
   const [bottomCollapsed, setBottomCollapsed] = useState<boolean>(() => {
     const saved = safeStorage.getItem("bottomPanelCollapsed");
@@ -202,6 +203,18 @@ export function TradingPage() {
       safeStorage.setItem("bottomPanelCollapsed", String(next));
       return next;
     });
+  }, []);
+
+  useEffect(() => {
+    const onOpenScriptEditor = () => {
+      setBottomTab("scripts");
+      setBottomCollapsed(false);
+      safeStorage.setItem("bottomPanelCollapsed", "false");
+    };
+    window.addEventListener("kandl:open-script-editor", onOpenScriptEditor);
+    return () => {
+      window.removeEventListener("kandl:open-script-editor", onOpenScriptEditor);
+    };
   }, []);
 
   const handleSelectRightPanel = useCallback(
@@ -577,6 +590,9 @@ export function TradingPage() {
             onCreateJournal={createJournal}
             onUpdateJournal={updateJournal}
             onDeleteJournal={deleteJournal}
+            candles={replayCandles ?? candles ?? []}
+            selectedSymbol={selectedSymbol}
+            timeframe={replayCandles ? "1m" : timeframe}
           />
         </div>
 
@@ -670,6 +686,21 @@ export function TradingPage() {
             icon={Layers2}
             label="Object Tree"
             onClick={() => window.dispatchEvent(new CustomEvent("kandl:open-object-tree"))}
+          />
+          <DockIconButton
+            icon={Code2}
+            label="Kandl Script Editor"
+            active={!bottomCollapsed && bottomTab === "scripts"}
+            onClick={() => {
+              if (!bottomCollapsed && bottomTab === "scripts") {
+                setBottomCollapsed(true);
+                safeStorage.setItem("bottomPanelCollapsed", "true");
+              } else {
+                setBottomTab("scripts");
+                setBottomCollapsed(false);
+                safeStorage.setItem("bottomPanelCollapsed", "false");
+              }
+            }}
           />
           {hasTrading && (
             <>
