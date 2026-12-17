@@ -1,4 +1,9 @@
 import { WebSocket } from "ws";
+import {
+  inferInstrumentMetadata,
+  matchesSymbolSearch,
+  rankSymbolSearch,
+} from "../instruments.ts";
 import type { Timeframe } from "../services/barAggregator.ts";
 import type { StoredCandle } from "../store/sqliteStore.ts";
 import type { FileBridgeStatus, FileBridgeSymbolMeta } from "./fileBridge.ts";
@@ -61,6 +66,23 @@ const INITIAL_LOOKBACK_MS: Record<Timeframe, number> = {
 const PRICE_SCALE = 100_000;
 const HEARTBEAT_INTERVAL_MS = 25_000;
 const HISTORY_PACE_MS = 260; // ~3.8 req/sec (comfortably below Spotware's 5 req/sec historical limit)
+const MAX_ACTIVE_SYMBOLS = 40; // Guard 256MB Fly VM + broker spot subscription limits
+
+export interface CatalogSymbolItem {
+  symbolId: number;
+  name: string;
+  brokerSymbol: string;
+  displayName: string;
+  description: string;
+  category: string;
+  subscribed: boolean;
+}
+
+export interface SubscribedSymbolMeta extends FileBridgeSymbolMeta {
+  displayName?: string;
+  description?: string;
+  category?: string;
+}
 
 export interface CTraderConfig {
   env: "demo" | "live";
@@ -185,6 +207,19 @@ export class CTraderBridgeSource {
   private readonly lastQuotes = new Map<number, { bid: number; ask: number }>();
   private readonly historyQueue: PendingHistoryJob[] = [];
   private readonly pendingReqMeta = new Map<string, { symbol: string; tf: Timeframe }>();
+  private readonly dynamicSymbols = new Set<string>();
+  private readonly pendingDetailResolvers = new Map<number, Array<(slot: ResolvedSymbol) => void>>();
+  private readonly pendingBarWaiters = new Map<string, Array<() => void>>();
+  private readonly inflightSubscriptions = new Map<string, Promise<SubscribedSymbolMeta | null>>();
+  private catalog: Array<{
+    symbolId: number;
+    symbolName: string;
+    canonical: string;
+    displayName: string;
+    description: string;
+    category: string;
+  }> = [];
+  private initialBootDone = false;
 
   private status: FileBridgeStatus = {
     connected: false,
@@ -262,6 +297,190 @@ export class CTraderBridgeSource {
     return true;
   }
 
+  searchCatalog(query: string, limit = 40): CatalogSymbolItem[] {
+    const cappedLimit = Math.min(100, Math.max(1, Math.floor(limit) || 40));
+    const matches: CatalogSymbolItem[] = [];
+    for (const item of this.catalog) {
+      const subscribed = this.byCanonical.has(item.canonical);
+      const candidate: CatalogSymbolItem = {
+        symbolId: item.symbolId,
+        name: item.canonical,
+        brokerSymbol: item.symbolName,
+        displayName: item.displayName,
+        description: item.description,
+        category: item.category,
+        subscribed,
+      };
+      if (matchesSymbolSearch(candidate, query)) {
+        matches.push(candidate);
+      }
+    }
+    matches.sort((a, b) => {
+      const ra = rankSymbolSearch(a, query);
+      const rb = rankSymbolSearch(b, query);
+      if (ra !== rb) return ra - rb;
+      return a.name.localeCompare(b.name);
+    });
+    return matches.slice(0, cappedLimit);
+  }
+
+  async subscribeSymbol(
+    rawSymbol: string,
+    priorityTf: Timeframe = "15m",
+  ): Promise<SubscribedSymbolMeta | null> {
+    const target = normalizeSymbolKey(rawSymbol);
+    if (!target) return null;
+
+    const existing = this.byCanonical.get(target);
+    if (existing) {
+      const catItem = this.catalog.find((c) => c.symbolId === existing.symbolId);
+      return {
+        symbol: existing.canonical,
+        brokerSymbol: existing.brokerSymbol,
+        digits: existing.digits,
+        tickSize: existing.tickSize,
+        contractSize: existing.contractSize,
+        displayName: catItem?.displayName,
+        description: catItem?.description,
+        category: catItem?.category,
+      };
+    }
+
+    const inflight = this.inflightSubscriptions.get(target);
+    if (inflight) return inflight;
+
+    const task = this.doSubscribeSymbol(target, priorityTf).finally(() => {
+      this.inflightSubscriptions.delete(target);
+    });
+    this.inflightSubscriptions.set(target, task);
+    return task;
+  }
+
+  private async doSubscribeSymbol(
+    target: string,
+    priorityTf: Timeframe,
+  ): Promise<SubscribedSymbolMeta | null> {
+    if (!this.status.connected || !this.ws || this.ws.readyState !== WebSocket.OPEN || !this.accountId) {
+      return null;
+    }
+    if (this.byCanonical.size >= MAX_ACTIVE_SYMBOLS) {
+      console.warn(`[cTrader] Active symbol cap (${MAX_ACTIVE_SYMBOLS}) reached; rejecting ${target}`);
+      return null;
+    }
+
+    const match = resolveCTraderSymbol(
+      target,
+      this.catalog.map((c) => ({ symbolId: c.symbolId, symbolName: c.symbolName, enabled: true })),
+    );
+    if (!match) return null;
+
+    const catItem = this.catalog.find((c) => c.symbolId === match.symbolId);
+    const canonical = catItem?.canonical || target;
+    const alreadyById = this.bySymbolId.get(match.symbolId);
+    if (alreadyById) {
+      return {
+        symbol: alreadyById.canonical,
+        brokerSymbol: alreadyById.brokerSymbol,
+        digits: alreadyById.digits,
+        tickSize: alreadyById.tickSize,
+        contractSize: alreadyById.contractSize,
+        displayName: catItem?.displayName,
+        description: catItem?.description,
+        category: catItem?.category,
+      };
+    }
+
+    const inferred = inferInstrumentMetadata(canonical, catItem?.description);
+    const slot: ResolvedSymbol = {
+      canonical,
+      symbolId: match.symbolId,
+      brokerSymbol: match.symbolName,
+      digits: inferred.digits,
+      tickSize: inferred.tickSize,
+      contractSize: inferred.contractSize,
+    };
+    this.byCanonical.set(canonical, slot);
+    this.bySymbolId.set(match.symbolId, slot);
+    this.dynamicSymbols.add(canonical);
+
+    // Fetch exact broker digits/lotSize before subscribing to spots & bars
+    await new Promise<void>((resolve) => {
+      const timeout = setTimeout(resolve, 3_500);
+      timeout.unref();
+      const list = this.pendingDetailResolvers.get(match.symbolId) ?? [];
+      list.push(() => {
+        clearTimeout(timeout);
+        resolve();
+      });
+      this.pendingDetailResolvers.set(match.symbolId, list);
+      this.sendMessage(CTRADER_PAYLOAD.SYMBOL_BY_ID_REQ, {
+        ctidTraderAccountId: this.accountId,
+        symbolId: [match.symbolId],
+      });
+    });
+
+    // Subscribe to live Bid/Ask ticks for this symbol
+    this.sendMessage(CTRADER_PAYLOAD.SUBSCRIBE_SPOTS_REQ, {
+      ctidTraderAccountId: this.accountId,
+      symbolId: [match.symbolId],
+      subscribeToSpotTimestamp: true,
+    });
+
+    // Prioritize requested timeframe + 1h (for NY-close 4h/1d resampling) at front of queue
+    const allTfs: Timeframe[] = ["1h", "15m", "5m", "1m", "30m", "4h", "1d", "1w"];
+    const priorityOrder: Timeframe[] = [];
+    if (priorityTf && allTfs.includes(priorityTf)) priorityOrder.push(priorityTf);
+    if (!priorityOrder.includes("1h")) priorityOrder.push("1h");
+    const restTfs = allTfs.filter((tf) => !priorityOrder.includes(tf));
+
+    for (let i = priorityOrder.length - 1; i >= 0; i--) {
+      const tf = priorityOrder[i]!;
+      this.historyQueue.unshift({
+        symbol: canonical,
+        tf,
+        count: tf === "1h" ? 1000 : 500,
+        toSec: 0,
+      });
+    }
+    for (const tf of restTfs) {
+      this.historyQueue.push({ symbol: canonical, tf, count: 500, toSec: 0 });
+    }
+
+    // Wait briefly for the first priority timeframe batch so the chart renders immediately
+    const waitKey = `${canonical}:${priorityOrder[0]!}`;
+    const barsReady = new Promise<void>((resolve) => {
+      const timeout = setTimeout(resolve, 2_500);
+      timeout.unref();
+      const waiters = this.pendingBarWaiters.get(waitKey) ?? [];
+      waiters.push(() => {
+        clearTimeout(timeout);
+        resolve();
+      });
+      this.pendingBarWaiters.set(waitKey, waiters);
+    });
+    this.scheduleHistoryPump();
+    await barsReady;
+
+    this.status.symbols = Array.from(this.byCanonical.values()).map((s) => ({
+      symbol: s.canonical,
+      brokerSymbol: s.brokerSymbol,
+      digits: s.digits,
+      tickSize: s.tickSize,
+      contractSize: s.contractSize,
+    }));
+
+    return {
+      symbol: slot.canonical,
+      brokerSymbol: slot.brokerSymbol,
+      digits: slot.digits,
+      tickSize: slot.tickSize,
+      contractSize: slot.contractSize,
+      displayName: catItem?.displayName ?? inferred.displayName,
+      description: catItem?.description,
+      category: catItem?.category ?? inferred.category,
+    };
+  }
+
   private clearTimers(): void {
     if (this.reconnectTimer) {
       clearTimeout(this.reconnectTimer);
@@ -280,6 +499,7 @@ export class CTraderBridgeSource {
   private connect(): void {
     if (this.stopped) return;
     this.clearTimers();
+    this.initialBootDone = false;
     const url = this.getEndpointUrl();
     console.log(`[cTrader] Connecting to ${url} (${this.cfg.env})...`);
 
@@ -474,27 +694,58 @@ export class CTraderBridgeSource {
 
   private handleSymbolsList(payload: Record<string, unknown>): void {
     const rawList = Array.isArray(payload.symbol)
-      ? (payload.symbol as Array<{ symbolId: number; symbolName?: string; enabled?: boolean }>)
+      ? (payload.symbol as Array<{
+          symbolId: number;
+          symbolName?: string;
+          enabled?: boolean;
+          description?: string;
+        }>)
       : [];
+
+    // Retain the full enabled broker symbol catalog for live search & on-demand subscription
+    const seenCanonical = new Set<string>();
+    const nextCatalog: typeof this.catalog = [];
+    for (const item of rawList) {
+      if (item.enabled === false || !item.symbolName) continue;
+      const canonical = normalizeSymbolKey(item.symbolName);
+      if (!canonical || seenCanonical.has(canonical)) continue;
+      seenCanonical.add(canonical);
+      const description = typeof item.description === "string" ? item.description.trim() : "";
+      const meta = inferInstrumentMetadata(canonical, description);
+      nextCatalog.push({
+        symbolId: Number(item.symbolId),
+        symbolName: item.symbolName,
+        canonical,
+        displayName: meta.displayName,
+        description,
+        category: meta.category,
+      });
+    }
+    this.catalog = nextCatalog;
+    console.log(`[cTrader] Loaded ${this.catalog.length} broker catalog symbols`);
 
     this.byCanonical.clear();
     this.bySymbolId.clear();
 
+    const bootSymbols = Array.from(
+      new Set([...this.symbols.map((s) => s.toUpperCase()), ...this.dynamicSymbols]),
+    );
     const matchedIds: number[] = [];
-    for (const canonical of this.symbols) {
-      const sym = canonical.toUpperCase();
+    for (const sym of bootSymbols) {
       const match = resolveCTraderSymbol(sym, rawList);
       if (!match) {
         console.warn(`[cTrader] Symbol not found on broker: ${sym}`);
         continue;
       }
+      const catItem = this.catalog.find((c) => c.symbolId === match.symbolId);
+      const inferred = inferInstrumentMetadata(sym, catItem?.description);
       const slot: ResolvedSymbol = {
         canonical: sym,
         symbolId: match.symbolId,
         brokerSymbol: match.symbolName,
-        digits: sym.includes("JPY") ? 3 : sym.startsWith("XAU") ? 2 : sym.startsWith("XAG") ? 3 : 5,
-        tickSize: sym.includes("JPY") ? 0.001 : sym.startsWith("XAU") ? 0.01 : sym.startsWith("XAG") ? 0.001 : 0.00001,
-        contractSize: sym.startsWith("XAU") ? 100 : sym.startsWith("XAG") ? 5000 : 100000,
+        digits: inferred.digits,
+        tickSize: inferred.tickSize,
+        contractSize: inferred.contractSize,
       };
       this.byCanonical.set(sym, slot);
       this.bySymbolId.set(match.symbolId, slot);
@@ -522,7 +773,8 @@ export class CTraderBridgeSource {
       : [];
 
     for (const d of details) {
-      const slot = this.bySymbolId.get(Number(d.symbolId));
+      const id = Number(d.symbolId);
+      const slot = this.bySymbolId.get(id);
       if (!slot) continue;
       if (typeof d.digits === "number" && Number.isInteger(d.digits) && d.digits >= 0) {
         slot.digits = d.digits;
@@ -532,7 +784,15 @@ export class CTraderBridgeSource {
       if (typeof d.lotSize === "number" && d.lotSize > 0) {
         slot.contractSize = d.lotSize / 100;
       }
+      const waiters = this.pendingDetailResolvers.get(id);
+      if (waiters) {
+        this.pendingDetailResolvers.delete(id);
+        for (const fn of waiters) fn(slot);
+      }
     }
+
+    if (this.initialBootDone) return;
+    this.initialBootDone = true;
 
     const meta: FileBridgeSymbolMeta[] = Array.from(this.byCanonical.values()).map((s) => ({
       symbol: s.canonical,
@@ -613,6 +873,12 @@ export class CTraderBridgeSource {
     const bars = decodeCTraderTrendbars(rawBars as Parameters<typeof decodeCTraderTrendbars>[0], slot.digits);
     if (bars.length > 0) {
       this.callbacks.onBars(slot.canonical, tf, bars);
+    }
+    const waitKey = `${slot.canonical}:${tf}`;
+    const waiters = this.pendingBarWaiters.get(waitKey);
+    if (waiters) {
+      this.pendingBarWaiters.delete(waitKey);
+      for (const fn of waiters) fn();
     }
   }
 

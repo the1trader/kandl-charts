@@ -165,6 +165,27 @@ export function getHubBaseUrl(): string {
   return "";
 }
 
+export class HubAuthError extends Error {
+  readonly status = 401;
+  constructor(message = "Unauthorized") {
+    super(message);
+    this.name = "HubAuthError";
+  }
+}
+
+export function getHubAccessToken(): string {
+  return getAccessToken();
+}
+
+export function setHubAccessToken(token: string): void {
+  const clean = token.trim();
+  if (clean) {
+    safeStorage.setItem("kandl_access_token", clean);
+  } else {
+    safeStorage.removeItem("kandl_access_token");
+  }
+}
+
 function getAccessToken(): string {
   // Per-person token only. Never bake a token into the bundle (VITE_* env
   // ships to every visitor): each device opens its personal link once
@@ -237,10 +258,38 @@ async function hubFetch<T>(path: string, init?: RequestInit): Promise<T> {
   });
   if (!res.ok) {
     const body = await res.json().catch(() => null) as { error?: string } | null;
-    throw new Error(body?.error || `Hub HTTP ${res.status}`);
+    const message = body?.error || `Hub HTTP ${res.status}`;
+    if (res.status === 401) {
+      throw new HubAuthError(message);
+    }
+    throw new Error(message);
   }
   return (await res.json()) as T;
 }
+
+export interface HubSymbolSearchItem {
+  id: string;
+  name: string;
+  displayName: string;
+  category: string;
+  description?: string;
+  subscribed: boolean;
+}
+
+export const kandlSymbolsApi = {
+  search: (query: string, limit = 50) => {
+    const params = new URLSearchParams();
+    if (query.trim()) params.set("q", query.trim());
+    params.set("limit", String(limit));
+    return hubFetch<HubSymbolSearchItem[]>(`/api/symbols/search?${params.toString()}`);
+  },
+  subscribe: (symbol: string, timeframe?: string) =>
+    hubFetch<Symbol>("/api/symbols/subscribe", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ symbol, timeframe }),
+    }),
+};
 
 export const kandlAlertsApi = {
   list: () => hubFetch<PriceAlertItem[]>("/api/alerts"),

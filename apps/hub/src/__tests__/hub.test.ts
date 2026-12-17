@@ -14,7 +14,7 @@ import { FileBridgeSource } from "../bridge/fileBridge.ts";
 import { TcpBridgeServer } from "../bridge/tcpBridge.ts";
 import type { HubConfig } from "../config.ts";
 import { InstrumentRegistry } from "../instruments.ts";
-import { createHubServer } from "../server.ts";
+import { createHubServer, isOriginAllowed } from "../server.ts";
 import { AlertEngine, type TriggeredAlertEvent } from "../services/alertEngine.ts";
 import { BarAggregator, bucketTimeSec, resampleHourlyBars } from "../services/barAggregator.ts";
 import { FanoutBus } from "../services/fanoutBus.ts";
@@ -1024,5 +1024,161 @@ describe("NY-Close 4H/1D Alignment & cTrader Open API Adapter", () => {
 
     await bridge.stop();
     await new Promise<void>((resolve) => wss.close(() => resolve()));
+  });
+
+  it("isOriginAllowed matches exact origins and safe Vercel project wildcards without subdomain injection", () => {
+    const allow = [
+      "https://kandl-charts.vercel.app",
+      "https://kandl-charts-*-thomas108s-projects.vercel.app",
+      "https://kandl-charts.fly.dev",
+    ];
+    expect(isOriginAllowed("https://kandl-charts.vercel.app", allow)).toBe(true);
+    expect(
+      isOriginAllowed("https://kandl-charts-3mtj553ab-thomas108s-projects.vercel.app", allow),
+    ).toBe(true);
+    expect(
+      isOriginAllowed("https://kandl-charts-git-main-thomas108s-projects.vercel.app", allow),
+    ).toBe(true);
+    expect(isOriginAllowed("https://evil.vercel.app", allow)).toBe(false);
+    expect(
+      isOriginAllowed("https://kandl-charts-evil.com-thomas108s-projects.vercel.app", allow),
+    ).toBe(false);
+    expect(
+      isOriginAllowed("http://kandl-charts-3mtj553ab-thomas108s-projects.vercel.app", allow),
+    ).toBe(false);
+  });
+
+  it("supports /api/symbols/search with smart aliases and /api/symbols/subscribe on-demand activation", async () => {
+    const dataDir = tmpDir();
+    const config = makeConfig(dataDir, {
+      symbols: ["XAUUSD", "EURUSD"],
+      allowedOrigins: [
+        "https://kandl-charts.vercel.app",
+        "https://kandl-charts-*-thomas108s-projects.vercel.app",
+      ],
+    });
+    const registry = new InstrumentRegistry(config.symbols);
+    const store = new SqliteStore(dataDir);
+    const aggregator = new BarAggregator(store);
+    const bus = new FanoutBus({ coalesceMs: 0 });
+    const alerts = new AlertEngine(store, config);
+
+    const mockCatalog = [
+      {
+        symbolId: 41,
+        name: "XAUUSD",
+        brokerSymbol: "XAUUSD",
+        displayName: "Gold / US Dollar",
+        description: "Spot Gold",
+        category: "METALS",
+        subscribed: true,
+      },
+      {
+        symbolId: 55,
+        name: "USDJPY",
+        brokerSymbol: "USDJPY",
+        displayName: "US Dollar / Japanese Yen",
+        description: "USD vs JPY",
+        category: "FOREX",
+        subscribed: false,
+      },
+      {
+        symbolId: 90,
+        name: "US500",
+        brokerSymbol: "US500",
+        displayName: "S&P 500 Index",
+        description: "US 500 Cash Index",
+        category: "INDICES",
+        subscribed: false,
+      },
+    ];
+
+    const hub = createHubServer({
+      config,
+      registry,
+      store,
+      aggregator,
+      bus,
+      alerts,
+      bridge: {
+        getStatus: () => ({ connected: true, lastTickAt: Date.now(), lastHeartbeatAt: Date.now() }),
+        requestHistory: () => true,
+        searchCatalog: () => mockCatalog,
+        subscribeSymbol: async (sym) => {
+          if (sym === "USDJPY") {
+            return {
+              symbol: "USDJPY",
+              brokerSymbol: "USDJPY",
+              digits: 3,
+              tickSize: 0.001,
+              contractSize: 100000,
+              displayName: "US Dollar / Japanese Yen",
+              category: "FOREX",
+            };
+          }
+          return null;
+        },
+      },
+      getFeedSource: () => "ctrader",
+    });
+
+    await hub.start();
+    const addr = hub.server.address() as net.AddressInfo;
+    const base = `http://127.0.0.1:${addr.port}`;
+
+    try {
+      // Wildcard CORS header returned for Vercel deployment preview URL
+      const corsRes = await fetch(`${base}/api/health`, {
+        headers: { Origin: "https://kandl-charts-isibypuwb-thomas108s-projects.vercel.app" },
+      });
+      expect(corsRes.headers.get("access-control-allow-origin")).toBe(
+        "https://kandl-charts-isibypuwb-thomas108s-projects.vercel.app",
+      );
+
+      // Search by alias ("gold"), slash ("xau/usd"), and catalog pair ("sp500")
+      const goldSearch = (await (await fetch(`${base}/api/symbols/search?q=gold`)).json()) as Array<{
+        name: string;
+        subscribed: boolean;
+      }>;
+      expect(goldSearch[0]?.name).toBe("XAUUSD");
+      expect(goldSearch[0]?.subscribed).toBe(true);
+
+      const slashSearch = (await (await fetch(`${base}/api/symbols/search?q=xau/usd`)).json()) as Array<{
+        name: string;
+      }>;
+      expect(slashSearch[0]?.name).toBe("XAUUSD");
+
+      const spSearch = (await (await fetch(`${base}/api/symbols/search?q=sp500`)).json()) as Array<{
+        name: string;
+        subscribed: boolean;
+      }>;
+      expect(spSearch[0]?.name).toBe("US500");
+      expect(spSearch[0]?.subscribed).toBe(false);
+
+      // Dynamically subscribe to USDJPY
+      const subRes = await fetch(`${base}/api/symbols/subscribe`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ symbol: "USD/JPY", timeframe: "15m" }),
+      });
+      expect(subRes.status).toBe(200);
+      const spec = (await subRes.json()) as { name: string; digits: number; category: string };
+      expect(spec.name).toBe("USDJPY");
+      expect(spec.digits).toBe(3);
+      expect(spec.category).toBe("FOREX");
+      expect(registry.has("USDJPY")).toBe(true);
+
+      // Unknown symbol returns 404
+      const missingRes = await fetch(`${base}/api/symbols/subscribe`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ symbol: "FAKESYM" }),
+      });
+      expect(missingRes.status).toBe(404);
+    } finally {
+      await hub.stop();
+      aggregator.close();
+      store.close();
+    }
   });
 });

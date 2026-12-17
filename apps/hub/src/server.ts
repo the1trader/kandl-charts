@@ -3,8 +3,13 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { WebSocketServer } from "ws";
+import type { CatalogSymbolItem, SubscribedSymbolMeta } from "./bridge/ctraderBridge.ts";
 import type { HubConfig } from "./config.ts";
-import type { InstrumentRegistry } from "./instruments.ts";
+import {
+  matchesSymbolSearch,
+  rankSymbolSearch,
+  type InstrumentRegistry,
+} from "./instruments.ts";
 import type { AlertEngine } from "./services/alertEngine.ts";
 import { BarAggregator, TIMEFRAMES, type Timeframe } from "./services/barAggregator.ts";
 import {
@@ -42,8 +47,12 @@ export interface FeedStatusProvider {
     lastTickAt: number | null;
     lastHeartbeatAt: number | null;
   };
-  /** Ask MT5 for more history. No-op for transports without a request channel. */
+  /** Ask MT5/cTrader for more history. No-op for transports without a request channel. */
   requestHistory(symbol: string, tf: Timeframe, count?: number, toSec?: number): boolean;
+  /** Optional broker catalog search (implemented by cTrader adapter). */
+  searchCatalog?(query: string, limit?: number): CatalogSymbolItem[];
+  /** Optional on-demand symbol subscription (implemented by cTrader adapter). */
+  subscribeSymbol?(symbol: string, priorityTf?: Timeframe): Promise<SubscribedSymbolMeta | null>;
 }
 
 export interface HubServerDeps {
@@ -87,6 +96,25 @@ function safeTokenEqual(provided: string, expected: string): boolean {
   const b = Buffer.from(expected, "utf8");
   if (a.length !== b.length) return false;
   return crypto.timingSafeEqual(a, b);
+}
+
+/**
+ * Check whether an Origin header matches the configured allowlist.
+ * Supports exact origins AND safe single-label host wildcards such as
+ * `https://kandl-charts-*-thomas108s-projects.vercel.app` where `*` only
+ * matches `[A-Za-z0-9-]+` (never dots, slashes, or scheme changes).
+ */
+export function isOriginAllowed(origin: string, allowedOrigins: readonly string[]): boolean {
+  if (!origin) return false;
+  for (const pattern of allowedOrigins) {
+    if (pattern === origin) return true;
+    if (!pattern.includes("*")) continue;
+    const escaped = pattern
+      .replace(/[.+?^${}()|[\]\\]/g, "\\$&")
+      .replace(/\*/g, "[A-Za-z0-9-]+");
+    if (new RegExp(`^${escaped}$`).test(origin)) return true;
+  }
+  return false;
 }
 
 export function createHubServer(deps: HubServerDeps) {
@@ -155,7 +183,7 @@ export function createHubServer(deps: HubServerDeps) {
 
     const originHeader = req.headers.origin;
     if (config.allowedOrigins.length > 0) {
-      if (originHeader && config.allowedOrigins.includes(originHeader)) {
+      if (originHeader && isOriginAllowed(originHeader, config.allowedOrigins)) {
         res.setHeader("Access-Control-Allow-Origin", originHeader);
         res.setHeader("Vary", "Origin");
       }
@@ -247,6 +275,89 @@ export function createHubServer(deps: HubServerDeps) {
 
       if (pathname === "/api/symbols" && req.method === "GET") {
         sendJson(res, 200, registry.list());
+        return;
+      }
+
+      if (pathname === "/api/symbols/search" && req.method === "GET") {
+        const q = (reqUrl.searchParams.get("q") || "").trim();
+        const limitRaw = Number(reqUrl.searchParams.get("limit") || 40);
+        const limit = Math.min(100, Math.max(1, Number.isFinite(limitRaw) ? Math.floor(limitRaw) : 40));
+
+        const merged = new Map<
+          string,
+          {
+            id: string;
+            name: string;
+            displayName: string;
+            category: string;
+            description?: string;
+            subscribed: boolean;
+          }
+        >();
+
+        for (const s of registry.list()) {
+          merged.set(s.name.toUpperCase(), {
+            id: s.id,
+            name: s.name,
+            displayName: s.displayName,
+            category: s.category,
+            subscribed: true,
+          });
+        }
+
+        const catalogMatches = bridge.searchCatalog?.(q, limit * 2) ?? [];
+        for (const item of catalogMatches) {
+          const key = item.name.toUpperCase();
+          if (merged.has(key)) continue;
+          merged.set(key, {
+            id: key,
+            name: key,
+            displayName: item.displayName,
+            category: item.category,
+            description: item.description || undefined,
+            subscribed: item.subscribed,
+          });
+        }
+
+        const results = Array.from(merged.values())
+          .filter((item) => matchesSymbolSearch(item, q))
+          .sort((a, b) => {
+            const ra = rankSymbolSearch(a, q);
+            const rb = rankSymbolSearch(b, q);
+            if (ra !== rb) return ra - rb;
+            return a.name.localeCompare(b.name);
+          })
+          .slice(0, limit);
+
+        sendJson(res, 200, results);
+        return;
+      }
+
+      if (pathname === "/api/symbols/subscribe" && req.method === "POST") {
+        const body = await readBodyJson<{ symbol?: string; timeframe?: string }>(req);
+        const rawSym = (body?.symbol || "").trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+        if (!rawSym || rawSym.length > 24) {
+          sendJson(res, 400, { error: "Invalid symbol" });
+          return;
+        }
+        const existing = registry.get(rawSym);
+        if (existing) {
+          sendJson(res, 200, existing);
+          return;
+        }
+        const rawTf = body?.timeframe && TF_SET.has(body.timeframe) ? (body.timeframe as Timeframe) : "15m";
+        if (!bridge.subscribeSymbol) {
+          sendJson(res, 404, { error: `Symbol ${rawSym} is not available on this feed` });
+          return;
+        }
+        const meta = await bridge.subscribeSymbol(rawSym, rawTf);
+        if (!meta) {
+          sendJson(res, 404, { error: `Symbol ${rawSym} not found on live market feed` });
+          return;
+        }
+        const spec = registry.addOrUpdate(meta);
+        aggregator.seedFromStore([spec.name]);
+        sendJson(res, 200, spec);
         return;
       }
 

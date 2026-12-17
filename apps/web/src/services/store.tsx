@@ -314,6 +314,7 @@ interface TradingState {
   loadPositions: () => Promise<void>;
   loadOrders: () => Promise<void>;
   loadSymbols: () => Promise<void>;
+  upsertSymbol: (symbol: Symbol) => void;
   updateTick: (symbolName: string, bid: number, ask: number, timestamp: number) => void;
   updateLiveTick: (symbolName: string, bid: number, ask: number, timestamp: number) => void;
   updateCandleFromWs: (symbol: string, timeframe: string, bar: CandleBar) => void;
@@ -398,6 +399,20 @@ export const useTradingStore = create<TradingState>((set, get) => ({
         if (pick) get().setSelectedSymbol(pick.name);
       }
     }
+  },
+
+  upsertSymbol: (symbol) => {
+    set((state) => {
+      const idx = state.symbols.findIndex((s) => s.name.toUpperCase() === symbol.name.toUpperCase());
+      if (idx >= 0) {
+        const next = [...state.symbols];
+        next[idx] = symbol;
+        _symbolDecimals.delete(symbol.name);
+        return { symbols: next };
+      }
+      _symbolDecimals.delete(symbol.name);
+      return { symbols: [...state.symbols, symbol] };
+    });
   },
 
   updateTick: (symbolName, bid, ask, timestamp) => {
