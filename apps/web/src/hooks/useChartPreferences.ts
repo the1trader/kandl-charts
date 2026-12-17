@@ -64,6 +64,7 @@ export interface ChartPreferences {
   showPrevDayCloseLine: boolean;
   colorPrevDayCloseLine: string;
   // ── Status line granularity ──
+  showToolbarQuote: boolean;
   showStatusOhlc: boolean;
   showStatusChange: boolean;
   showStatusVolume: boolean;
@@ -208,10 +209,11 @@ export const DEFAULT_CHART_PREFS: ChartPreferences = {
   showHighLowLines: false,
   showPrevDayCloseLine: false,
   colorPrevDayCloseLine: "",
-  showStatusOhlc: true,
-  showStatusChange: true,
-  showStatusVolume: true,
-  showStatusBidAsk: true,
+  showToolbarQuote: false,
+  showStatusOhlc: false,
+  showStatusChange: false,
+  showStatusVolume: false,
+  showStatusBidAsk: false,
   showStatusIndicators: true,
   colorBackground: "",
   colorBackgroundBottom: "",
@@ -255,7 +257,7 @@ export const DEFAULT_CHART_PREFS: ChartPreferences = {
   showVolume: false,
   showGrid: true,
   showWatermark: true,
-  showCountdown: true,
+  showCountdown: false,
   showOhlcLegend: true,
   challengeOverlay: false,
   challengeDailyLossLine: false,
@@ -263,8 +265,8 @@ export const DEFAULT_CHART_PREFS: ChartPreferences = {
   challengeProfitTargetLine: false,
   showStatusTitle: true,
   showStatusIndicatorTitles: true,
-  showStatusIndicatorArgs: true,
-  showStatusIndicatorValues: true,
+  showStatusIndicatorArgs: false,
+  showStatusIndicatorValues: false,
   statusIndicatorsCollapsed: false,
   showStatusBackground: false,
   hideAllIndicators: false,
@@ -275,7 +277,7 @@ export const DEFAULT_CHART_PREFS: ChartPreferences = {
   favoritesToolbarY: -1,
   showStatusLogo: true,
   statusTitleMode: "ticker",
-  showOpenMarketStatus: true,
+  showOpenMarketStatus: false,
   showLastDayChange: false,
   showBuySellButtons: false,
   statusBackgroundOpacity: 60,
@@ -314,6 +316,7 @@ const BOOL_PREF_KEYS = [
   "showCountdownOnScale",
   "showHighLowLines",
   "showPrevDayCloseLine",
+  "showToolbarQuote",
   "showStatusOhlc",
   "showStatusChange",
   "showStatusVolume",
@@ -443,6 +446,7 @@ export const TEMPLATE_PREF_KEYS = [
   "showCountdown",
   "showCountdownOnScale",
   "showOhlcLegend",
+  "showToolbarQuote",
   "showStatusOhlc",
   "showStatusChange",
   "showStatusVolume",

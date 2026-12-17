@@ -2,6 +2,7 @@ import { Plus } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { cn } from "../../../lib/utils.ts";
+import { formatColorWithAlpha, parseColorWithAlpha } from "./colorAlpha.ts";
 
 /** TradingView 10×7 curated color grid (grayscale + 6 vivid-to-pastel tint rows). */
 const TV_PALETTE_ROWS: ReadonlyArray<ReadonlyArray<string>> = [
@@ -38,9 +39,13 @@ function saveCustomColor(hex: string): string[] {
   return next;
 }
 
+const CHECKERBOARD_BG =
+  "repeating-conic-gradient(rgba(255,255,255,0.18) 0% 25%, rgba(255,255,255,0.04) 0% 50%) 0 0 / 8px 8px";
+
 /**
  * TradingView-authentic 10×7 color palette popover with recent custom colors,
- * "+" button for custom OS color wheel, and optional opacity slider.
+ * "+" button for custom OS color wheel, and TradingView gradient Opacity slider
+ * available on EVERY color picker.
  * Renders via portal when `anchorRect` is given so it never clips inside scroll containers.
  */
 export function TvColorPalettePopover({
@@ -61,10 +66,16 @@ export function TvColorPalettePopover({
   const ref = useRef<HTMLDivElement>(null);
   const [customColors, setCustomColors] = useState<string[]>(() => loadCustomColors());
 
+  const parsed = useMemo(() => parseColorWithAlpha(color), [color]);
+  const hasExternalOpacity = onOpacityChange !== undefined && opacity !== undefined;
+  const effectiveOpacity = hasExternalOpacity
+    ? Math.min(100, Math.max(0, Math.round(opacity)))
+    : parsed.opacity;
+
   const portalPos = useMemo(() => {
     if (!anchorRect || typeof window === "undefined") return null;
-    const popW = 242;
-    const popH = opacity !== undefined ? 268 : 226;
+    const popW = 246;
+    const popH = 278;
     const left = Math.max(8, Math.min(anchorRect.left, window.innerWidth - popW - 8));
     const spaceBelow = window.innerHeight - anchorRect.bottom;
     const top =
@@ -72,7 +83,7 @@ export function TvColorPalettePopover({
         ? anchorRect.bottom + 6
         : Math.max(8, anchorRect.top - popH - 6);
     return { left, top };
-  }, [anchorRect, opacity]);
+  }, [anchorRect]);
 
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
@@ -89,12 +100,31 @@ export function TvColorPalettePopover({
     };
   }, [onClose]);
 
-  const currentLower = (color || "").toLowerCase();
+  const currentHexLower = parsed.hex.toLowerCase();
+
+  const applySwatchHex = (hex: string) => {
+    if (hasExternalOpacity) {
+      onColorChange(hex);
+    } else {
+      onColorChange(formatColorWithAlpha(hex, effectiveOpacity));
+    }
+  };
 
   const handleCustomPick = (hex: string) => {
     setCustomColors(saveCustomColor(hex));
-    onColorChange(hex);
+    applySwatchHex(hex);
   };
+
+  const handleOpacityInput = (nextPct: number) => {
+    const clamped = Math.min(100, Math.max(0, Math.round(nextPct)));
+    if (hasExternalOpacity) {
+      onOpacityChange!(clamped);
+    } else {
+      onColorChange(formatColorWithAlpha(parsed.hex, clamped));
+    }
+  };
+
+  const gradientBg = `linear-gradient(to right, rgba(${parsed.r}, ${parsed.g}, ${parsed.b}, 0), rgb(${parsed.r}, ${parsed.g}, ${parsed.b}))`;
 
   const content = (
     <div
@@ -107,7 +137,7 @@ export function TvColorPalettePopover({
       onMouseDown={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}
       className={cn(
-        "w-[242px] rounded-xl border border-border bg-card p-3 shadow-2xl select-none",
+        "w-[246px] rounded-xl border border-border bg-card p-3 shadow-2xl select-none",
         !portalPos && "absolute left-0 top-full mt-1.5",
       )}
     >
@@ -115,13 +145,13 @@ export function TvColorPalettePopover({
         {TV_PALETTE_ROWS.map((row, rIdx) => (
           <div key={rIdx} className={cn("grid grid-cols-10 gap-1", rIdx === 1 && "pb-1")}>
             {row.map((hex) => {
-              const selected = currentLower === hex.toLowerCase();
+              const selected = currentHexLower === hex.toLowerCase();
               return (
                 <button
                   key={hex}
                   type="button"
                   title={hex}
-                  onClick={() => onColorChange(hex)}
+                  onClick={() => applySwatchHex(hex)}
                   className={cn(
                     "h-[18px] w-[18px] rounded-[3px] border transition-transform hover:scale-110",
                     selected ? "border-white ring-2 ring-primary" : "border-white/10",
@@ -141,10 +171,10 @@ export function TvColorPalettePopover({
             key={hex}
             type="button"
             title={hex}
-            onClick={() => onColorChange(hex)}
+            onClick={() => applySwatchHex(hex)}
             className={cn(
               "h-5 w-5 rounded-[3px] border transition-transform hover:scale-110",
-              currentLower === hex.toLowerCase()
+              currentHexLower === hex.toLowerCase()
                 ? "border-white ring-1 ring-primary"
                 : "border-white/15",
             )}
@@ -158,32 +188,49 @@ export function TvColorPalettePopover({
           <Plus className="h-3 w-3" />
           <input
             type="color"
-            value={color.startsWith("#") && color.length === 7 ? color : "#2962ff"}
+            value={parsed.hex}
             onChange={(e) => handleCustomPick(e.target.value)}
             className="sr-only"
           />
         </label>
         <span className="ml-auto font-mono text-[10px] uppercase text-muted-foreground">
-          {color || "default"}
+          {parsed.hex}
         </span>
       </div>
 
-      {onOpacityChange && opacity !== undefined && (
-        <div className="mt-2.5 border-t border-border/70 pt-2">
-          <div className="mb-1 flex items-center justify-between text-[11px] text-muted-foreground">
-            <span>Opacity</span>
-            <span className="font-mono text-foreground">{Math.round(opacity)}%</span>
+      {/* TradingView-style Opacity gradient slider on EVERY color picker */}
+      <div className="mt-2.5 border-t border-border/70 pt-2">
+        <div className="mb-1.5 text-[11px] font-medium text-muted-foreground">Opacity</div>
+        <div className="flex items-center gap-2">
+          <div className="relative flex h-4 flex-1 items-center">
+            <div
+              className="pointer-events-none h-2 w-full overflow-hidden rounded-full border border-white/15"
+              style={{ background: CHECKERBOARD_BG }}
+            >
+              <div className="h-full w-full" style={{ background: gradientBg }} />
+            </div>
+            <div
+              style={{
+                left: `calc(${effectiveOpacity}% - 6px)`,
+                backgroundColor: `rgb(${parsed.r}, ${parsed.g}, ${parsed.b})`,
+              }}
+              className="pointer-events-none absolute top-1/2 h-3 w-3 -translate-y-1/2 rounded-full border-2 border-white shadow"
+            />
+            <input
+              type="range"
+              aria-label="Opacity"
+              min={0}
+              max={100}
+              value={effectiveOpacity}
+              onChange={(e) => handleOpacityInput(Number(e.target.value))}
+              className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+            />
           </div>
-          <input
-            type="range"
-            min={0}
-            max={100}
-            value={Math.round(opacity)}
-            onChange={(e) => onOpacityChange(Number(e.target.value))}
-            className="h-1.5 w-full cursor-pointer accent-foreground"
-          />
+          <div className="flex h-6 w-[46px] shrink-0 items-center justify-center rounded border border-border/90 bg-background/80 font-mono text-[11px] tabular-nums text-foreground">
+            {effectiveOpacity}%
+          </div>
         </div>
-      )}
+      </div>
     </div>
   );
 

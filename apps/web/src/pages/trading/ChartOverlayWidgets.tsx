@@ -7,6 +7,7 @@ import {
   BellPlus,
   Check,
   ClipboardCopy,
+  Clock,
   Minus,
   Plus,
   RotateCcw,
@@ -351,44 +352,237 @@ export function PriceAxisQuickAddButton({
   );
 }
 
-function isLightHex(hex: string): boolean {
-  const m = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex.trim());
-  if (!m) return false;
-  const r = parseInt(m[1]!, 16);
-  const g = parseInt(m[2]!, 16);
-  const b = parseInt(m[3]!, 16);
-  // Relative luminance (Rec. 709)
-  return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255 > 0.62;
+function parseRgb(color: string): [number, number, number] | null {
+  const c = color.trim();
+  const hex = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})(?:[a-f\d]{2})?$/i.exec(c);
+  if (hex) {
+    return [parseInt(hex[1]!, 16), parseInt(hex[2]!, 16), parseInt(hex[3]!, 16)];
+  }
+  const rgba = /^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?:\s*,\s*[\d.]+)?\s*\)$/i.exec(c);
+  if (rgba) {
+    return [Number(rgba[1]), Number(rgba[2]), Number(rgba[3])];
+  }
+  return null;
 }
 
-/** TradingView-style bar countdown pill tucked directly below the live price tag on the right price axis. */
+function isLightColor(color: string): boolean {
+  const rgb = parseRgb(color);
+  if (!rgb) return false;
+  return (0.2126 * rgb[0] + 0.7152 * rgb[1] + 0.0722 * rgb[2]) / 255 > 0.62;
+}
+
+function toOpaqueBackground(color: string): string {
+  const rgb = parseRgb(color);
+  if (!rgb) return color || "#363a45";
+  return `rgb(${rgb[0]}, ${rgb[1]}, ${rgb[2]})`;
+}
+
+/**
+ * TradingView-style unified last-price + bar-countdown badge flush on the price scale.
+ * Renders both price (top) and countdown (bottom) inside one clean solid rectangle
+ * matching the live candle color with auto-contrasted text.
+ */
 export function PriceAxisCountdownBadge({
   y,
+  priceText,
   text,
   color = "#363a45",
   priceScaleWidth,
+  side = "right",
 }: {
   y: number;
+  priceText?: string;
   text: string;
   color?: string;
   priceScaleWidth?: number;
+  side?: "right" | "left";
 }) {
   if (!text || !Number.isFinite(y)) return null;
-  const bg = color || "#363a45";
-  const textColor = isLightHex(bg) ? "#131722" : "#ffffff";
-  const width = priceScaleWidth && priceScaleWidth >= 48 ? Math.round(priceScaleWidth) - 4 : undefined;
+  const bg = toOpaqueBackground(color || "#363a45");
+  const textColor = isLightColor(bg) ? "#131722" : "#ffffff";
+  const width =
+    priceScaleWidth && priceScaleWidth >= 46 ? Math.round(priceScaleWidth) : undefined;
+  const isLeft = side === "left";
+
+  // Unified stacked price + countdown box (TradingView style)
+  if (priceText) {
+    return (
+      <div
+        style={{
+          top: Math.max(4, Math.round(y - 10)),
+          backgroundColor: bg,
+          color: textColor,
+          ...(width ? { width } : {}),
+        }}
+        className={cn(
+          "pointer-events-none select-none absolute z-20 min-w-[58px] px-1.5 py-[2px] text-center tabular-nums shadow-sm",
+          isLeft ? "left-0 rounded-r-[2px]" : "right-0 rounded-l-[2px]",
+        )}
+      >
+        <div className="text-[11px] font-semibold leading-[14px] tracking-tight">{priceText}</div>
+        <div className="text-[10px] font-medium leading-[12px] opacity-90">{text}</div>
+      </div>
+    );
+  }
+
+  // Fallback countdown-only pill when price label itself is turned off
   return (
     <div
       style={{
-        top: Math.max(12, y + 9),
+        top: Math.max(12, Math.round(y + 9)),
         backgroundColor: bg,
         color: textColor,
         ...(width ? { width } : {}),
       }}
-      className="pointer-events-none select-none absolute right-0.5 z-20 min-w-[52px] rounded-b-[2px] px-1.5 py-[1px] text-center text-[10px] font-semibold tabular-nums leading-[14px]"
+      className={cn(
+        "pointer-events-none select-none absolute z-20 min-w-[58px] px-1.5 py-[1px] text-center text-[10px] font-semibold tabular-nums leading-[14px]",
+        isLeft ? "left-0 rounded-r-[2px]" : "right-0 rounded-l-[2px]",
+      )}
     >
       {text}
     </div>
+  );
+}
+
+export interface HiddenAlertMarkerItem {
+  id: string;
+  symbol: string;
+  price: number;
+  y: number;
+  condition: "above" | "below" | "cross";
+  note?: string;
+}
+
+/**
+ * TradingView-style subtle side-arrow alert markers when full alert lines are hidden.
+ * Resting state: compact arrow indicator hugging the price-axis edge.
+ * Hover state: expands into a sleek dark pill (`SYMBOL Crossing PRICE ⏰`), draws a
+ * dashed horizontal preview line across the chart, and highlights the price on the axis.
+ */
+export function PriceAxisAlertMarkers({
+  markers,
+  pipDigits,
+  priceScaleWidth = 68,
+  alertColor = "#f59e0b",
+  onClickAlert,
+}: {
+  markers: readonly HiddenAlertMarkerItem[];
+  pipDigits: number;
+  priceScaleWidth?: number;
+  alertColor?: string;
+  onClickAlert?: (marker: HiddenAlertMarkerItem) => void;
+}) {
+  const [hoveredId, setHoveredId] = useState<string | null>(null);
+
+  if (markers.length === 0) return null;
+
+  const scaleW = Math.max(52, Math.round(priceScaleWidth));
+  const accent = toOpaqueBackground(alertColor || "#f59e0b");
+
+  return (
+    <>
+      {markers.map((m) => {
+        const isHovered = hoveredId === m.id;
+        const formattedPrice = m.price.toFixed(pipDigits);
+        const condWord =
+          m.condition === "above"
+            ? "Crossing Up"
+            : m.condition === "below"
+              ? "Crossing Down"
+              : "Crossing";
+        const pillText = m.note
+          ? `${m.symbol} · ${m.note} (${formattedPrice})`
+          : `${m.symbol} ${condWord} ${formattedPrice}`;
+
+        return (
+          <div key={m.id} className="pointer-events-none">
+            {/* Dashed horizontal guide line + right price-axis tag on hover */}
+            {isHovered && (
+              <>
+                <div
+                  style={{
+                    top: Math.round(m.y),
+                    left: 0,
+                    right: scaleW,
+                    borderTopColor: accent,
+                  }}
+                  className="pointer-events-none absolute z-[18] border-t border-dashed opacity-75"
+                />
+                <div
+                  style={{
+                    top: Math.round(m.y),
+                    width: scaleW,
+                  }}
+                  className="pointer-events-none select-none absolute right-0 -translate-y-1/2 z-[26] rounded-l-[2px] bg-white px-1.5 py-[2px] text-center text-[11px] font-semibold tabular-nums leading-[14px] text-[#131722] shadow"
+                >
+                  {formattedPrice}
+                </div>
+              </>
+            )}
+
+            {/* Interactive side-arrow marker (expands leftward on hover) */}
+            <div
+              style={{
+                top: Math.round(m.y),
+                right: scaleW,
+              }}
+              onMouseEnter={() => setHoveredId(m.id)}
+              onMouseLeave={() => setHoveredId((prev) => (prev === m.id ? null : prev))}
+              className="pointer-events-auto absolute -translate-y-1/2 z-[25] flex items-center"
+            >
+              {isHovered ? (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onClickAlert?.(m);
+                  }}
+                  title="Click to manage alert"
+                  className="group flex items-center gap-1.5 pr-1"
+                >
+                  <span className="inline-flex items-center gap-1.5 rounded-[4px] border border-white/25 bg-[#131722]/95 px-2 py-[3px] text-[11px] font-medium text-[#d1d4dc] shadow-lg backdrop-blur-sm whitespace-nowrap transition-all hover:border-white/45">
+                    <span>{pillText}</span>
+                    <Clock className="h-3 w-3 shrink-0 text-[#d1d4dc]/80" />
+                  </span>
+                  <span
+                    style={{ borderTopColor: accent }}
+                    className="w-3 border-t border-dashed opacity-85"
+                  />
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onClickAlert?.(m);
+                  }}
+                  aria-label={`Alert at ${formattedPrice}`}
+                  title={pillText}
+                  className="flex items-center justify-center py-0.5 pl-1 pr-0.5 opacity-85 hover:opacity-100 transition-opacity"
+                >
+                  {/* Compact TradingView-style right-pointing alert arrow flag */}
+                  <svg
+                    width="18"
+                    height="14"
+                    viewBox="0 0 18 14"
+                    fill="none"
+                    className="drop-shadow-sm"
+                  >
+                    <path
+                      d="M2.5 1H11.2L16.5 7L11.2 13H2.5C1.67 13 1 12.33 1 11.5V2.5C1 1.67 1.67 1 2.5 1Z"
+                      fill="#1e222d"
+                      stroke={accent}
+                      strokeWidth="1.2"
+                    />
+                    <circle cx="6.5" cy="7" r="2.1" fill={accent} />
+                  </svg>
+                </button>
+              )}
+            </div>
+          </div>
+        );
+      })}
+    </>
   );
 }
 

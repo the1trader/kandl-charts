@@ -1,4 +1,5 @@
 import { Volume2 } from "lucide-react";
+import { useState } from "react";
 import {
   type AlertSoundType,
   type ChartPreferences,
@@ -7,10 +8,13 @@ import {
 } from "../../../hooks/useChartPreferences.ts";
 import {
   ALERT_SOUND_OPTIONS,
+  getAlertSoundVolume,
   playAlertSound,
   setAlertSoundPreference,
+  setAlertSoundVolume,
 } from "../../../lib/alertSounds.ts";
 import { SectionTitle, TvCheckbox, TvColorBox, TvRow, TvSelect } from "./SettingsControls.tsx";
+import { TelegramBotSetup } from "../TelegramBotSetup.tsx";
 
 const LINE_STYLE_OPTIONS: ReadonlyArray<{ value: LinePatternStyle; label: string }> = [
   { value: "dashed", label: "Dashed" },
@@ -23,22 +27,27 @@ const SOUND_OPTIONS: ReadonlyArray<{ value: AlertSoundType; label: string }> =
 
 export function AlertsTab({ prefs }: { prefs: ChartPreferences }) {
   const set = updateChartPreferences;
+  const [soundVolPct, setSoundVolPct] = useState(() => Math.round(getAlertSoundVolume() * 100));
 
   return (
     <div>
+      <SectionTitle>Telegram Bot (@kandlchartsbot)</SectionTitle>
+      <div className="mb-4">
+        <TelegramBotSetup variant="full" />
+      </div>
+
       <SectionTitle>Chart Display</SectionTitle>
       <TvCheckbox
         label="Alert lines"
-        hint="Draw price alert trigger levels directly on the chart"
+        hint="When off, active alerts stay visible as compact side-arrow markers that expand on hover"
         checked={prefs.showAlertLines}
         onChange={(v) => set({ showAlertLines: v })}
         right={
           <>
             <TvColorBox
-              title="Alert line color"
+              title="Alert color"
               value={prefs.colorAlertLine}
               fallback="#f59e0b"
-              disabled={!prefs.showAlertLines}
               onChange={(v) => set({ colorAlertLine: v })}
             />
             <TvSelect
@@ -92,6 +101,26 @@ export function AlertsTab({ prefs }: { prefs: ChartPreferences }) {
           <Volume2 className="h-3.5 w-3.5" />
           Test
         </button>
+      </TvRow>
+      <TvRow label="Alert volume" disabled={!prefs.alertPlaySound}>
+        <input
+          type="range"
+          min={15}
+          max={100}
+          disabled={!prefs.alertPlaySound}
+          value={soundVolPct}
+          onChange={(e) => {
+            const pct = Number(e.target.value);
+            setSoundVolPct(pct);
+            setAlertSoundVolume(pct / 100);
+          }}
+          onMouseUp={() => playAlertSound(prefs.alertSoundType, { force: true })}
+          onTouchEnd={() => playAlertSound(prefs.alertSoundType, { force: true })}
+          className="h-1.5 w-36 cursor-pointer accent-[#2962ff] disabled:opacity-40"
+        />
+        <span className="w-9 text-right font-mono text-[11px] tabular-nums text-muted-foreground">
+          {soundVolPct}%
+        </span>
       </TvRow>
       <TvCheckbox
         label="Show toast notification"

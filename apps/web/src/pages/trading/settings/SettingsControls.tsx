@@ -125,7 +125,15 @@ export function TvColorBox({
           disabled && "opacity-40 cursor-not-allowed",
         )}
       >
-        <span className="h-full w-full rounded-[3px]" style={{ backgroundColor: display }} />
+        <span
+          className="relative h-full w-full overflow-hidden rounded-[3px]"
+          style={{
+            background:
+              "repeating-conic-gradient(rgba(255,255,255,0.18) 0% 25%, rgba(255,255,255,0.04) 0% 50%) 0 0 / 6px 6px",
+          }}
+        >
+          <span className="block h-full w-full" style={{ backgroundColor: display }} />
+        </span>
       </button>
       {anchor && !disabled && (
         <TvColorPalettePopover

@@ -72,7 +72,7 @@ export function useChartAlertsOverlay(
   pipDigits: number,
   chartEpoch: number,
   alertPrefs?: AlertOverlayPrefs,
-): void {
+): PriceAlertItem[] {
   const [alerts, setAlerts] = useState<PriceAlertItem[]>([]);
   const linesRef = useRef<IPriceLine[]>([]);
   const visible = alertPrefs?.visible ?? true;
@@ -152,6 +152,10 @@ export function useChartAlertsOverlay(
     axisColor,
     lineStylePref,
   ]);
+
+  return alerts.filter(
+    (a) => a.enabled && a.symbol.toUpperCase() === selectedSymbol.toUpperCase(),
+  );
 }
 
 // ── Alternate chart series (bars, line, area, baseline, step-line, high-low) ──

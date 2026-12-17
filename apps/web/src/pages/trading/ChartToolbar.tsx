@@ -41,6 +41,7 @@ import {
   Repeat,
   Ruler,
   Search,
+  Send,
   Settings,
   SlidersHorizontal,
   Spline,
@@ -63,6 +64,7 @@ import {
 } from "../../adapter/kandl-hub.ts";
 import { getAdapter, hasAdapter } from "../../adapter/registry.ts";
 import { KandlMark } from "../../components/KandlLogo.tsx";
+import { useTelegramAccount } from "../../hooks/useTelegramAccount.ts";
 import {
   type ChartStyle,
   updateChartPreferences,
@@ -144,6 +146,7 @@ export interface ChartToolbarProps {
   onUndoDrawing?: () => void;
   onRedoDrawing?: () => void;
   onOpenCreateAlert?: () => void;
+  onOpenTelegramAlerts?: () => void;
   onOpenShortcuts?: () => void;
   isDark?: boolean;
 }
@@ -182,6 +185,7 @@ export function ChartToolbar({
   onUndoDrawing,
   onRedoDrawing,
   onOpenCreateAlert,
+  onOpenTelegramAlerts,
   onOpenShortcuts,
   isDark = true,
 }: ChartToolbarProps) {
@@ -200,6 +204,7 @@ export function ChartToolbar({
   const feedStatus = useSyncExternalStore(subscribeHubFeedStatus, getHubFeedStatus);
   const chartPrefs = useChartPreferences();
   const isHubAdapter = hasAdapter() && getAdapter().name === "kandl-hub";
+  const tgAccount = useTelegramAccount();
 
   useEffect(() => {
     const onOpenSearch = (ev: Event) => {
@@ -692,8 +697,8 @@ export function ChartToolbar({
         </span>
       )}
 
-      {/* Live Price — bid / ask badges like TradingView */}
-      {tick && (
+      {/* Live Price — optional bid / ask badges (off by default for clean TradingView top bar) */}
+      {chartPrefs.showToolbarQuote && tick && (
         <div className="flex items-center gap-1 md:gap-1.5 px-1.5 md:px-2 border-l border-r border-border shrink-0">
           <span className="inline-flex items-center gap-1 px-1 md:px-1.5 py-0.5 rounded bg-[#089981]/15 text-[#089981] font-mono font-bold text-[12px] md:text-[13px] tabular-nums tracking-tight">
             {formatNumber(tick.bid, pipDigits)}
@@ -874,6 +879,53 @@ export function ChartToolbar({
           >
             <Bell className="h-3.5 w-3.5 text-amber-400" />
             <span className="hidden 2xl:inline text-xs font-medium">Alert</span>
+          </button>
+        )}
+
+        {isHubAdapter && (
+          <button
+            type="button"
+            onClick={() => (onOpenTelegramAlerts ? onOpenTelegramAlerts() : onRightPanel("alerts"))}
+            title={
+              tgAccount.status?.verified
+                ? tgAccount.status.alertsEnabled
+                  ? `Telegram connected (${tgAccount.status.tgUsername ? `@${tgAccount.status.tgUsername}` : `ID ${tgAccount.status.tgChatId}`}) — click to configure`
+                  : "Telegram alerts paused — click to configure"
+                : tgAccount.challenge
+                  ? "Waiting for Telegram confirmation — click to open link"
+                  : "Connect @kandlchartsbot for private 24/7 alerts"
+            }
+            className={cn(
+              "relative inline-flex items-center gap-1 px-1.5 py-1 rounded-md border transition-colors",
+              showRightPanel && rightPanel === "alerts"
+                ? "border-sky-500/40 bg-sky-500/15 text-sky-300"
+                : tgAccount.status?.verified && tgAccount.status.alertsEnabled
+                  ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/15"
+                  : tgAccount.challenge
+                    ? "border-sky-500/40 bg-sky-500/10 text-sky-300 hover:bg-sky-500/15"
+                    : "border-amber-500/35 bg-amber-500/10 text-amber-300 hover:bg-amber-500/15",
+            )}
+          >
+            <Send className="h-3.5 w-3.5 shrink-0" />
+            <span className="hidden xl:inline text-[11px] font-medium whitespace-nowrap">
+              {tgAccount.status?.verified
+                ? tgAccount.status.alertsEnabled
+                  ? "Telegram"
+                  : "TG Paused"
+                : tgAccount.challenge
+                  ? "Confirm TG…"
+                  : "Connect TG"}
+            </span>
+            <span
+              className={cn(
+                "h-1.5 w-1.5 rounded-full shrink-0",
+                tgAccount.status?.verified && tgAccount.status.alertsEnabled
+                  ? "bg-emerald-400"
+                  : tgAccount.challenge
+                    ? "bg-sky-400 animate-pulse"
+                    : "bg-amber-400",
+              )}
+            />
           </button>
         )}
 

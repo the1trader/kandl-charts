@@ -84,6 +84,8 @@ import { useChallengeLevels } from "./useChallengeLevels.ts";
 import {
   ChartBottomRangeBar,
   ChartQuickScaleBar,
+  type HiddenAlertMarkerItem,
+  PriceAxisAlertMarkers,
   PriceAxisCountdownBadge,
   PriceAxisQuickAddButton,
   type QuickDateRange,
@@ -105,7 +107,7 @@ import { useCustomIndicators } from "./useCustomIndicators.ts";
 import { type IndicatorReadout, useIndicators } from "./useIndicators.ts";
 import { useNewsOverlay } from "./useNewsOverlay.ts";
 import { useSlTpDrag } from "./useSlTpDrag.ts";
-import { getHubFeedStatus } from "../../adapter/kandl-hub.ts";
+import { getHubFeedStatus, type PriceAlertItem } from "../../adapter/kandl-hub.ts";
 import {
   detectSeriesAlignment,
   formatCountdown,
@@ -1014,9 +1016,9 @@ function buildReplayMarker(
 // Extracted so overlay branching doesn't inflate ChartPanel's cognitive complexity.
 
 /**
- * Tracks the pixel Y-coordinate of `price` on the right price axis so the
- * scale countdown badge stays glued directly below the live price tag during
- * ticks, pans, and zooms.
+ * Tracks the pixel Y-coordinate of `price` AND the live width of the active
+ * price scale so the unified TradingView price + countdown badge stays flush
+ * and pixel-aligned during ticks, pans, zooms, and window resizes.
  */
 function useLastPriceY(
   chartRef: React.RefObject<IChartApi | null>,
@@ -1024,9 +1026,13 @@ function useLastPriceY(
   containerRef: React.RefObject<HTMLDivElement | null>,
   enabled: boolean,
   price: number | null,
+  side: "right" | "left",
   chartEpoch: number,
-): number | null {
-  const [y, setY] = useState<number | null>(null);
+): { y: number | null; scaleWidth: number } {
+  const [metric, setMetric] = useState<{ y: number | null; scaleWidth: number }>({
+    y: null,
+    scaleWidth: 68,
+  });
 
   useEffect(() => {
     const chart = chartRef.current;
@@ -1037,16 +1043,21 @@ function useLastPriceY(
     const measure = () => {
       const coord = series.priceToCoordinate(price);
       const height = containerRef.current?.clientHeight ?? 0;
-      if (
+      let sw = 68;
+      try {
+        const measured = chart.priceScale(side).width();
+        if (Number.isFinite(measured) && measured >= 44) sw = Math.round(measured);
+      } catch {
+        /* ignore */
+      }
+      const nextY =
         typeof coord === "number" &&
         Number.isFinite(coord) &&
         coord >= 0 &&
         (height <= 0 || coord <= height - 34)
-      ) {
-        setY(coord);
-      } else {
-        setY(null);
-      }
+          ? coord
+          : null;
+      setMetric((prev) => (prev.y === nextY && prev.scaleWidth === sw ? prev : { y: nextY, scaleWidth: sw }));
     };
     const schedule = () => {
       if (rafId) return;
@@ -1059,18 +1070,132 @@ function useLastPriceY(
     schedule();
     const timeScale = chart.timeScale();
     timeScale.subscribeVisibleLogicalRangeChange(schedule);
+    window.addEventListener("resize", schedule);
 
     return () => {
       if (rafId) cancelAnimationFrame(rafId);
+      window.removeEventListener("resize", schedule);
       try {
         timeScale.unsubscribeVisibleLogicalRangeChange(schedule);
       } catch {
         /* ignore during chart teardown */
       }
     };
-  }, [chartRef, candleSeriesRef, containerRef, enabled, price, chartEpoch]);
+  }, [chartRef, candleSeriesRef, containerRef, enabled, price, side, chartEpoch]);
 
-  return enabled && price != null ? y : null;
+  return enabled && price != null ? metric : { y: null, scaleWidth: metric.scaleWidth };
+}
+
+/**
+ * Computes live Y-coordinates for active alerts when full alert lines are hidden,
+ * powering TradingView-style side-arrow alert markers that expand on hover.
+ */
+function useHiddenAlertMarkers(
+  chartRef: React.RefObject<IChartApi | null>,
+  candleSeriesRef: React.RefObject<ISeriesApi<"Candlestick"> | null>,
+  containerRef: React.RefObject<HTMLDivElement | null>,
+  enabled: boolean,
+  alerts: readonly PriceAlertItem[],
+  drawings: readonly DrawingLine[],
+  selectedSymbol: string,
+  chartEpoch: number,
+  priceTickKey: number | null,
+): { markers: HiddenAlertMarkerItem[]; scaleWidth: number } {
+  const [state, setState] = useState<{ markers: HiddenAlertMarkerItem[]; scaleWidth: number }>({
+    markers: [],
+    scaleWidth: 68,
+  });
+
+  const combined = useMemo(() => {
+    if (!enabled) return [];
+    const list: Array<{
+      id: string;
+      symbol: string;
+      price: number;
+      condition: "above" | "below" | "cross";
+      note?: string;
+    }> = alerts.map((a) => ({
+      id: a.id,
+      symbol: a.symbol,
+      price: a.targetPrice,
+      condition: a.condition,
+      note: a.note || undefined,
+    }));
+
+    // Also include alert-enabled horizontal line/ray drawings not already matched by a Hub alert
+    for (const d of drawings) {
+      if (!d.alertEnabled || d.hidden) continue;
+      if (d.type !== "horizontal" && d.type !== "horizontal-ray") continue;
+      if (!Number.isFinite(d.price) || d.price <= 0) continue;
+      const dup = list.some((c) => Math.abs(c.price - d.price) < 1e-9);
+      if (dup) continue;
+      list.push({
+        id: `drawing-${d.id}`,
+        symbol: selectedSymbol,
+        price: d.price,
+        condition: "cross",
+        note: d.text || undefined,
+      });
+    }
+    return list;
+  }, [enabled, alerts, drawings, selectedSymbol]);
+
+  useEffect(() => {
+    const chart = chartRef.current;
+    const series = candleSeriesRef.current;
+    if (!chart || !series || !enabled || combined.length === 0) {
+      return;
+    }
+
+    let rafId = 0;
+    const measure = () => {
+      const height = containerRef.current?.clientHeight ?? 0;
+      let sw = 68;
+      try {
+        const measured = chart.priceScale("right").width();
+        if (Number.isFinite(measured) && measured >= 44) sw = Math.round(measured);
+      } catch {
+        /* ignore */
+      }
+      const next: HiddenAlertMarkerItem[] = [];
+      for (const item of combined) {
+        const coord = series.priceToCoordinate(item.price);
+        if (
+          typeof coord === "number" &&
+          Number.isFinite(coord) &&
+          coord >= 10 &&
+          (height <= 0 || coord <= height - 30)
+        ) {
+          next.push({ ...item, y: coord });
+        }
+      }
+      setState({ markers: next, scaleWidth: sw });
+    };
+    const schedule = () => {
+      if (rafId) return;
+      rafId = requestAnimationFrame(() => {
+        rafId = 0;
+        measure();
+      });
+    };
+
+    schedule();
+    const timeScale = chart.timeScale();
+    timeScale.subscribeVisibleLogicalRangeChange(schedule);
+    window.addEventListener("resize", schedule);
+
+    return () => {
+      if (rafId) cancelAnimationFrame(rafId);
+      window.removeEventListener("resize", schedule);
+      try {
+        timeScale.unsubscribeVisibleLogicalRangeChange(schedule);
+      } catch {
+        /* ignore */
+      }
+    };
+  }, [chartRef, candleSeriesRef, containerRef, enabled, combined, chartEpoch, priceTickKey]);
+
+  return enabled && combined.length > 0 ? state : { markers: [], scaleWidth: state.scaleWidth };
 }
 
 // Floating toolbar / settings dialog for the currently selected drawing.
@@ -1878,7 +2003,7 @@ export function ChartPanel({
     }),
     [chartPrefs.showAlertLines, chartPrefs.colorAlertLine, chartPrefs.alertLineStyle],
   );
-  useChartAlertsOverlay(
+  const activeSymbolAlerts = useChartAlertsOverlay(
     candleSeriesRef,
     selectedSymbol,
     effectiveDigits,
@@ -1949,15 +2074,35 @@ export function ChartPanel({
     effectiveDigitsRef.current = effectiveDigits;
   }, [colors, chartPrefs, effectiveDigits]);
 
+  const activeScaleSide: "right" | "left" =
+    chartPrefs.scalesPlacement === "left" ? "left" : "right";
   const countdownAnchorPrice =
     liveCandle?.close ?? tick?.bid ?? rawChartData[rawChartData.length - 1]?.close ?? null;
-  const lastPriceY = useLastPriceY(
+  const useUnifiedPriceCountdown =
+    chartPrefs.showCountdownOnScale &&
+    Boolean(countdownText) &&
+    countdownAnchorPrice != null;
+  const lastPriceMetric = useLastPriceY(
     chartRef,
     candleSeriesRef,
     containerRef,
-    chartPrefs.showCountdownOnScale && Boolean(countdownText),
+    useUnifiedPriceCountdown,
     countdownAnchorPrice,
+    activeScaleSide,
     chartEpoch,
+  );
+  const lastPriceY = lastPriceMetric.y;
+
+  const hiddenAlertMarkers = useHiddenAlertMarkers(
+    chartRef,
+    candleSeriesRef,
+    containerRef,
+    !chartPrefs.showAlertLines,
+    activeSymbolAlerts,
+    drawings,
+    selectedSymbol,
+    chartEpoch,
+    countdownAnchorPrice,
   );
 
   // Global toolbar / hotkey command bridge (snapshot, settings, reset view, object tree)
@@ -2386,7 +2531,8 @@ export function ChartPanel({
       wickVisible: chartPrefs.showWicks,
       borderVisible: isHollow ? true : chartPrefs.showCandleBorders,
       priceLineVisible: chartPrefs.showSymbolLastPriceLine,
-      lastValueVisible: chartPrefs.showSymbolLastPriceLabel,
+      lastValueVisible:
+        chartPrefs.showSymbolLastPriceLabel && !(useUnifiedPriceCountdown && lastPriceY != null),
       priceFormat: {
         type: "price",
         precision: effectiveDigits,
@@ -2404,6 +2550,8 @@ export function ChartPanel({
     chartPrefs.showCandleBorders,
     chartPrefs.showSymbolLastPriceLine,
     chartPrefs.showSymbolLastPriceLabel,
+    useUnifiedPriceCountdown,
+    lastPriceY,
     colors.up,
     colors.down,
     colors.background,
@@ -2902,7 +3050,9 @@ export function ChartPanel({
         showStatusOhlc={chartPrefs.showStatusOhlc}
         showStatusChange={chartPrefs.showStatusChange}
         showStatusVolume={chartPrefs.showStatusVolume}
+        showLastDayChange={chartPrefs.showLastDayChange}
         showStatusBidAsk={chartPrefs.showStatusBidAsk}
+        showToolbarQuote={chartPrefs.showToolbarQuote}
         showBuySellButtons={chartPrefs.showBuySellButtons}
         showStatusIndicators={chartPrefs.showStatusIndicators}
         showStatusIndicatorTitles={chartPrefs.showStatusIndicatorTitles}
@@ -3097,13 +3247,30 @@ export function ChartPanel({
         onJumpToLive={() => chartRef.current?.timeScale().scrollToRealTime()}
       />
 
-      {/* TradingView-style bar countdown pill tucked below the live price tag */}
-      {chartPrefs.showCountdownOnScale && countdownText && lastPriceY != null && (
+      {/* TradingView-style unified last-price + bar-countdown badge on the price scale */}
+      {useUnifiedPriceCountdown && lastPriceY != null && (
         <PriceAxisCountdownBadge
           y={lastPriceY}
+          priceText={
+            chartPrefs.showSymbolLastPriceLabel && countdownAnchorPrice != null
+              ? countdownAnchorPrice.toFixed(effectiveDigits)
+              : undefined
+          }
           text={countdownText}
           color={countdownBadgeColor}
-          priceScaleWidth={axisQuickAdd?.scaleWidth}
+          priceScaleWidth={lastPriceMetric.scaleWidth}
+          side={activeScaleSide}
+        />
+      )}
+
+      {/* TradingView-style side-arrow alert markers when alert lines are hidden (hover expands + shows preview line) */}
+      {!chartPrefs.showAlertLines && hiddenAlertMarkers.markers.length > 0 && (
+        <PriceAxisAlertMarkers
+          markers={hiddenAlertMarkers.markers}
+          pipDigits={effectiveDigits}
+          priceScaleWidth={hiddenAlertMarkers.scaleWidth}
+          alertColor={chartPrefs.colorAlertLine || "#f59e0b"}
+          onClickAlert={(marker) => onOpenCreateAlert?.(marker.price)}
         />
       )}
 
