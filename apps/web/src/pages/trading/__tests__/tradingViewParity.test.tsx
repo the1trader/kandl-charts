@@ -153,7 +153,7 @@ describe("TradingView UX parity", () => {
       expect(screen.getByText("Status Line")).toBeInTheDocument();
       expect(screen.getByText("Chart values")).toBeInTheDocument();
       expect(screen.getByText("Bar change values")).toBeInTheDocument();
-      expect(screen.getByText("Toolbar bid/ask prices")).toBeInTheDocument();
+      expect(screen.getByText("Countdown in status line")).toBeInTheDocument();
       expect(screen.getByText("Indicator titles")).toBeInTheDocument();
     });
   });
