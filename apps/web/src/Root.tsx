@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useState } from "react";
 import { createDemoAdapter } from "./adapter/demo.ts";
-import { createKandlHubAdapter } from "./adapter/kandl-hub.ts";
+import { createKandlHubAdapter, getHubBaseUrl } from "./adapter/kandl-hub.ts";
 import { OpenChartsProvider } from "./adapter/provider.tsx";
 import type { OpenChartsAdapter } from "./adapter/types.ts";
 import { chooseAdapter } from "./adapterChoice.ts";
@@ -23,8 +23,32 @@ function StandardTerminal() {
   const [adapter, setAdapter] = useState<OpenChartsAdapter | null>(() => {
     if (wantsBinance) return null;
     if (choice === "demo") return createDemoAdapter();
-    return createKandlHubAdapter();
+    return null; // hub probe below decides hub vs demo fallback
   });
+
+  // Static hosting (Vercel preview) has no hub same-origin: probe /api/health
+  // and fall back to bundled demo data instead of a dead error screen. Live
+  // data (cTrader/MT5 via hub) needs the hub running at a reachable URL.
+  useEffect(() => {
+    if (wantsBinance || choice !== "kandl") return;
+    let cancelled = false;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 2500);
+    fetch(`${getHubBaseUrl()}/api/health`, { signal: ctrl.signal })
+      .then((r) => {
+        if (cancelled) return;
+        setAdapter(r.ok ? createKandlHubAdapter() : createDemoAdapter());
+      })
+      .catch(() => {
+        if (!cancelled) setAdapter(createDemoAdapter());
+      })
+      .finally(() => clearTimeout(timer));
+    return () => {
+      cancelled = true;
+      ctrl.abort();
+      clearTimeout(timer);
+    };
+  }, [wantsBinance]);
 
   useEffect(() => {
     if (!wantsBinance) return;

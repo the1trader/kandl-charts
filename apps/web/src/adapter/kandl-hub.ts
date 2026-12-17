@@ -139,7 +139,7 @@ export function subscribeHubFeedStatus(cb: (status: HubFeedStatus) => void): Uns
   };
 }
 
-function getHubBaseUrl(): string {
+export function getHubBaseUrl(): string {
   // ?hub=<url> once (e.g. preview frontend -> hub on your own machine):
   // stored, then stripped from the URL like the access token.
   if (typeof window !== "undefined") {
