@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from "react";
 import { INDICATOR_REGISTRY, type IndicatorType } from "../../lib/indicators.ts";
-import { safeStorage } from "../../lib/safe-storage.ts";
+import { markSyncDirty, readScoped, writeScoped } from "../../sync/userSync.ts";
 import type { LinePatternStyle } from "../../hooks/useChartPreferences.ts";
 
 export interface BuiltInIndicatorOverride {
@@ -17,7 +17,7 @@ let cache: Partial<Record<IndicatorType, BuiltInIndicatorOverride>> | null = nul
 function readOverrides(): Partial<Record<IndicatorType, BuiltInIndicatorOverride>> {
   if (cache !== null) return cache;
   try {
-    const raw = safeStorage.getItem(STORAGE_KEY);
+    const raw = readScoped(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
@@ -35,7 +35,39 @@ function readOverrides(): Partial<Record<IndicatorType, BuiltInIndicatorOverride
 function writeOverrides(next: Partial<Record<IndicatorType, BuiltInIndicatorOverride>>): void {
   cache = next;
   try {
-    safeStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+    writeScoped(STORAGE_KEY, JSON.stringify(next));
+  } catch {
+    // ignore
+  }
+  for (const fn of listeners) fn();
+  markSyncDirty("indicators:active");
+}
+
+/**
+ * User-sync entity snapshot ("indicators:active"): the overrides blob.
+ * Returns null when nothing was ever stored on this device, so a fresh
+ * device does not overwrite the account copy with an empty set.
+ */
+export function readIndicatorSnapshot(): string | null {
+  if (cache === null && readScoped(STORAGE_KEY) === null) return null;
+  return JSON.stringify(readOverrides());
+}
+
+/**
+ * Apply an account snapshot: replace cache + scoped storage, notify
+ * listeners. Does not mark sync dirty (data came from the server).
+ */
+export function applyIndicatorSnapshot(value: string): void {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    return;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
+  cache = parsed as Partial<Record<IndicatorType, BuiltInIndicatorOverride>>;
+  try {
+    writeScoped(STORAGE_KEY, JSON.stringify(cache));
   } catch {
     // ignore
   }

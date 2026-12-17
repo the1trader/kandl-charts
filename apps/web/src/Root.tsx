@@ -18,6 +18,8 @@ import {
 } from "./landing/route.ts";
 import { Terminal } from "./terminal/Terminal.tsx";
 import { AuthGateProvider } from "./auth/index.ts";
+import { registerAllSyncEntities } from "./sync/registerEntities.ts";
+import { bootstrapUserSync } from "./sync/userSync.ts";
 
 const choice = chooseAdapter(import.meta.env);
 
@@ -111,6 +113,12 @@ function TerminalRoute() {
  * the chart through the landing CTAs — see landing/route.ts.
  */
 export function Root() {
+  // User sync: register entities once, then bootstrap the account copy.
+  useEffect(() => {
+    registerAllSyncEntities();
+    void bootstrapUserSync();
+  }, []);
+
   const [route, setRoute] = useState<AppRoute>(() =>
     resolveRoute(window.location.pathname),
   );

@@ -11,7 +11,6 @@ import {
   BellPlus,
   Check,
   ClipboardCopy,
-  Clock,
   Minus,
   Plus,
   RotateCcw,
@@ -459,11 +458,11 @@ export interface HiddenAlertMarkerItem {
 
 /**
  * TradingView-style subtle side-arrow alert markers when full alert lines are hidden.
- * Resting state: compact clock-tag arrow hugging the price-axis edge — the tag
- * points at the alert price, the clock says "alert" (same glyph as the pill).
- * Hover state: expands into a sleek dark pill (`SYMBOL Crossing PRICE ⏰`), draws a
+ * Resting state: compact bell chip hugging the price-axis edge (Thomas's pick,
+ * option D) — quiet neutral outline, accent bell, same glyph as the pill.
+ * Hover state: expands into a sleek dark pill (`SYMBOL Crossing PRICE 🔔`), draws a
  * dashed horizontal preview line across the chart, and highlights the price on the axis.
- * Moving the cursor anywhere else collapses it back to the arrow immediately.
+ * Moving the cursor anywhere else collapses it back to the chip immediately.
  */
 export function PriceAxisAlertMarkers({
   markers,
@@ -579,7 +578,7 @@ export function PriceAxisAlertMarkers({
                 >
                   <span className="inline-flex items-center gap-1.5 rounded-[4px] border border-white/25 bg-[#131722]/95 px-2 py-[3px] text-[11px] font-medium text-[#d1d4dc] shadow-lg backdrop-blur-sm whitespace-nowrap transition-all hover:border-white/45">
                     <span>{pillText}</span>
-                    <Clock className="h-3 w-3 shrink-0 text-[#d1d4dc]/80" />
+                    <Bell className="h-3 w-3 shrink-0" style={{ color: accent }} />
                   </span>
                   <span
                     style={{ borderTopColor: accent }}
@@ -599,10 +598,10 @@ export function PriceAxisAlertMarkers({
                   className="group flex items-center justify-center py-1 pl-1.5 pr-0"
                 >
                   {/*
-                    Clock-tag arrow: slim price-tag silhouette pointing at the
-                    alert price, quiet neutral outline (no loud amber frame),
-                    small accent clock inside — same glyph as the hover pill,
-                    so resting and hover states read as one object.
+                    Bell chip (option D): rounded chip flush to the price
+                    scale, quiet neutral outline (no loud amber frame),
+                    accent bell inside — same glyph as the hover pill, so
+                    resting and hover states read as one object.
                   */}
                   <svg
                     width="22"
@@ -612,26 +611,27 @@ export function PriceAxisAlertMarkers({
                     aria-hidden="true"
                     className="drop-shadow-[0_1px_2px_rgba(0,0,0,0.45)]"
                   >
-                    <path
-                      d="M3.5 1.5H14.2L20.5 8L14.2 14.5H3.5C2.4 14.5 1.5 13.6 1.5 12.5V3.5C1.5 2.4 2.4 1.5 3.5 1.5Z"
+                    <rect
+                      x="2"
+                      y="1.5"
+                      width="18"
+                      height="13"
+                      rx="3.5"
                       className="fill-[#171b26]/95 stroke-white/25 transition-colors group-hover:fill-[#222633] group-hover:stroke-white/45"
                       strokeWidth="1"
-                      strokeLinejoin="round"
-                    />
-                    <circle
-                      cx="8.4"
-                      cy="8"
-                      r="3.3"
-                      stroke={accent}
-                      strokeWidth="1.3"
-                      className="opacity-90 transition-opacity group-hover:opacity-100"
                     />
                     <path
-                      d="M8.4 5.9V8L10 9.1"
+                      d="M7.6 11.4v-1c.7-.6 1-1.4 1-2.4a2.4 2.4 0 1 1 4.8 0c0 1 .3 1.8 1 2.4v1Z"
                       stroke={accent}
-                      strokeWidth="1.3"
-                      strokeLinecap="round"
+                      strokeWidth="1.25"
                       strokeLinejoin="round"
+                      className="opacity-90 transition-opacity group-hover:opacity-100"
+                    />
+                    <circle
+                      cx="11"
+                      cy="12.8"
+                      r="1"
+                      fill={accent}
                       className="opacity-90 transition-opacity group-hover:opacity-100"
                     />
                   </svg>

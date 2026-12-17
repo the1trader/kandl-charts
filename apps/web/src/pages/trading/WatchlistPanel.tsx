@@ -38,7 +38,6 @@ import { useTradingStore } from "../../services/store.tsx";
 import { formatNumber, cn } from "../../lib/utils.ts";
 import { formatSpreadPips, getPipDigits } from "./utils.ts";
 import { toast } from "../../services/toast.ts";
-import { safeStorage } from "../../lib/safe-storage.ts";
 import { isHyperliquidMode } from "../../hyperliquid/ui/mode.ts";
 import {
   DEFAULT_WATCHLIST_COLS,
@@ -47,12 +46,14 @@ import {
   loadRemovedSymbols,
   loadWatchlistCols,
   loadWatchlistFlags,
+  loadWatchlistFavorites,
   loadWatchlistItems,
   reconcileWatchlistItems,
   reorderWatchlistItems,
   saveCustomSymbols,
   saveRemovedSymbols,
   saveWatchlistCols,
+  saveWatchlistFavorites,
   saveWatchlistFlags,
   saveWatchlistItems,
   WATCHLIST_FLAG_COLORS,
@@ -137,14 +138,9 @@ function GenericWatchlistPanel({
   const placeOrder = usePlaceOrder();
   const settingsRef = useRef<HTMLDivElement>(null);
 
-  const [favorites, setFavorites] = useState<Set<string>>(() => {
-    try {
-      const saved = safeStorage.getItem("watchlist_favorites");
-      return saved ? new Set(JSON.parse(saved)) : new Set<string>();
-    } catch {
-      return new Set<string>();
-    }
-  });
+  const [favorites, setFavorites] = useState<Set<string>>(
+    () => new Set(loadWatchlistFavorites()),
+  );
 
   const [flags, setFlags] = useState<Record<string, WatchlistFlagColor>>(() =>
     loadWatchlistFlags(),
@@ -153,6 +149,20 @@ function GenericWatchlistPanel({
   const [customSymbols, setCustomSymbols] = useState<string[]>(() => loadCustomSymbols());
   const [removedSymbols, setRemovedSymbols] = useState<string[]>(() => loadRemovedSymbols());
   const [persistedItems, setPersistedItems] = useState<WatchlistItem[]>(() => loadWatchlistItems());
+
+  // Cross-device sync applied a new watchlist snapshot: reload live.
+  useEffect(() => {
+    const onChanged = () => {
+      setFlags(loadWatchlistFlags());
+      setCols(loadWatchlistCols());
+      setCustomSymbols(loadCustomSymbols());
+      setRemovedSymbols(loadRemovedSymbols());
+      setPersistedItems(loadWatchlistItems());
+      setFavorites(new Set(loadWatchlistFavorites()));
+    };
+    window.addEventListener("kandl-watchlist-changed", onChanged);
+    return () => window.removeEventListener("kandl-watchlist-changed", onChanged);
+  }, []);
 
   // Close settings popover on click-outside
   useEffect(() => {
@@ -238,7 +248,7 @@ function GenericWatchlistPanel({
       const next = new Set(prev);
       if (next.has(name)) next.delete(name);
       else next.add(name);
-      safeStorage.setItem("watchlist_favorites", JSON.stringify([...next]));
+      saveWatchlistFavorites([...next]);
       return next;
     });
     });

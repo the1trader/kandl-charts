@@ -1,4 +1,4 @@
-import { safeStorage } from "../../lib/safe-storage.ts";
+import { markSyncDirty, readScoped, writeScoped } from "../../sync/userSync.ts";
 
 export type WatchlistFlagColor = "red" | "blue" | "green" | "orange" | "purple" | "cyan";
 
@@ -30,6 +30,7 @@ const REMOVED_KEY = "kandl_watchlist_removed_v1";
 const CUSTOM_KEY = "kandl_watchlist_custom_v1";
 const FLAGS_KEY = "kandl_watchlist_flags_v1";
 const COLS_KEY = "kandl_watchlist_cols_v1";
+const FAVORITES_KEY = "watchlist_favorites";
 
 export const DEFAULT_WATCHLIST_COLS: WatchlistColumnPrefs = {
   showBidAsk: true,
@@ -39,7 +40,7 @@ export const DEFAULT_WATCHLIST_COLS: WatchlistColumnPrefs = {
 
 function readJson<T>(key: string, fallback: T): T {
   try {
-    const raw = safeStorage.getItem(key);
+    const raw = readScoped(key);
     if (!raw) return fallback;
     return JSON.parse(raw) as T;
   } catch {
@@ -49,10 +50,70 @@ function readJson<T>(key: string, fallback: T): T {
 
 function writeJson(key: string, value: unknown): void {
   try {
-    safeStorage.setItem(key, JSON.stringify(value));
+    writeScoped(key, JSON.stringify(value));
   } catch {
     // ignore storage quota errors
   }
+  markSyncDirty("watchlist:main");
+}
+
+/**
+ * User-sync entity snapshot ("watchlist:main"): one JSON blob holding every
+ * watchlist slice, read from the user-scoped cache. Returns null when the
+ * user has never stored a watchlist on this device, so a fresh device does
+ * not overwrite the account copy with defaults.
+ */
+export function readWatchlistSnapshot(): string | null {
+  const keys = [ITEMS_KEY, REMOVED_KEY, CUSTOM_KEY, FLAGS_KEY, COLS_KEY, FAVORITES_KEY];
+  if (keys.every((key) => readScoped(key) === null)) return null;
+  return JSON.stringify({
+    items: loadWatchlistItems(),
+    removed: loadRemovedSymbols(),
+    custom: loadCustomSymbols(),
+    flags: loadWatchlistFlags(),
+    cols: loadWatchlistCols(),
+    favorites: loadWatchlistFavorites(),
+  });
+}
+
+/**
+ * Apply an account snapshot into the scoped cache and notify the UI.
+ * Does not mark sync dirty (this data came from the server).
+ * WatchlistPanel must listen for "kandl-watchlist-changed" and reload its
+ * state from the load* functions for the change to render live.
+ */
+export function applyWatchlistSnapshot(value: string): void {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(value);
+  } catch {
+    return;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
+  const snap = parsed as Record<string, unknown>;
+  const slices: Array<[string, unknown]> = [
+    [ITEMS_KEY, snap.items],
+    [REMOVED_KEY, snap.removed],
+    [CUSTOM_KEY, snap.custom],
+    [FLAGS_KEY, snap.flags],
+    [COLS_KEY, snap.cols],
+    [FAVORITES_KEY, snap.favorites],
+  ];
+  for (const [key, slice] of slices) {
+    if (slice !== undefined) writeScoped(key, JSON.stringify(slice));
+  }
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("kandl-watchlist-changed"));
+  }
+}
+
+export function loadWatchlistFavorites(): string[] {
+  const raw = readJson<unknown>(FAVORITES_KEY, []);
+  return Array.isArray(raw) ? raw.filter((s): s is string => typeof s === "string") : [];
+}
+
+export function saveWatchlistFavorites(favorites: string[]): void {
+  writeJson(FAVORITES_KEY, favorites);
 }
 
 export function loadWatchlistItems(): WatchlistItem[] {

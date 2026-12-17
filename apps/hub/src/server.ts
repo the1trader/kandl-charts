@@ -519,7 +519,7 @@ export function createHubServer(deps: HubServerDeps) {
 
       if (pathname.startsWith("/api/storage/")) {
         const key = decodeURIComponent(pathname.slice("/api/storage/".length));
-        if (!key || key.length > 200) {
+        if (!key || key.length > 200 || !/^[A-Za-z0-9:_-]+$/.test(key)) {
           sendJson(res, 400, { error: "Invalid key" });
           return;
         }
@@ -532,6 +532,12 @@ export function createHubServer(deps: HubServerDeps) {
           const body = await readBodyJson<{ value?: unknown }>(req);
           if (!body || typeof body.value !== "string") {
             sendJson(res, 400, { error: "Expected { value: string }" });
+            return;
+          }
+          // Per-entity size cap: sync blobs are KBs; 512KB is generous and
+          // stops one account filling the shared volume.
+          if (body.value.length > 512 * 1024) {
+            sendJson(res, 413, { error: "Value too large", code: "VALUE_TOO_LARGE" });
             return;
           }
           // Enforce tiered layout sync quota (free=1, pro=3, premium=7)
