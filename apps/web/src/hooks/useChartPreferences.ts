@@ -22,6 +22,12 @@ export type CrosshairModePref = "normal" | "magnet";
 export type PriceScaleModePref = "normal" | "log" | "percentage";
 export type TimeFormatPref = "24h" | "12h";
 export type DateFormatPref = "dd MMM yy" | "yyyy-MM-dd" | "MM/dd/yyyy" | "dd/MM/yyyy";
+export type StatusTitleMode = "ticker" | "description" | "both";
+export type VisibilityMode = "hover" | "always" | "never";
+export type ScalesPlacement = "right" | "left" | "auto";
+export type BackgroundType = "solid" | "gradient";
+export type PositionPnlMode = "money" | "pips" | "percent";
+export type AlertSoundType = "chime" | "ping" | "bell" | "digital" | "radar" | "siren" | "none";
 
 export interface ChartPreferences {
   showBidLine: boolean;
@@ -119,6 +125,58 @@ export interface ChartPreferences {
   challengeDailyLossLine: boolean;
   challengeMaxDrawdownLine: boolean;
   challengeProfitTargetLine: boolean;
+  // ── TradingView-parity status line (right-click on symbol / indicator titles) ──
+  /** Symbol + timeframe title on the status line. */
+  showStatusTitle: boolean;
+  /** Indicator names (e.g. "EMA") on the indicator legend rows. */
+  showStatusIndicatorTitles: boolean;
+  /** Indicator inputs (e.g. "20 close") next to the title. */
+  showStatusIndicatorArgs: boolean;
+  /** Live indicator values on the legend rows. */
+  showStatusIndicatorValues: boolean;
+  /** Collapse the indicator legend list to a single chevron. */
+  statusIndicatorsCollapsed: boolean;
+  /** Translucent background plate behind the status line text. */
+  showStatusBackground: boolean;
+  /** Hide every indicator plot without removing it (TV "Hide all indicators"). */
+  hideAllIndicators: boolean;
+  // ── Price scale ──
+  /** TradingView "+" button on the price scale (alerts / horizontal line / orders). */
+  showPlusButton: boolean;
+  // ── Drawing favorites ──
+  /** Drawing tools starred from the rail flyouts. */
+  favoriteDrawingTools: string[];
+  /** Floating, draggable favorites drawing toolbar. */
+  showFavoritesToolbar: boolean;
+  /** Saved favorites-toolbar position in chart-relative px (-1 = default). */
+  favoritesToolbarX: number;
+  favoritesToolbarY: number;
+  // ── TradingView 7-tab Settings parity ──
+  showStatusLogo: boolean;
+  statusTitleMode: StatusTitleMode;
+  showOpenMarketStatus: boolean;
+  showLastDayChange: boolean;
+  showBuySellButtons: boolean;
+  statusBackgroundOpacity: number;
+  scaleModesVisibility: VisibilityMode;
+  scalesPlacement: ScalesPlacement;
+  noOverlappingLabels: boolean;
+  lockPriceToBarRatio: boolean;
+  showSymbolLastPriceLine: boolean;
+  showSymbolLastPriceLabel: boolean;
+  showIndicatorPriceLabels: boolean;
+  backgroundType: BackgroundType;
+  colorScaleLines: string;
+  navButtonsVisibility: VisibilityMode;
+  showExecutionsOnChart: boolean;
+  showPendingOrdersOnChart: boolean;
+  enableSlTpDrag: boolean;
+  positionPnlMode: PositionPnlMode;
+  alertOnlyActiveLines: boolean;
+  alertPlaySound: boolean;
+  alertSoundType: AlertSoundType;
+  alertShowToast: boolean;
+  showMarketClosedBanner: boolean;
 }
 
 type TraderPrefs = Record<string, string>;
@@ -194,7 +252,7 @@ export const DEFAULT_CHART_PREFS: ChartPreferences = {
   chartTemplateAutosave: false,
   showWicks: true,
   showCandleBorders: true,
-  showVolume: true,
+  showVolume: false,
   showGrid: true,
   showWatermark: true,
   showCountdown: true,
@@ -203,6 +261,43 @@ export const DEFAULT_CHART_PREFS: ChartPreferences = {
   challengeDailyLossLine: false,
   challengeMaxDrawdownLine: false,
   challengeProfitTargetLine: false,
+  showStatusTitle: true,
+  showStatusIndicatorTitles: true,
+  showStatusIndicatorArgs: true,
+  showStatusIndicatorValues: true,
+  statusIndicatorsCollapsed: false,
+  showStatusBackground: false,
+  hideAllIndicators: false,
+  showPlusButton: true,
+  favoriteDrawingTools: [],
+  showFavoritesToolbar: true,
+  favoritesToolbarX: -1,
+  favoritesToolbarY: -1,
+  showStatusLogo: true,
+  statusTitleMode: "ticker",
+  showOpenMarketStatus: true,
+  showLastDayChange: false,
+  showBuySellButtons: false,
+  statusBackgroundOpacity: 60,
+  scaleModesVisibility: "hover",
+  scalesPlacement: "right",
+  noOverlappingLabels: true,
+  lockPriceToBarRatio: false,
+  showSymbolLastPriceLine: false,
+  showSymbolLastPriceLabel: false,
+  showIndicatorPriceLabels: true,
+  backgroundType: "solid",
+  colorScaleLines: "",
+  navButtonsVisibility: "hover",
+  showExecutionsOnChart: true,
+  showPendingOrdersOnChart: true,
+  enableSlTpDrag: true,
+  positionPnlMode: "money",
+  alertOnlyActiveLines: true,
+  alertPlaySound: true,
+  alertSoundType: "chime",
+  alertShowToast: true,
+  showMarketClosedBanner: true,
 };
 
 /** Boolean preference keys read straight through `toBool` with their default. */
@@ -239,6 +334,31 @@ const BOOL_PREF_KEYS = [
   "challengeMaxDrawdownLine",
   "challengeProfitTargetLine",
   "chartTemplateAutosave",
+  "showStatusTitle",
+  "showStatusIndicatorTitles",
+  "showStatusIndicatorArgs",
+  "showStatusIndicatorValues",
+  "statusIndicatorsCollapsed",
+  "showStatusBackground",
+  "hideAllIndicators",
+  "showPlusButton",
+  "showFavoritesToolbar",
+  "showStatusLogo",
+  "showOpenMarketStatus",
+  "showLastDayChange",
+  "showBuySellButtons",
+  "noOverlappingLabels",
+  "lockPriceToBarRatio",
+  "showSymbolLastPriceLine",
+  "showSymbolLastPriceLabel",
+  "showIndicatorPriceLabels",
+  "showExecutionsOnChart",
+  "showPendingOrdersOnChart",
+  "enableSlTpDrag",
+  "alertOnlyActiveLines",
+  "alertPlaySound",
+  "alertShowToast",
+  "showMarketClosedBanner",
 ] as const;
 
 /** String preference keys stored raw (empty string allowed). */
@@ -267,6 +387,7 @@ const STRING_PREF_KEYS = [
   "colorAlertLine",
   "watermarkText",
   "colorWatermark",
+  "colorScaleLines",
   "activeChartTemplate",
 ] as const;
 
@@ -278,7 +399,10 @@ type NumberPrefKey =
   | "rightOffsetBars"
   | "watermarkOpacity"
   | "watermarkFontSize"
-  | "scaleFontSize";
+  | "scaleFontSize"
+  | "favoritesToolbarX"
+  | "favoritesToolbarY"
+  | "statusBackgroundOpacity";
 
 /** Numeric preference keys with inclusive [min, max] clamping bounds. */
 const NUMBER_PREF_KEYS: ReadonlyArray<readonly [NumberPrefKey, number, number]> = [
@@ -290,6 +414,9 @@ const NUMBER_PREF_KEYS: ReadonlyArray<readonly [NumberPrefKey, number, number]> 
   ["watermarkOpacity", 1, 25],
   ["watermarkFontSize", 20, 120],
   ["scaleFontSize", 9, 16],
+  ["favoritesToolbarX", -1, 20000],
+  ["favoritesToolbarY", -1, 20000],
+  ["statusBackgroundOpacity", 0, 100],
 ];
 
 const NUMBER_PREF_BOUNDS = new Map<string, readonly [number, number]>(
@@ -321,6 +448,26 @@ export const TEMPLATE_PREF_KEYS = [
   "showStatusVolume",
   "showStatusBidAsk",
   "showStatusIndicators",
+  "showStatusTitle",
+  "showStatusIndicatorTitles",
+  "showStatusIndicatorArgs",
+  "showStatusIndicatorValues",
+  "showStatusBackground",
+  "statusBackgroundOpacity",
+  "showStatusLogo",
+  "statusTitleMode",
+  "showOpenMarketStatus",
+  "showLastDayChange",
+  "showBuySellButtons",
+  "showPlusButton",
+  "scaleModesVisibility",
+  "scalesPlacement",
+  "noOverlappingLabels",
+  "showSymbolLastPriceLine",
+  "showSymbolLastPriceLabel",
+  "backgroundType",
+  "colorScaleLines",
+  "navButtonsVisibility",
   "showHighLowLines",
   "showPrevDayCloseLine",
   "colorPrevDayCloseLine",
@@ -494,7 +641,41 @@ export function getChartPreferencesFromStorage(): ChartPreferences {
   result.priceScaleMode = toPriceScaleMode(prefs.priceScaleMode);
   result.timeFormat = toTimeFormat(prefs.timeFormat);
   result.dateFormat = toDateFormat(prefs.dateFormat);
+  result.statusTitleMode =
+    prefs.statusTitleMode === "description" || prefs.statusTitleMode === "both"
+      ? prefs.statusTitleMode
+      : "ticker";
+  result.scaleModesVisibility =
+    prefs.scaleModesVisibility === "always" || prefs.scaleModesVisibility === "never"
+      ? prefs.scaleModesVisibility
+      : "hover";
+  result.scalesPlacement =
+    prefs.scalesPlacement === "left" || prefs.scalesPlacement === "auto"
+      ? prefs.scalesPlacement
+      : "right";
+  result.backgroundType = prefs.backgroundType === "gradient" ? "gradient" : "solid";
+  result.navButtonsVisibility =
+    prefs.navButtonsVisibility === "always" || prefs.navButtonsVisibility === "never"
+      ? prefs.navButtonsVisibility
+      : "hover";
+  result.positionPnlMode =
+    prefs.positionPnlMode === "pips" || prefs.positionPnlMode === "percent"
+      ? prefs.positionPnlMode
+      : "money";
+  result.alertSoundType =
+    prefs.alertSoundType === "ping" ||
+    prefs.alertSoundType === "bell" ||
+    prefs.alertSoundType === "digital" ||
+    prefs.alertSoundType === "radar" ||
+    prefs.alertSoundType === "siren" ||
+    prefs.alertSoundType === "none"
+      ? prefs.alertSoundType
+      : "chime";
   result.activePlugins = toStringArray(prefs.activePlugins, DEFAULT_CHART_PREFS.activePlugins);
+  result.favoriteDrawingTools = toStringArray(
+    prefs.favoriteDrawingTools,
+    DEFAULT_CHART_PREFS.favoriteDrawingTools,
+  );
   return result;
 }
 

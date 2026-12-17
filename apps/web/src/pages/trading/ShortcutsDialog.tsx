@@ -11,6 +11,8 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
       ["Alt / ⌥ + R", "Reset chart view"],
       ["Alt / ⌥ + L", "Toggle Logarithmic scale"],
       ["Alt / ⌥ + P", "Toggle Percentage scale"],
+      ["Alt / ⌥ + I", "Invert price scale"],
+      ["Alt / ⌥ + D", "Hide / Show drawing toolbar"],
       ["⌘ / Ctrl + ,", "Open Chart Settings"],
       ["?", "Show keyboard shortcuts"],
     ],
@@ -20,7 +22,9 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
     items: [
       ["Alt / ⌥ + A", "Create price alert"],
       ["Alt / ⌥ + S", "Copy chart snapshot to clipboard"],
-      ["Price scale +", "One-click alert at cursor price"],
+      ["Price scale +", "Alert, horizontal line, or order at price"],
+      ["Right-click title", "Hide/show OHLC, % change, indicator titles"],
+      ["Right-click axis", "Scale modes, invert, countdown & lines"],
     ],
   },
   {

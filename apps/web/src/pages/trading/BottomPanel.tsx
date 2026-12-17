@@ -10,10 +10,6 @@ import {
   Newspaper,
   TrendingUp,
 } from "lucide-react";
-import {
-  updateChartPreferences,
-  useChartPreferences,
-} from "../../hooks/useChartPreferences.ts";
 import { useAuthStore } from "../../services/store.tsx";
 import { useTradingStore } from "../../services/store.tsx";
 import {
@@ -83,93 +79,6 @@ export interface BottomPanelProps {
   candles?: Candle[];
   selectedSymbol?: string;
   timeframe?: Timeframe;
-}
-
-const TZ_CHOICES: Array<{ id: string; label: string; short: string }> = [
-  { id: "UTC", label: "UTC", short: "UTC" },
-  { id: "America/New_York", label: "New York (EST/EDT)", short: "NY" },
-  { id: "Europe/London", label: "London (GMT/BST)", short: "LDN" },
-  { id: "Asia/Yangon", label: "Yangon (UTC+6:30)", short: "MMT" },
-  { id: "Asia/Bangkok", label: "Bangkok (UTC+7)", short: "ICT" },
-  { id: "Asia/Tokyo", label: "Tokyo (UTC+9)", short: "JST" },
-  { id: "local", label: "Local Browser Time", short: "LOCAL" },
-];
-
-function LiveTimezoneClock() {
-  const prefs = useChartPreferences();
-  const [nowMs, setNowMs] = useState(() => Date.now());
-  const [open, setOpen] = useState(false);
-  const menuRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    const id = window.setInterval(() => setNowMs(Date.now()), 1_000);
-    return () => window.clearInterval(id);
-  }, []);
-
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) setOpen(false);
-    };
-    document.addEventListener("mousedown", onDown);
-    return () => document.removeEventListener("mousedown", onDown);
-  }, [open]);
-
-  const tz = prefs.timezone;
-  const formatted = (() => {
-    try {
-      const opts: Intl.DateTimeFormatOptions = {
-        hour: "2-digit",
-        minute: "2-digit",
-        second: "2-digit",
-        hour12: false,
-      };
-      if (tz !== "local") opts.timeZone = tz;
-      return new Intl.DateTimeFormat("en-GB", opts).format(new Date(nowMs));
-    } catch {
-      return new Date(nowMs).toISOString().slice(11, 19);
-    }
-  })();
-  const shortLabel = TZ_CHOICES.find((c) => c.id === tz)?.short ?? tz;
-
-  return (
-    <div ref={menuRef} className="relative shrink-0">
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        title="Click to switch chart timezone"
-        className="flex items-center gap-1 px-2 py-0.5 rounded hover:bg-card text-[11px] font-mono text-muted-foreground hover:text-foreground tabular-nums transition-colors"
-      >
-        <Clock className="h-3 w-3 opacity-70" />
-        <span>{formatted}</span>
-        <span className="text-[10px] font-sans font-medium opacity-80">{shortLabel}</span>
-      </button>
-      {open && (
-        <div className="absolute bottom-full right-0 mb-1.5 z-50 w-48 rounded-lg border border-border bg-card shadow-2xl py-1">
-          <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-            Chart Timezone
-          </div>
-          {TZ_CHOICES.map((c) => (
-            <button
-              key={c.id}
-              type="button"
-              onClick={() => {
-                updateChartPreferences({ timezone: c.id });
-                setOpen(false);
-              }}
-              className={cn(
-                "w-full flex items-center justify-between px-2.5 py-1.5 text-xs hover:bg-secondary text-left",
-                tz === c.id && "bg-primary/15 text-primary font-medium",
-              )}
-            >
-              <span>{c.label}</span>
-              <span className="text-[10px] font-mono opacity-70">{c.short}</span>
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
-  );
 }
 
 export function BottomPanel({
@@ -403,8 +312,6 @@ export function BottomPanel({
                 {activeAccount.label || accountId?.slice(0, 8)}
               </span>
             )}
-
-          <LiveTimezoneClock />
 
           {onToggleCollapse && (
             <button

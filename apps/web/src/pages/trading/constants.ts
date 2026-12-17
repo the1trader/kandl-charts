@@ -206,6 +206,19 @@ export interface DrawingLine {
   /** When set, the platform alerts when price crosses this line. */
   alertEnabled?: boolean;
   alertMessage?: string;
+  // ── TradingView drawing appearance options ──
+  /** Line/stroke opacity 0–100 (default 100). */
+  opacity?: number;
+  /** Show midpoint handle on trendlines (default false). */
+  showMidpoint?: boolean;
+  /** Show price labels at anchor points (default false). */
+  showPriceLabels?: boolean;
+  /** Show price/bars/angle stats readout on trendlines (default false = Hidden). */
+  showStats?: boolean;
+  /** Position of stats readout along trendline. */
+  statsPosition?: "left" | "center" | "right";
+  /** Keep stats readout visible even when deselected. */
+  alwaysShowStats?: boolean;
 }
 
 /** Swatch palette for the floating drawing toolbar (TradingView-style). */

@@ -3,28 +3,28 @@ import {
   type ChartStyle,
   updateChartPreferences,
 } from "../../../hooks/useChartPreferences.ts";
-import { cn } from "../../../lib/utils.ts";
 import { CHART_COLORS } from "../constants.ts";
+import { TRADINGVIEW_TIMEZONES } from "../timezones.ts";
 import {
-  ColorPairRow,
-  ColorRow,
   SectionTitle,
-  SelectRow,
   SliderRow,
-  ToggleRow,
+  TvCheckbox,
+  TvColorBox,
+  TvRow,
+  TvSelect,
 } from "./SettingsControls.tsx";
 
-const CHART_STYLE_OPTIONS: ReadonlyArray<readonly [ChartStyle, string]> = [
-  ["candles", "Candles"],
-  ["hollow", "Hollow"],
-  ["heikin-ashi", "Heikin-Ashi"],
-  ["bars", "OHLC Bars"],
-  ["line", "Line"],
-  ["area", "Area"],
-  ["baseline", "Baseline"],
-  ["step-line", "Step Line"],
-  ["high-low", "High-Low"],
-  ["volume-candles", "Vol Candles"],
+const CHART_STYLE_OPTIONS: ReadonlyArray<{ value: ChartStyle; label: string }> = [
+  { value: "candles", label: "Candles" },
+  { value: "hollow", label: "Hollow candles" },
+  { value: "heikin-ashi", label: "Heikin Ashi" },
+  { value: "bars", label: "Bars (OHLC)" },
+  { value: "line", label: "Line" },
+  { value: "area", label: "Area" },
+  { value: "baseline", label: "Baseline" },
+  { value: "step-line", label: "Step line" },
+  { value: "high-low", label: "High-low" },
+  { value: "volume-candles", label: "Volume candles" },
 ];
 
 const CANDLE_PRESETS: ReadonlyArray<{
@@ -46,13 +46,13 @@ const CANDLE_PRESETS: ReadonlyArray<{
     wickDown: "#f23645",
   },
   {
-    name: "Kandl Emerald",
-    up: "#10b981",
-    down: "#ef4444",
-    borderUp: "#059669",
-    borderDown: "#dc2626",
-    wickUp: "#34d399",
-    wickDown: "#f87171",
+    name: "White / Green",
+    up: "#ffffff",
+    down: "#4caf50",
+    borderUp: "#ffffff",
+    borderDown: "#4caf50",
+    wickUp: "#ffffff",
+    wickDown: "#ffffff",
   },
   {
     name: "ICT Mono",
@@ -75,17 +75,19 @@ const CANDLE_PRESETS: ReadonlyArray<{
 ];
 
 const PRECISION_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
-  { value: "-1", label: "Auto (symbol)" },
-  { value: "0", label: "0 decimals" },
-  { value: "1", label: "1 decimal" },
-  { value: "2", label: "2 decimals" },
-  { value: "3", label: "3 decimals" },
-  { value: "4", label: "4 decimals" },
-  { value: "5", label: "5 decimals" },
+  { value: "-1", label: "Default" },
+  { value: "0", label: "1 (0 decimals)" },
+  { value: "1", label: "1/10 (1 decimal)" },
+  { value: "2", label: "1/100 (2 decimals)" },
+  { value: "3", label: "1/1000 (3 decimals)" },
+  { value: "4", label: "1/10000 (4 decimals)" },
+  { value: "5", label: "1/100000 (5 decimals)" },
   { value: "6", label: "6 decimals" },
   { value: "7", label: "7 decimals" },
   { value: "8", label: "8 decimals" },
 ];
+
+const TIMEZONE_OPTIONS: ReadonlyArray<{ value: string; label: string }> = TRADINGVIEW_TIMEZONES;
 
 export function SymbolTab({ prefs, isDark }: { prefs: ChartPreferences; isDark: boolean }) {
   const set = updateChartPreferences;
@@ -93,136 +95,156 @@ export function SymbolTab({ prefs, isDark }: { prefs: ChartPreferences; isDark: 
 
   return (
     <div>
-      <SectionTitle>Chart Style</SectionTitle>
-      <div className="grid grid-cols-2 sm:grid-cols-3 gap-1.5 py-1.5">
-        {CHART_STYLE_OPTIONS.map(([style, label]) => (
-          <button
-            key={style}
-            type="button"
-            onClick={() => set({ chartStyle: style })}
-            className={cn(
-              "rounded border px-2 py-1.5 text-[11px] font-medium transition-colors",
-              prefs.chartStyle === style
-                ? "border-primary bg-primary/15 text-primary"
-                : "border-border bg-secondary/40 text-muted-foreground hover:text-foreground",
-            )}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
+      <SectionTitle>Candles</SectionTitle>
+      <TvCheckbox
+        label="Color bars based on previous close"
+        checked={prefs.colorBarsByPrevClose}
+        onChange={(v) => set({ colorBarsByPrevClose: v })}
+      />
 
-      <SectionTitle>Candle Presets</SectionTitle>
-      <div className="flex flex-wrap gap-1.5 py-1">
-        {CANDLE_PRESETS.map((p) => (
-          <button
-            key={p.name}
-            type="button"
-            onClick={() =>
-              set({
-                candleUpColor: p.up,
-                candleDownColor: p.down,
-                candleBorderUpColor: p.borderUp,
-                candleBorderDownColor: p.borderDown,
-                candleWickUpColor: p.wickUp,
-                candleWickDownColor: p.wickDown,
-              })
-            }
-            className="inline-flex items-center gap-1.5 rounded border border-border bg-secondary/40 px-2 py-1 text-[11px] hover:bg-secondary"
-          >
-            <span className="h-2.5 w-2.5 rounded-sm" style={{ backgroundColor: p.up }} />
-            <span className="h-2.5 w-2.5 rounded-sm" style={{ backgroundColor: p.down }} />
-            <span>{p.name}</span>
-          </button>
-        ))}
-      </div>
-
-      <SectionTitle>Candle Colors (Up / Down)</SectionTitle>
-      <ColorPairRow
+      <TvCheckbox
         label="Body"
-        a={{
-          value: prefs.candleUpColor,
-          fallback: theme.up,
-          onChange: (v) => set({ candleUpColor: v }),
-        }}
-        b={{
-          value: prefs.candleDownColor,
-          fallback: theme.down,
-          onChange: (v) => set({ candleDownColor: v }),
-        }}
+        checked={true}
+        onChange={() => undefined}
+        right={
+          <>
+            <TvColorBox
+              title="Up candle body"
+              value={prefs.candleUpColor}
+              fallback={theme.up}
+              onChange={(v) => set({ candleUpColor: v })}
+            />
+            <TvColorBox
+              title="Down candle body"
+              value={prefs.candleDownColor}
+              fallback={theme.down}
+              onChange={(v) => set({ candleDownColor: v })}
+            />
+          </>
+        }
       />
-      <ColorPairRow
+
+      <TvCheckbox
         label="Borders"
-        a={{
-          value: prefs.candleBorderUpColor || prefs.candleUpColor,
-          fallback: theme.up,
-          onChange: (v) => set({ candleBorderUpColor: v }),
-        }}
-        b={{
-          value: prefs.candleBorderDownColor || prefs.candleDownColor,
-          fallback: theme.down,
-          onChange: (v) => set({ candleBorderDownColor: v }),
-        }}
+        checked={prefs.showCandleBorders}
+        onChange={(v) => set({ showCandleBorders: v })}
+        right={
+          <>
+            <TvColorBox
+              title="Up candle border"
+              value={prefs.candleBorderUpColor || prefs.candleUpColor}
+              fallback={theme.up}
+              disabled={!prefs.showCandleBorders}
+              onChange={(v) => set({ candleBorderUpColor: v })}
+            />
+            <TvColorBox
+              title="Down candle border"
+              value={prefs.candleBorderDownColor || prefs.candleDownColor}
+              fallback={theme.down}
+              disabled={!prefs.showCandleBorders}
+              onChange={(v) => set({ candleBorderDownColor: v })}
+            />
+          </>
+        }
       />
-      <ColorPairRow
-        label="Wicks"
-        a={{
-          value: prefs.candleWickUpColor || prefs.candleUpColor,
-          fallback: theme.up,
-          onChange: (v) => set({ candleWickUpColor: v }),
-        }}
-        b={{
-          value: prefs.candleWickDownColor || prefs.candleDownColor,
-          fallback: theme.down,
-          onChange: (v) => set({ candleWickDownColor: v }),
-        }}
+
+      <TvCheckbox
+        label="Wick"
+        checked={prefs.showWicks}
+        onChange={(v) => set({ showWicks: v })}
+        right={
+          <>
+            <TvColorBox
+              title="Up candle wick"
+              value={prefs.candleWickUpColor || prefs.candleUpColor}
+              fallback={theme.up}
+              disabled={!prefs.showWicks}
+              onChange={(v) => set({ candleWickUpColor: v })}
+            />
+            <TvColorBox
+              title="Down candle wick"
+              value={prefs.candleWickDownColor || prefs.candleDownColor}
+              fallback={theme.down}
+              disabled={!prefs.showWicks}
+              onChange={(v) => set({ candleWickDownColor: v })}
+            />
+          </>
+        }
       />
+
+      <TvRow label="Style">
+        <TvSelect
+          value={prefs.chartStyle}
+          options={CHART_STYLE_OPTIONS}
+          onChange={(v) => set({ chartStyle: v })}
+          className="w-44"
+        />
+        <TvColorBox
+          title="Line / Area color"
+          value={prefs.lineSeriesColor}
+          fallback="#2962ff"
+          onChange={(v) => set({ lineSeriesColor: v })}
+        />
+      </TvRow>
+
       <SliderRow
-        label="Candle opacity"
+        label="Body opacity"
         value={prefs.candleOpacity}
         min={20}
         max={100}
         formatValue={(v) => `${v}%`}
         onChange={(v) => set({ candleOpacity: v })}
       />
-      <ColorRow
-        label="Line / Area color"
-        hint="Used by Line, Area, and Step Line styles"
-        value={prefs.lineSeriesColor}
-        fallback="#2962ff"
-        onChange={(v) => set({ lineSeriesColor: v })}
-      />
 
-      <SectionTitle>Candle Behavior &amp; Data</SectionTitle>
-      <ToggleRow
-        label="Color bars based on previous close"
-        hint="Green when close >= previous bar close"
-        checked={prefs.colorBarsByPrevClose}
-        onChange={(v) => set({ colorBarsByPrevClose: v })}
-      />
-      <ToggleRow
-        label="Show wicks"
-        checked={prefs.showWicks}
-        onChange={(v) => set({ showWicks: v })}
-      />
-      <ToggleRow
-        label="Show candle borders"
-        checked={prefs.showCandleBorders}
-        onChange={(v) => set({ showCandleBorders: v })}
-      />
-      <ToggleRow
-        label="Volume"
-        hint="Histogram at the bottom of the chart"
+      <TvRow label="Quick presets">
+        <div className="flex flex-wrap gap-1.5">
+          {CANDLE_PRESETS.map((p) => (
+            <button
+              key={p.name}
+              type="button"
+              onClick={() =>
+                set({
+                  candleUpColor: p.up,
+                  candleDownColor: p.down,
+                  candleBorderUpColor: p.borderUp,
+                  candleBorderDownColor: p.borderDown,
+                  candleWickUpColor: p.wickUp,
+                  candleWickDownColor: p.wickDown,
+                })
+              }
+              className="inline-flex items-center gap-1 rounded-md border border-border/80 bg-secondary/40 px-2 py-1 text-[11px] text-foreground hover:bg-secondary transition-colors"
+            >
+              <span className="h-2.5 w-2.5 rounded-[2px] border border-white/15" style={{ backgroundColor: p.up }} />
+              <span className="h-2.5 w-2.5 rounded-[2px] border border-white/15" style={{ backgroundColor: p.down }} />
+              <span>{p.name}</span>
+            </button>
+          ))}
+        </div>
+      </TvRow>
+
+      <TvCheckbox
+        label="Volume histogram"
         checked={prefs.showVolume}
         onChange={(v) => set({ showVolume: v })}
       />
-      <SelectRow
-        label="Precision"
-        hint="Override decimal digits for price display"
-        value={String(prefs.pricePrecision)}
-        options={PRECISION_OPTIONS}
-        onChange={(v) => set({ pricePrecision: Number(v) })}
-      />
+
+      <SectionTitle>Data Modification</SectionTitle>
+      <TvRow label="Precision">
+        <TvSelect
+          value={String(prefs.pricePrecision)}
+          options={PRECISION_OPTIONS}
+          onChange={(v) => set({ pricePrecision: Number(v) })}
+          className="w-48"
+        />
+      </TvRow>
+      <TvRow label="Timezone">
+        <TvSelect
+          value={prefs.timezone || "local"}
+          options={TIMEZONE_OPTIONS}
+          onChange={(v) => set({ timezone: v })}
+          className="w-48"
+        />
+      </TvRow>
     </div>
   );
 }

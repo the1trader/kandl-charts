@@ -3,13 +3,20 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { WebSocketServer } from "ws";
+import {
+  CTRADER_PAYLOAD,
+  CTraderBridgeSource,
+  decodeCTraderTrendbars,
+  resolveCTraderSymbol,
+} from "../bridge/ctraderBridge.ts";
 import { FileBridgeSource } from "../bridge/fileBridge.ts";
 import { TcpBridgeServer } from "../bridge/tcpBridge.ts";
 import type { HubConfig } from "../config.ts";
 import { InstrumentRegistry } from "../instruments.ts";
 import { createHubServer } from "../server.ts";
 import { AlertEngine, type TriggeredAlertEvent } from "../services/alertEngine.ts";
-import { BarAggregator, bucketTimeSec } from "../services/barAggregator.ts";
+import { BarAggregator, bucketTimeSec, resampleHourlyBars } from "../services/barAggregator.ts";
 import { FanoutBus } from "../services/fanoutBus.ts";
 import { SqliteStore } from "../store/sqliteStore.ts";
 
@@ -22,6 +29,14 @@ function makeConfig(dataDir: string, overrides?: Partial<HubConfig>): HubConfig 
     bridgePort: 0,
     bridgeToken: "secret-bridge",
     feedMode: "mt5",
+    candleSessionAlignment: "utc",
+    ctrader: {
+      env: "demo",
+      clientId: "",
+      clientSecret: "",
+      accessToken: "",
+      refreshToken: "",
+    },
     simFallback: false,
     symbols: ["XAUUSD", "XAGUSD", "EURUSD", "GBPUSD", "EURJPY", "GBPJPY"],
     dataDir,
@@ -595,5 +610,255 @@ describe("BarAggregator history merge + FileBridgeSource + Remote Ingest", () =>
     await srv.stop();
     agg.close();
     store.close();
+  });
+});
+
+describe("NY-Close 4H/1D Alignment & cTrader Open API Adapter", () => {
+  it("aligns 4h, 1d, and 1w buckets to 17:00 America/New_York across US EST (winter) and EDT (summer)", () => {
+    // Winter (EST, UTC-5): NY 17:00 = 22:00 UTC -> 4H opens at 22:00, 02:00, 06:00, 10:00, 14:00, 18:00 UTC
+    const winterTs = Date.UTC(2026, 11, 16, 23, 30, 0); // Dec 16 23:30 UTC (18:30 NY)
+    expect(bucketTimeSec(winterTs, "4h", "ny_close")).toBe(Date.UTC(2026, 11, 16, 22, 0, 0) / 1000);
+    expect(bucketTimeSec(winterTs, "1d", "ny_close")).toBe(Date.UTC(2026, 11, 16, 22, 0, 0) / 1000);
+
+    const winterNext4h = Date.UTC(2026, 11, 17, 4, 15, 0); // Dec 17 04:15 UTC -> belongs to 02:00 UTC 4H bar
+    expect(bucketTimeSec(winterNext4h, "4h", "ny_close")).toBe(Date.UTC(2026, 11, 17, 2, 0, 0) / 1000);
+    expect(bucketTimeSec(winterNext4h, "1d", "ny_close")).toBe(Date.UTC(2026, 11, 16, 22, 0, 0) / 1000);
+
+    // Summer (EDT, UTC-4): NY 17:00 = 21:00 UTC -> 4H opens at 21:00, 01:00, 05:00, 09:00, 13:00, 17:00 UTC
+    const summerTs = Date.UTC(2026, 6, 15, 22, 30, 0); // Jul 15 22:30 UTC (18:30 NY)
+    expect(bucketTimeSec(summerTs, "4h", "ny_close")).toBe(Date.UTC(2026, 6, 15, 21, 0, 0) / 1000);
+    expect(bucketTimeSec(summerTs, "1d", "ny_close")).toBe(Date.UTC(2026, 6, 15, 21, 0, 0) / 1000);
+
+    const summerNext4h = Date.UTC(2026, 6, 16, 3, 0, 0); // Jul 16 03:00 UTC -> belongs to 01:00 UTC 4H bar
+    expect(bucketTimeSec(summerNext4h, "4h", "ny_close")).toBe(Date.UTC(2026, 6, 16, 1, 0, 0) / 1000);
+
+    // Weekly opens Sunday 17:00 NY (Sun Dec 6 2026 22:00 UTC)
+    const wedWinter = Date.UTC(2026, 11, 9, 15, 0, 0);
+    expect(bucketTimeSec(wedWinter, "1w", "ny_close")).toBe(Date.UTC(2026, 11, 6, 22, 0, 0) / 1000);
+  });
+
+  it("resamples 1h bars into NY-close 4h/1d candles and ignores UTC-aligned broker 4h/1d history", () => {
+    const store = new SqliteStore(tmpDir());
+    const agg = new BarAggregator(store, "ny_close");
+
+    // 4 consecutive 1h bars starting at 22:00 UTC (17:00 NY winter): 22:00, 23:00, 00:00, 01:00
+    const h1Start = Date.UTC(2026, 11, 16, 22, 0, 0) / 1000;
+    const hourly = [
+      { time: h1Start, open: 2650, high: 2655, low: 2648, close: 2652, volume: 100 },
+      { time: h1Start + 3600, open: 2652, high: 2660, low: 2651, close: 2658, volume: 120 },
+      { time: h1Start + 7200, open: 2658, high: 2659, low: 2645, close: 2649, volume: 90 },
+      { time: h1Start + 10800, open: 2649, high: 2654, low: 2647, close: 2653, volume: 110 },
+      // Next 4H starts at 02:00 UTC
+      { time: h1Start + 14400, open: 2653, high: 2662, low: 2652, close: 2661, volume: 80 },
+    ];
+
+    const resampled = resampleHourlyBars(hourly, "4h", "ny_close");
+    expect(resampled).toEqual([
+      { time: h1Start, open: 2650, high: 2660, low: 2645, close: 2653, volume: 420 },
+      { time: h1Start + 14400, open: 2653, high: 2662, low: 2652, close: 2661, volume: 80 },
+    ]);
+
+    agg.ingestHistory("XAUUSD", "1h", hourly);
+
+    // UTC-aligned Exness 4H bar (00:00 UTC) must be ignored in ny_close mode
+    const ignored = agg.ingestHistory("XAUUSD", "4h", [
+      { time: Date.UTC(2026, 11, 17, 0, 0, 0) / 1000, open: 9999, high: 9999, low: 9999, close: 9999, volume: 1 },
+    ]);
+    expect(ignored).toBeNull();
+
+    const stored4h = store.getCandles("XAUUSD", "4h");
+    expect(stored4h).toHaveLength(2);
+    expect(stored4h[0]).toMatchObject({ time: h1Start, open: 2650, high: 2660, low: 2645, close: 2653, volume: 420 });
+    expect(stored4h[1]).toMatchObject({ time: h1Start + 14400, open: 2653, close: 2661 });
+
+    agg.close();
+    store.close();
+  });
+
+  it("FileBridgeSource normalizes GMT+2 broker server timestamps to true UTC", () => {
+    const dir = tmpDir();
+    // Simulate OANDA Global Markets MT5 (GMT+2 in winter = serverOffsetSec ~7200)
+    const serverBarTime = Date.UTC(2026, 11, 17, 0, 0, 0) / 1000; // 00:00 server time = Dec 16 22:00 UTC
+    fs.writeFileSync(
+      path.join(dir, "kandl_status.txt"),
+      ["account=999", "server=OANDA-MT5Demo", "serverOffsetSec=7201", "symbol=XAUUSD|XAUUSD|2|0.01|100", ""].join("\n"),
+    );
+    fs.writeFileSync(
+      path.join(dir, "kandl_hist_XAUUSD_4h.csv"),
+      `${serverBarTime},2650.00,2660.00,2645.00,2655.00,400\n`,
+    );
+
+    const onBars = vi.fn();
+    const fb = new FileBridgeSource(dir, {
+      onHello: vi.fn(),
+      onDisconnect: vi.fn(),
+      onTick: vi.fn(),
+      onBars,
+    });
+    fb.start();
+    fb.stop();
+
+    expect(onBars).toHaveBeenCalledWith("XAUUSD", "4h", [
+      {
+        time: Date.UTC(2026, 11, 16, 22, 0, 0) / 1000,
+        open: 2650,
+        high: 2660,
+        low: 2645,
+        close: 2655,
+        volume: 400,
+      },
+    ]);
+  });
+
+  it("CTraderBridgeSource completes Open API JSON handshake, decodes trendbars, and streams delta spot ticks", async () => {
+    expect(
+      resolveCTraderSymbol("XAUUSD", [
+        { symbolId: 1, symbolName: "EUR/USD", enabled: true },
+        { symbolId: 41, symbolName: "XAU/USD", enabled: true },
+      ]),
+    ).toEqual({ symbolId: 41, symbolName: "XAU/USD" });
+
+    expect(
+      decodeCTraderTrendbars(
+        [
+          {
+            utcTimestampInMinutes: 29_955_000,
+            low: 265000000,
+            deltaOpen: 200000,
+            deltaHigh: 800000,
+            deltaClose: 500000,
+            volume: 320,
+          },
+        ],
+        2,
+      ),
+    ).toEqual([
+      {
+        time: 29_955_000 * 60,
+        open: 2652,
+        high: 2658,
+        low: 2650,
+        close: 2655,
+        volume: 320,
+      },
+    ]);
+
+    // End-to-end handshake test against a local mock cTrader JSON WebSocket server
+    const wss = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    await new Promise<void>((resolve) => wss.once("listening", resolve));
+    const port = (wss.address() as net.AddressInfo).port;
+
+    wss.on("connection", (ws) => {
+      ws.on("message", (raw) => {
+        const msg = JSON.parse(raw.toString()) as {
+          clientMsgId?: string;
+          payloadType: number;
+          payload: Record<string, unknown>;
+        };
+        const reply = (payloadType: number, payload: Record<string, unknown>) =>
+          ws.send(JSON.stringify({ clientMsgId: msg.clientMsgId, payloadType, payload }));
+
+        if (msg.payloadType === CTRADER_PAYLOAD.APPLICATION_AUTH_REQ) {
+          reply(CTRADER_PAYLOAD.APPLICATION_AUTH_RES, {});
+        } else if (msg.payloadType === CTRADER_PAYLOAD.GET_ACCOUNTS_BY_ACCESS_TOKEN_REQ) {
+          reply(CTRADER_PAYLOAD.GET_ACCOUNTS_BY_ACCESS_TOKEN_RES, {
+            accessToken: "demo-tok",
+            ctidTraderAccount: [
+              { ctidTraderAccountId: 777001, isLive: false, traderLogin: 500123, brokerTitleShort: "Spotware" },
+            ],
+          });
+        } else if (msg.payloadType === CTRADER_PAYLOAD.ACCOUNT_AUTH_REQ) {
+          reply(CTRADER_PAYLOAD.ACCOUNT_AUTH_RES, { ctidTraderAccountId: 777001 });
+        } else if (msg.payloadType === CTRADER_PAYLOAD.SYMBOLS_LIST_REQ) {
+          reply(CTRADER_PAYLOAD.SYMBOLS_LIST_RES, {
+            ctidTraderAccountId: 777001,
+            symbol: [{ symbolId: 41, symbolName: "XAUUSD", enabled: true }],
+          });
+        } else if (msg.payloadType === CTRADER_PAYLOAD.SYMBOL_BY_ID_REQ) {
+          reply(CTRADER_PAYLOAD.SYMBOL_BY_ID_RES, {
+            ctidTraderAccountId: 777001,
+            symbol: [{ symbolId: 41, digits: 2, lotSize: 10000 }],
+          });
+        } else if (msg.payloadType === CTRADER_PAYLOAD.SUBSCRIBE_SPOTS_REQ) {
+          reply(CTRADER_PAYLOAD.SUBSCRIBE_SPOTS_RES, { ctidTraderAccountId: 777001 });
+          // Send delta bid-only then ask-only spot events
+          ws.send(
+            JSON.stringify({
+              payloadType: CTRADER_PAYLOAD.SPOT_EVENT,
+              payload: { ctidTraderAccountId: 777001, symbolId: 41, bid: 266015000, timestamp: 1700000100000 },
+            }),
+          );
+          ws.send(
+            JSON.stringify({
+              payloadType: CTRADER_PAYLOAD.SPOT_EVENT,
+              payload: { ctidTraderAccountId: 777001, symbolId: 41, ask: 266035000, timestamp: 1700000100500 },
+            }),
+          );
+        } else if (msg.payloadType === CTRADER_PAYLOAD.GET_TRENDBARS_REQ) {
+          reply(CTRADER_PAYLOAD.GET_TRENDBARS_RES, {
+            ctidTraderAccountId: 777001,
+            symbolId: 41,
+            period: msg.payload.period,
+            trendbar: [
+              {
+                utcTimestampInMinutes: 29_955_000,
+                low: 265900000,
+                deltaOpen: 100000,
+                deltaHigh: 300000,
+                deltaClose: 200000,
+                volume: 50,
+              },
+            ],
+          });
+        }
+      });
+    });
+
+    const onHello = vi.fn();
+    const onTick = vi.fn();
+    const onBars = vi.fn();
+    const bridge = new CTraderBridgeSource(
+      {
+        env: "demo",
+        clientId: "cid",
+        clientSecret: "csec",
+        accessToken: "demo-tok",
+        refreshToken: "",
+        wsUrl: `ws://127.0.0.1:${port}`,
+      },
+      ["XAUUSD"],
+      {
+        onHello,
+        onDisconnect: vi.fn(),
+        onTick,
+        onBars,
+      },
+    );
+
+    await bridge.start();
+    await new Promise((r) => setTimeout(r, 200));
+
+    expect(bridge.getStatus().connected).toBe(true);
+    expect(onHello).toHaveBeenCalledWith(
+      expect.objectContaining({
+        connected: true,
+        account: 500123,
+        server: "cTrader Demo (Spotware)",
+      }),
+    );
+    expect(onTick).toHaveBeenCalledWith({
+      symbol: "XAUUSD",
+      bid: 2660.15,
+      ask: 2660.35,
+      timestamp: 1700000100500,
+    });
+    expect(onBars).toHaveBeenCalledWith(
+      "XAUUSD",
+      "1h",
+      [{ time: 29_955_000 * 60, open: 2660, high: 2662, low: 2659, close: 2661, volume: 50 }],
+    );
+
+    await bridge.stop();
+    await new Promise<void>((resolve) => wss.close(() => resolve()));
   });
 });

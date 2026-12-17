@@ -15,9 +15,65 @@ import { toast } from "../services/toast.ts";
 
 export interface HubFeedStatus {
   bridgeConnected: boolean;
-  feedSource: "exness-mt5" | "simulated" | "disconnected";
-  account?: number;
-  server?: string;
+  feedSource: "live" | "exness-mt5" | "ctrader" | "simulated" | "disconnected";
+}
+
+export interface SessionTerminatedInfo {
+  code: string;
+  maxTabs: number;
+  message: string;
+}
+
+export interface HubPlanResponse {
+  userId: string;
+  tier: "free" | "pro" | "premium";
+  limits: {
+    tier: "free" | "pro" | "premium";
+    label: string;
+    maxActiveTabs: number;
+    alertsPerDay: number;
+    maxBuiltInIndicators: number | null;
+    maxCustomIndicators: number | null;
+    maxTotalIndicators: number | null;
+    maxLayoutSyncs: number;
+    replayMaxBars: number;
+    unlimitedDrawings: true;
+  };
+  usage: {
+    alertsToday: number;
+    activeTabs: number;
+  };
+}
+
+export const SESSION_TERMINATED_EVENT = "kandl-session-terminated";
+let lastSessionTerminated: SessionTerminatedInfo | null = null;
+const sessionTermListeners = new Set<(info: SessionTerminatedInfo | null) => void>();
+
+export function getSessionTerminated(): SessionTerminatedInfo | null {
+  return lastSessionTerminated;
+}
+
+function setSessionTerminated(info: SessionTerminatedInfo | null): void {
+  lastSessionTerminated = info;
+  for (const cb of [...sessionTermListeners]) {
+    try {
+      cb(info);
+    } catch {
+      /* ignore */
+    }
+  }
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent(SESSION_TERMINATED_EVENT, { detail: info }));
+  }
+}
+
+export function subscribeSessionTerminated(
+  cb: (info: SessionTerminatedInfo | null) => void,
+): Unsubscribe {
+  sessionTermListeners.add(cb);
+  return () => {
+    sessionTermListeners.delete(cb);
+  };
 }
 
 export interface PriceAlertItem {
@@ -110,10 +166,18 @@ function buildHeaders(extra?: Record<string, string>): Record<string, string> {
   return headers;
 }
 
+const TAB_ID =
+  typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID()
+    : `tab_${Math.random().toString(36).slice(2)}`;
+
 function buildWsUrl(): string {
   const base = getHubBaseUrl();
   const token = getAccessToken();
-  const qs = token ? `?token=${encodeURIComponent(token)}` : "";
+  const params = new URLSearchParams();
+  if (token) params.set("token", token);
+  params.set("tabId", TAB_ID);
+  const qs = `?${params.toString()}`;
   if (base) {
     const u = new URL(base);
     const proto = u.protocol === "https:" ? "wss:" : "ws:";
@@ -193,11 +257,14 @@ export const kandlAlertsApi = {
       brand: string;
       feedSource: HubFeedStatus["feedSource"];
       bridgeConnected: boolean;
-      bridgeServer: string | null;
       lastTickAt: number | null;
       subscribers: number;
       telegramConfigured: boolean;
     }>("/api/health"),
+};
+
+export const kandlPlanApi = {
+  get: () => hubFetch<HubPlanResponse>("/api/plan"),
 };
 
 export function createKandlHubAdapter(): OpenChartsAdapter {
@@ -210,6 +277,7 @@ export function createKandlHubAdapter(): OpenChartsAdapter {
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   let pingTimer: ReturnType<typeof setInterval> | null = null;
   let closedByUs = false;
+  let cutOffForMaxTabs = false;
   let symbolInterest: string[] | null = null;
 
   const setState = (next: ConnectionState) => {
@@ -237,6 +305,8 @@ export function createKandlHubAdapter(): OpenChartsAdapter {
   const open = () => {
     if (socket) return;
     closedByUs = false;
+    cutOffForMaxTabs = false;
+    setSessionTerminated(null);
     setState(reconnectAttempt === 0 ? "connecting" : "reconnecting");
 
     const ws = new WebSocket(buildWsUrl());
@@ -284,9 +354,19 @@ export function createKandlHubAdapter(): OpenChartsAdapter {
           setFeedStatus({
             bridgeConnected: Boolean(data.bridgeConnected),
             feedSource: (data.feedSource as HubFeedStatus["feedSource"]) ?? "disconnected",
-            account: typeof data.account === "number" ? data.account : undefined,
-            server: typeof data.server === "string" ? data.server : undefined,
           });
+        } else if (type === "session_terminated") {
+          cutOffForMaxTabs = true;
+          const info: SessionTerminatedInfo = {
+            code: String(data.code || "MAX_TABS_EXCEEDED"),
+            maxTabs: Number(data.maxTabs || 3),
+            message: String(
+              data.message ||
+                "Maximum 3 active tabs exceeded. All active sessions have been disconnected.",
+            ),
+          };
+          setSessionTerminated(info);
+          toast.error("Session disconnected", info.message);
         } else if (type === "alert") {
           const sym = String(data.symbol || "");
           const dir = data.direction === "above" ? "above" : "below";
@@ -301,12 +381,25 @@ export function createKandlHubAdapter(): OpenChartsAdapter {
       }
     };
 
-    ws.onclose = () => {
+    ws.onclose = (ev) => {
       if (pingTimer) {
         clearInterval(pingTimer);
         pingTimer = null;
       }
       socket = null;
+      if (ev.code === 4003 || cutOffForMaxTabs) {
+        cutOffForMaxTabs = true;
+        if (!lastSessionTerminated) {
+          setSessionTerminated({
+            code: "MAX_TABS_EXCEEDED",
+            maxTabs: 3,
+            message:
+              "Maximum 3 active tabs exceeded. Close extra tabs and click Reconnect.",
+          });
+        }
+        setState("disconnected");
+        return;
+      }
       if (closedByUs) {
         setState("disconnected");
         return;
@@ -377,13 +470,11 @@ export function createKandlHubAdapter(): OpenChartsAdapter {
         const h = await hubFetch<Record<string, unknown> & {
           feedSource?: HubFeedStatus["feedSource"];
           bridgeConnected?: boolean;
-          bridgeServer?: string | null;
         }>("/api/health");
         if (h.feedSource) {
           setFeedStatus({
             bridgeConnected: Boolean(h.bridgeConnected),
             feedSource: h.feedSource,
-            server: typeof h.bridgeServer === "string" ? h.bridgeServer : undefined,
           });
         }
         return h;

@@ -147,6 +147,14 @@ export class DrawingToolsManager {
   private drawings: DrawingLine[] = [];
   private placing: PlacingState | null = null;
   private drag: DragState | null = null;
+  private marquee: {
+    startX: number;
+    startY: number;
+    curX: number;
+    curY: number;
+    additive: boolean;
+    baseIds: string[];
+  } | null = null;
   private selectedIds: string[] = [];
   private hoveredId: string | null = null;
   private magnetMode: MagnetMode = "none";
@@ -274,6 +282,18 @@ export class DrawingToolsManager {
     return { x, y };
   }
 
+  /** Pointer position clamped inside the chart pane (used during marquee drags). */
+  private clampedPosFromClient(clientX: number, clientY: number): Pt {
+    const rect = this.container.getBoundingClientRect();
+    const timeScale = this.chart.timeScale();
+    const paneWidth = Math.max(1, timeScale.width());
+    const paneHeight = Math.max(1, rect.height - timeScale.height());
+    return {
+      x: Math.max(0, Math.min(paneWidth, clientX - rect.left)),
+      y: Math.max(0, Math.min(paneHeight, clientY - rect.top)),
+    };
+  }
+
   private eventPos(e: MouseEvent): Pt | null {
     return this.posFromClient(e.clientX, e.clientY);
   }
@@ -296,7 +316,16 @@ export class DrawingToolsManager {
     const d = this.buildNew(tool, p1, p2);
     if (tool === "measure") return d;
     const def = this.styleDefaults[d.type];
-    return def ? { ...d, ...definedOnly(def) } : d;
+    if (!def) return d;
+    const merged: DrawingLine = { ...d, ...definedOnly(def) };
+    // Preserve tool-specific ray / extended semantics even if regular trendline had extend off.
+    if (tool === "ray") {
+      merged.extendRight = true;
+    } else if (tool === "extended") {
+      merged.extendLeft = true;
+      merged.extendRight = true;
+    }
+    return merged;
   }
 
   private buildNew(tool: DrawingTool, p1: DataPoint, p2: DataPoint): DrawingLine {
@@ -305,7 +334,8 @@ export class DrawingToolsManager {
     }
     const base = {
       id: crypto.randomUUID(),
-      color: tool === "trendline" ? "#2196F3" : "#f0b90b",
+      color: tool === "trendline" || tool === "ray" || tool === "extended" ? "#2962ff" : "#f0b90b",
+      width: 2,
       createdTf: this.timeframe,
     };
     if (tool === "horizontal") return { ...base, type: "horizontal", price: p1.price };
@@ -356,10 +386,46 @@ export class DrawingToolsManager {
       this.placementStart(pos, e);
       return;
     }
+    // TradingView Cmd/Ctrl + Drag marquee box selection (or Cmd/Ctrl + Click toggle).
+    if (e.metaKey || e.ctrlKey) {
+      e.preventDefault();
+      e.stopPropagation();
+      this.marquee = {
+        startX: pos.x,
+        startY: pos.y,
+        curX: pos.x,
+        curY: pos.y,
+        additive: e.shiftKey,
+        baseIds: e.shiftKey ? [...this.selectedIds] : [],
+      };
+      this.primitive.setMarquee({ x1: pos.x, y1: pos.y, x2: pos.x, y2: pos.y });
+      this.applyCursor("crosshair");
+      return;
+    }
     this.selectionStart(pos, e, false);
   };
 
   private handleMouseMove = (e: MouseEvent): void => {
+    if (this.marquee) {
+      const clamped = this.clampedPosFromClient(e.clientX, e.clientY);
+      this.marquee.curX = clamped.x;
+      this.marquee.curY = clamped.y;
+      const rect = {
+        x1: this.marquee.startX,
+        y1: this.marquee.startY,
+        x2: clamped.x,
+        y2: clamped.y,
+      };
+      this.primitive.setMarquee(rect);
+      if (dist({ x: rect.x1, y: rect.y1 }, { x: rect.x2, y: rect.y2 }) >= 4) {
+        const hitIds = entriesInMarquee(this.resolveAll(), rect);
+        const merged = this.marquee.additive
+          ? Array.from(new Set([...this.marquee.baseIds, ...hitIds]))
+          : hitIds;
+        this.select(merged);
+      }
+      return;
+    }
     const pos = this.eventPos(e);
     if (this.drag) {
       if (pos) this.dragMove(pos, e.shiftKey);
@@ -377,6 +443,28 @@ export class DrawingToolsManager {
   };
 
   private handleMouseUp = (e: MouseEvent): void => {
+    if (this.marquee) {
+      const m = this.marquee;
+      this.marquee = null;
+      this.primitive.setMarquee(null);
+      this.applyCursor(null);
+      const dragged = dist({ x: m.startX, y: m.startY }, { x: m.curX, y: m.curY }) >= 4;
+      if (dragged) {
+        const hitIds = entriesInMarquee(this.resolveAll(), {
+          x1: m.startX,
+          y1: m.startY,
+          x2: m.curX,
+          y2: m.curY,
+        });
+        const merged = m.additive ? Array.from(new Set([...m.baseIds, ...hitIds])) : hitIds;
+        this.select(merged);
+      } else {
+        const hit = hitTest(this.resolveAll(), { x: m.startX, y: m.startY });
+        if (hit) this.toggleSelection(hit.id);
+        else if (!m.additive) this.select([]);
+      }
+      return;
+    }
     if (this.drag) {
       this.endDrag();
       return;
@@ -597,6 +685,11 @@ export class DrawingToolsManager {
 
   private handleEscape(): void {
     this.clearMeasure();
+    if (this.marquee) {
+      this.marquee = null;
+      this.primitive.setMarquee(null);
+      this.applyCursor(null);
+    }
     if (this.tool !== "none") {
       this.tool = "none";
       this.cancelPlacement();
@@ -1007,4 +1100,98 @@ export class DrawingToolsManager {
     }
     this.container.style.cursor = this.tool !== "none" ? "crosshair" : "";
   }
+}
+
+// ── Marquee box intersection helpers (Cmd/Ctrl + drag multi-select) ──────────
+
+function segIntersectsBox(
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  minX: number,
+  minY: number,
+  maxX: number,
+  maxY: number,
+): boolean {
+  const inBox = (x: number, y: number) => x >= minX && x <= maxX && y >= minY && y <= maxY;
+  if (inBox(ax, ay) || inBox(bx, by)) return true;
+  // Liang-Barsky line clipping against [minX, maxX] x [minY, maxY]
+  const dx = bx - ax;
+  const dy = by - ay;
+  let t0 = 0;
+  let t1 = 1;
+  const checks: ReadonlyArray<readonly [number, number]> = [
+    [-dx, ax - minX],
+    [dx, maxX - ax],
+    [-dy, ay - minY],
+    [dy, maxY - ay],
+  ];
+  for (const [p, q] of checks) {
+    if (p === 0) {
+      if (q < 0) return false;
+    } else {
+      const r = q / p;
+      if (p < 0) {
+        if (r > t1) return false;
+        if (r > t0) t0 = r;
+      } else {
+        if (r < t0) return false;
+        if (r < t1) t1 = r;
+      }
+    }
+  }
+  return t0 <= t1;
+}
+
+function entryIntersectsMarquee(
+  e: ResolvedEntry,
+  minX: number,
+  minY: number,
+  maxX: number,
+  maxY: number,
+): boolean {
+  const { d } = e;
+  if (d.type === "horizontal") {
+    return e.y1 !== null && e.y1 >= minY && e.y1 <= maxY;
+  }
+  if (d.type === "vertical") {
+    return e.x1 !== null && e.x1 >= minX && e.x1 <= maxX;
+  }
+  if (d.type === "trendline" || d.type === "arrow") {
+    const seg = e.seg ?? (e.x1 !== null && e.y1 !== null && e.x2 !== null && e.y2 !== null
+      ? { x1: e.x1, y1: e.y1, x2: e.x2, y2: e.y2 }
+      : null);
+    if (!seg) return false;
+    return segIntersectsBox(seg.x1, seg.y1, seg.x2, seg.y2, minX, minY, maxX, maxY);
+  }
+  if (d.type === "text") {
+    if (e.x1 === null || e.y1 === null) return false;
+    return e.x1 >= minX - 24 && e.x1 <= maxX + 24 && e.y1 >= minY - 16 && e.y1 <= maxY + 16;
+  }
+  const xs = [e.x1, e.x2].filter((v): v is number => v !== null);
+  const ys = [e.y1, e.y2, e.y3, e.yStop, e.yTarget].filter(
+    (v): v is number => v != null,
+  );
+  if (xs.length === 0 || ys.length === 0) return false;
+  const bx1 = Math.min(...xs);
+  const bx2 = Math.max(...xs);
+  const by1 = Math.min(...ys);
+  const by2 = Math.max(...ys);
+  return bx2 >= minX && bx1 <= maxX && by2 >= minY && by1 <= maxY;
+}
+
+export function entriesInMarquee(
+  entries: readonly ResolvedEntry[],
+  rect: { x1: number; y1: number; x2: number; y2: number },
+): string[] {
+  const minX = Math.min(rect.x1, rect.x2);
+  const maxX = Math.max(rect.x1, rect.x2);
+  const minY = Math.min(rect.y1, rect.y2);
+  const maxY = Math.max(rect.y1, rect.y2);
+  const ids: string[] = [];
+  for (const e of entries) {
+    if (entryIntersectsMarquee(e, minX, minY, maxX, maxY)) ids.push(e.d.id);
+  }
+  return ids;
 }

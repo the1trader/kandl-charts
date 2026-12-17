@@ -210,7 +210,9 @@ export function TelegramAlertsPanel({
           <span className="flex items-center gap-1.5 truncate">
             <Wifi
               className={`h-3 w-3 shrink-0 ${
-                feedStatus.feedSource === "exness-mt5"
+                feedStatus.feedSource === "live" ||
+                feedStatus.feedSource === "exness-mt5" ||
+                feedStatus.feedSource === "ctrader"
                   ? "text-emerald-400"
                   : feedStatus.feedSource === "simulated"
                     ? "text-amber-400"
@@ -218,11 +220,13 @@ export function TelegramAlertsPanel({
               }`}
             />
             <span className="truncate">
-              {feedStatus.feedSource === "exness-mt5"
-                ? `Exness Live${feedStatus.server ? ` · ${feedStatus.server}` : ""}`
+              {feedStatus.feedSource === "live" ||
+              feedStatus.feedSource === "ctrader" ||
+              feedStatus.feedSource === "exness-mt5"
+                ? "Market Stream Live"
                 : feedStatus.feedSource === "simulated"
                   ? "Simulated Feed"
-                  : "Waiting for MT5"}
+                  : "Waiting for Stream"}
             </span>
           </span>
           {telegramReady !== null && (

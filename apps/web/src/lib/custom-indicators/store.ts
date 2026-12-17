@@ -8,6 +8,8 @@
 
 import { useSyncExternalStore } from "react";
 import { getAdapter, hasAdapter } from "../../adapter/registry.ts";
+import { toast } from "../../services/toast.ts";
+import { getPlanState } from "../planLimits.ts";
 import { safeStorage } from "../safe-storage.ts";
 import { uid } from "../uid.ts";
 import { createDefaultSeedScripts, getBuiltInTemplate } from "./templates.ts";
@@ -51,6 +53,23 @@ function sanitizeScript(raw: unknown): ScriptDefinition | null {
   };
 }
 
+function migrateLegacySessionExtension(scripts: ScriptDefinition[]): ScriptDefinition[] {
+  const OLD_SNIPPET = 'const extendActive = input.bool("extendActive", "Extend Active Box Right", true,';
+  const NEW_SNIPPET = 'const extendActive = input.bool("extendActive", "Extend Active Box Right", false,';
+  let changed = false;
+  const out = scripts.map((s) => {
+    if (s.builtInTemplateId !== "ict-sessions" && s.id !== "seed-ict-sessions") return s;
+    if (!s.code.includes(OLD_SNIPPET)) return s;
+    changed = true;
+    return {
+      ...s,
+      code: s.code.replace(OLD_SNIPPET, NEW_SNIPPET),
+      inputs: { ...s.inputs, extendActive: false },
+    };
+  });
+  return changed ? out : scripts;
+}
+
 function parseScriptsJson(raw: string | null): ScriptDefinition[] | null {
   if (raw == null) return null;
   try {
@@ -61,7 +80,7 @@ function parseScriptsJson(raw: string | null): ScriptDefinition[] | null {
       const s = sanitizeScript(item);
       if (s) valid.push(s);
     }
-    return valid;
+    return migrateLegacySessionExtension(valid);
   } catch {
     return null;
   }
@@ -182,12 +201,27 @@ export function deleteCustomScript(id: string): void {
 /** Toggle a script's `enabled` state (or set it explicitly). */
 export function toggleCustomScript(id: string, enabled?: boolean): ScriptDefinition | null {
   const current = ensureLoaded();
+  const target = current.find((s) => s.id === id);
+  if (!target) return null;
+  const targetEnabled = enabled ?? !target.enabled;
+  if (targetEnabled && !target.enabled) {
+    const { limits } = getPlanState();
+    const enabledCount = current.filter((s) => s.enabled).length;
+    if (limits.maxCustomIndicators != null && enabledCount >= limits.maxCustomIndicators) {
+      toast.warning(
+        "Custom indicator limit reached",
+        `${limits.label} allows up to ${limits.maxCustomIndicators} custom indicator per chart. Upgrade to Pro or Premium for more.`,
+      );
+      return null;
+    }
+  }
+
   let updated: ScriptDefinition | null = null;
   const next = current.map((s) => {
     if (s.id !== id) return s;
     updated = {
       ...s,
-      enabled: enabled ?? !s.enabled,
+      enabled: targetEnabled,
       updatedAt: Date.now(),
     };
     return updated;

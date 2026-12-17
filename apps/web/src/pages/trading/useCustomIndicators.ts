@@ -21,6 +21,7 @@ import {
   type SceneHistogramPoint,
   type SceneLineStyle,
   type ScenePlotPoint,
+  type ScriptDefinition,
 } from "../../lib/custom-indicators/index.ts";
 import { TF_INTERVAL_MS, type Timeframe } from "./constants.ts";
 
@@ -35,6 +36,8 @@ export interface UseCustomIndicatorsOptions {
   chartEpoch: number;
   activeBuiltInSubPanes: string[];
   showVolume: boolean;
+  hiddenIndicators?: ReadonlySet<string>;
+  hideAllIndicators?: boolean;
 }
 
 interface EnabledPlotItem {
@@ -94,6 +97,7 @@ function toSortedHistogramData(points: readonly SceneHistogramPoint[]): Histogra
 export function useCustomIndicators(opts: UseCustomIndicatorsOptions): {
   activeCustomSubPanes: string[];
   resultsByScriptId: Record<string, ExecutionResult>;
+  enabledScripts: ScriptDefinition[];
 } {
   const {
     chartRef,
@@ -106,6 +110,8 @@ export function useCustomIndicators(opts: UseCustomIndicatorsOptions): {
     chartEpoch,
     activeBuiltInSubPanes,
     showVolume,
+    hiddenIndicators,
+    hideAllIndicators = false,
   } = opts;
 
   useEffect(() => {
@@ -157,6 +163,9 @@ export function useCustomIndicators(opts: UseCustomIndicatorsOptions): {
         results[script.id] = result;
         if (!result.ok) continue;
 
+        const isHidden = hideAllIndicators || Boolean(hiddenIndicators?.has(`custom:${script.id}`));
+        if (isHidden) continue;
+
         scenes.push(result.scene);
 
         const hasOscPlot =
@@ -177,7 +186,9 @@ export function useCustomIndicators(opts: UseCustomIndicatorsOptions): {
         enabledScenes: scenes,
         enabledPlotItems: plotItems,
       };
-    }, [scripts, ohlcv, selectedSymbol, timeframe, resolvedTz]);
+    }, [scripts, ohlcv, selectedSymbol, timeframe, resolvedTz, hiddenIndicators, hideAllIndicators]);
+
+  const enabledScripts = useMemo(() => scripts.filter((s) => s.enabled), [scripts]);
 
   // Attach a single CustomIndicatorPrimitive for boxes, bgZones, lines, main hlines, markers, labels.
   useEffect(() => {
@@ -304,5 +315,6 @@ export function useCustomIndicators(opts: UseCustomIndicatorsOptions): {
   return {
     activeCustomSubPanes,
     resultsByScriptId,
+    enabledScripts,
   };
 }

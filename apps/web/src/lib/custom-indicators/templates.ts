@@ -18,7 +18,7 @@ const tz = input.select("tz", "Timezone", "America/New_York", [
 
 const showMidline = input.bool("showMidline", "Show 50% Midline", true, { group: "General" });
 const showLabels = input.bool("showLabels", "Show Labels", true, { group: "General" });
-const extendActive = input.bool("extendActive", "Extend Active Box Right", true, { group: "General" });
+const extendActive = input.bool("extendActive", "Extend Active Box Right", false, { group: "General" });
 
 const showAsia = input.bool("showAsia", "Enable Asia", true, { group: "Asia" });
 const asiaWin = input.session("asiaWin", "Asia Window", "20:00-00:00", { group: "Asia" });
@@ -312,7 +312,7 @@ export const BUILT_IN_TEMPLATES: readonly BuiltInScriptTemplate[] = [
       tz: "America/New_York",
       showMidline: true,
       showLabels: true,
-      extendActive: true,
+      extendActive: false,
       showAsia: true,
       asiaWin: "20:00-00:00",
       asiaColor: "#8b5cf6",
@@ -380,6 +380,120 @@ export const BUILT_IN_TEMPLATES: readonly BuiltInScriptTemplate[] = [
       vwapColor: "#fbbf24",
       band1Color: "#38bdf8",
       band2Color: "#a855f7",
+    },
+  },
+  {
+    id: "market-sessions-leviathan",
+    name: "Market Sessions (Leviathan)",
+    description:
+      "TradingView-style Tokyo, London, New York, and Sydney candle-following session boxes with Open/Close line, 0.5 midline, and pip/% stats.",
+    category: "sessions",
+    code: `// Market Sessions (Leviathan Style)
+// Candle-following session boxes for Tokyo, London, New York, and Sydney (UTC).
+
+const tz = input.select("tz", "Input Timezone", "UTC", [
+  "UTC",
+  "America/New_York",
+  "Europe/London",
+  "Asia/Tokyo",
+], { group: "Additional Tools and Settings" });
+
+const sessionOC = input.bool("sessionOC", "Open/Close Line", true, { group: "Additional Tools and Settings" });
+const halfline = input.bool("halfline", "Session 0.5 Level", false, { group: "Additional Tools and Settings" });
+const showLabels = input.bool("showLabels", "Session Labels", true, { group: "Appearance" });
+const colorBoxes = input.bool("colorBoxes", "Box Background", true, { group: "Appearance" });
+const borderStyle = input.select("borderStyle", "Box Border Style", "dashed", [
+  "solid",
+  "dashed",
+  "dotted",
+], { group: "Appearance" });
+
+const showTokyo = input.bool("showTokyo", "Tokyo", true, { group: "Sessions" });
+const tokyoWin = input.session("tokyoWin", "Tokyo Hours", "00:00-09:00", { group: "Sessions" });
+const tokyoCol = input.color("tokyoCol", "Tokyo Color", "#ff9900", { group: "Sessions" });
+
+const showLondon = input.bool("showLondon", "London", true, { group: "Sessions" });
+const londonWin = input.session("londonWin", "London Hours", "07:00-16:00", { group: "Sessions" });
+const londonCol = input.color("londonCol", "London Color", "#4caf50", { group: "Sessions" });
+
+const showNewYork = input.bool("showNewYork", "New York", true, { group: "Sessions" });
+const nyWin = input.session("nyWin", "New York Hours", "13:00-22:00", { group: "Sessions" });
+const nyCol = input.color("nyCol", "New York Color", "#2196f3", { group: "Sessions" });
+
+const showSydney = input.bool("showSydney", "Sydney", false, { group: "Sessions" });
+const sydneyWin = input.session("sydneyWin", "Sydney Hours", "21:00-06:00", { group: "Sessions" });
+const sydneyCol = input.color("sydneyCol", "Sydney Color", "#a461bb", { group: "Sessions" });
+
+function withAlpha(hex, alphaHex) {
+  if (typeof hex === "string" && hex.startsWith("#") && hex.length === 7) {
+    return hex + alphaHex;
+  }
+  return hex;
+}
+
+const defs = [
+  { enabled: showTokyo, spec: tokyoWin, color: tokyoCol, name: "Tokyo" },
+  { enabled: showLondon, spec: londonWin, color: londonCol, name: "London" },
+  { enabled: showNewYork, spec: nyWin, color: nyCol, name: "New York" },
+  { enabled: showSydney, spec: sydneyWin, color: sydneyCol, name: "Sydney" },
+];
+
+for (const def of defs) {
+  if (!def.enabled) continue;
+  const ranges = sessions.sessionRanges(candles, def.spec, tz);
+  for (const r of ranges) {
+    box({
+      startTime: r.startTime,
+      endTime: r.endTime,
+      high: r.high,
+      low: r.low,
+      fillColor: colorBoxes ? withAlpha(def.color, "1a") : "transparent",
+      borderColor: withAlpha(def.color, "99"),
+      borderWidth: 1,
+      borderStyle,
+      midlineColor: halfline ? withAlpha(def.color, "99") : undefined,
+      label: showLabels ? def.name : undefined,
+      labelColor: def.color,
+      labelPosition: "top",
+      extendRight: false,
+    });
+    if (sessionOC) {
+      const startC = candles[r.startIdx];
+      const endC = candles[r.endIdx];
+      if (startC && endC) {
+        line({
+          startTime: startC.time,
+          endTime: endC.time,
+          startPrice: startC.open,
+          endPrice: endC.close,
+          color: withAlpha(def.color, "99"),
+          lineWidth: 1,
+          lineStyle: "dashed",
+        });
+      }
+    }
+  }
+}
+`,
+    defaultInputs: {
+      tz: "UTC",
+      sessionOC: true,
+      halfline: false,
+      showLabels: true,
+      colorBoxes: true,
+      borderStyle: "dashed",
+      showTokyo: true,
+      tokyoWin: "00:00-09:00",
+      tokyoCol: "#ff9900",
+      showLondon: true,
+      londonWin: "07:00-16:00",
+      londonCol: "#4caf50",
+      showNewYork: true,
+      nyWin: "13:00-22:00",
+      nyCol: "#2196f3",
+      showSydney: false,
+      sydneyWin: "21:00-06:00",
+      sydneyCol: "#a461bb",
     },
   },
   {

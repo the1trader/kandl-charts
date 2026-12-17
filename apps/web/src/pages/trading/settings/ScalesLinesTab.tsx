@@ -1,42 +1,44 @@
 import {
   type ChartPreferences,
   type DateFormatPref,
-  type LinePatternStyle,
   type PriceScaleModePref,
+  type ScalesPlacement,
   type TimeFormatPref,
+  type VisibilityMode,
   updateChartPreferences,
 } from "../../../hooks/useChartPreferences.ts";
-import { cn } from "../../../lib/utils.ts";
 import { CHART_COLORS } from "../constants.ts";
 import {
-  ColorPairRow,
-  ColorRow,
   SectionTitle,
-  SelectRow,
-  SliderRow,
-  ToggleRow,
+  TvCheckbox,
+  TvColorBox,
+  TvRow,
+  TvSelect,
 } from "./SettingsControls.tsx";
 
-const PRICE_SCALE_MODES: ReadonlyArray<readonly [PriceScaleModePref, string]> = [
-  ["normal", "Regular"],
-  ["log", "Logarithmic"],
-  ["percentage", "Percentage"],
+const PRICE_SCALE_MODE_OPTIONS: ReadonlyArray<{ value: PriceScaleModePref; label: string }> = [
+  { value: "normal", label: "Regular" },
+  { value: "log", label: "Logarithmic" },
+  { value: "percentage", label: "Percentage" },
 ];
 
-const LINE_STYLE_OPTIONS: ReadonlyArray<{ value: LinePatternStyle; label: string }> = [
-  { value: "dashed", label: "Dashed" },
-  { value: "dotted", label: "Dotted" },
-  { value: "solid", label: "Solid" },
+const VISIBILITY_OPTIONS: ReadonlyArray<{ value: VisibilityMode; label: string }> = [
+  { value: "hover", label: "Visible on mouse over" },
+  { value: "always", label: "Always visible" },
+  { value: "never", label: "Always invisible" },
 ];
 
-const TIMEZONE_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
-  { value: "local", label: "Local Browser Time" },
-  { value: "UTC", label: "UTC (GMT+0)" },
-  { value: "America/New_York", label: "New York (EST/EDT — ICT)" },
-  { value: "Europe/London", label: "London (GMT/BST)" },
-  { value: "Asia/Bangkok", label: "Bangkok (UTC+7)" },
-  { value: "Asia/Yangon", label: "Yangon (UTC+6:30)" },
-  { value: "Asia/Tokyo", label: "Tokyo (UTC+9)" },
+const PLACEMENT_OPTIONS: ReadonlyArray<{ value: ScalesPlacement; label: string }> = [
+  { value: "auto", label: "Auto" },
+  { value: "right", label: "Right" },
+  { value: "left", label: "Left" },
+];
+
+const LABEL_LINE_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
+  { value: "both", label: "Value, line" },
+  { value: "value", label: "Value" },
+  { value: "line", label: "Line" },
+  { value: "hidden", label: "Hidden" },
 ];
 
 const TIME_FORMAT_OPTIONS: ReadonlyArray<{ value: TimeFormatPref; label: string }> = [
@@ -55,189 +57,176 @@ export function ScalesLinesTab({ prefs, isDark }: { prefs: ChartPreferences; isD
   const set = updateChartPreferences;
   const theme = isDark ? CHART_COLORS.dark : CHART_COLORS.light;
 
+  const symbolDisplayValue =
+    prefs.showSymbolLastPriceLabel && prefs.showSymbolLastPriceLine
+      ? "both"
+      : prefs.showSymbolLastPriceLabel
+        ? "value"
+        : prefs.showSymbolLastPriceLine
+          ? "line"
+          : "hidden";
+
+  const bidAskDisplayValue =
+    prefs.showBidLine || prefs.showAskLine ? "both" : "hidden";
+
   return (
     <div>
       <SectionTitle>Price Scale</SectionTitle>
-      <div className="grid grid-cols-3 gap-1.5 py-1.5">
-        {PRICE_SCALE_MODES.map(([mode, label]) => (
-          <button
-            key={mode}
-            type="button"
-            onClick={() => set({ priceScaleMode: mode })}
-            className={cn(
-              "rounded border px-2 py-1.5 text-[11px] font-medium transition-colors",
-              prefs.priceScaleMode === mode
-                ? "border-primary bg-primary/15 text-primary"
-                : "border-border bg-secondary/40 text-muted-foreground hover:text-foreground",
-            )}
-          >
-            {label}
-          </button>
-        ))}
-      </div>
-      <ToggleRow
+      <TvRow label="Scale modes (A and L)">
+        <TvSelect
+          value={prefs.scaleModesVisibility}
+          options={VISIBILITY_OPTIONS}
+          onChange={(v) => set({ scaleModesVisibility: v })}
+          className="w-48"
+        />
+      </TvRow>
+      <TvRow label="Price scale mode">
+        <TvSelect
+          value={prefs.priceScaleMode}
+          options={PRICE_SCALE_MODE_OPTIONS}
+          onChange={(v) => set({ priceScaleMode: v })}
+          className="w-48"
+        />
+      </TvRow>
+      <TvRow label="Scales placement">
+        <TvSelect
+          value={prefs.scalesPlacement}
+          options={PLACEMENT_OPTIONS}
+          onChange={(v) => set({ scalesPlacement: v })}
+          className="w-48"
+        />
+      </TvRow>
+      <TvCheckbox
         label="Invert price scale"
-        hint="Flip vertical price axis upside-down"
         checked={prefs.priceScaleInverted}
         onChange={(v) => set({ priceScaleInverted: v })}
       />
-      <ToggleRow
-        label="Countdown on price axis"
-        hint="Display bar close timer badge on the right price scale"
+      <TvCheckbox
+        label="Lock price to bar ratio"
+        checked={prefs.lockPriceToBarRatio}
+        onChange={(v) => set({ lockPriceToBarRatio: v })}
+      />
+
+      <SectionTitle>Price Labels &amp; Lines</SectionTitle>
+      <TvCheckbox
+        label="No overlapping labels"
+        checked={prefs.noOverlappingLabels}
+        onChange={(v) => set({ noOverlappingLabels: v })}
+      />
+      <TvCheckbox
+        label="Plus button"
+        checked={prefs.showPlusButton}
+        onChange={(v) => set({ showPlusButton: v })}
+      />
+      <TvCheckbox
+        label="Countdown to bar close"
         checked={prefs.showCountdownOnScale}
         onChange={(v) => set({ showCountdownOnScale: v })}
       />
-      <SliderRow
-        label="Top scale margin"
-        value={prefs.priceScaleMarginTop}
-        min={0}
-        max={35}
-        formatValue={(v) => `${v}%`}
-        onChange={(v) => set({ priceScaleMarginTop: v })}
-      />
-      <SliderRow
-        label="Bottom scale margin"
-        value={prefs.priceScaleMarginBottom}
-        min={0}
-        max={40}
-        formatValue={(v) => `${v}%`}
-        onChange={(v) => set({ priceScaleMarginBottom: v })}
-      />
-      <SliderRow
-        label="Right offset bars"
-        hint="Blank space to the right of the latest candle"
-        value={prefs.rightOffsetBars}
-        min={0}
-        max={50}
-        formatValue={(v) => (v === 0 ? "Auto" : `${v} bars`)}
-        onChange={(v) => set({ rightOffsetBars: v })}
-      />
 
-      <SectionTitle>Reference Lines</SectionTitle>
-      <ToggleRow
-        label="Visible High / Low lines"
-        hint="Mark highest high and lowest low in the visible range"
-        checked={prefs.showHighLowLines}
-        onChange={(v) => set({ showHighLowLines: v })}
-      />
-      <ToggleRow
-        label="Previous day close line"
-        checked={prefs.showPrevDayCloseLine}
-        onChange={(v) => set({ showPrevDayCloseLine: v })}
-      />
-      <ColorRow
-        label="Previous day close color"
-        value={prefs.colorPrevDayCloseLine}
-        fallback="#94a3b8"
-        disabled={!prefs.showPrevDayCloseLine}
-        onChange={(v) => set({ colorPrevDayCloseLine: v })}
-      />
+      <TvRow label="Symbol">
+        <TvSelect
+          value={symbolDisplayValue}
+          options={LABEL_LINE_OPTIONS}
+          onChange={(v) =>
+            set({
+              showSymbolLastPriceLabel: v === "both" || v === "value",
+              showSymbolLastPriceLine: v === "both" || v === "line",
+            })
+          }
+          className="w-40"
+        />
+      </TvRow>
 
-      <SectionTitle>Price &amp; Trading Lines</SectionTitle>
-      <ToggleRow
-        label="Bid line"
-        checked={prefs.showBidLine}
-        onChange={(v) => set({ showBidLine: v })}
-      />
-      <ColorRow
-        label="Bid line color"
-        value={prefs.colorBidLine}
-        fallback={theme.bidLine}
-        disabled={!prefs.showBidLine}
-        onChange={(v) => set({ colorBidLine: v })}
-      />
-      <ToggleRow
-        label="Ask line"
-        checked={prefs.showAskLine}
-        onChange={(v) => set({ showAskLine: v })}
-      />
-      <ColorRow
-        label="Ask line color"
-        value={prefs.colorAskLine}
-        fallback={theme.askLine}
-        disabled={!prefs.showAskLine}
-        onChange={(v) => set({ colorAskLine: v })}
-      />
-      <ToggleRow
-        label="Positions &amp; orders on chart"
-        hint="Entry, TP and SL lines with drag-to-edit"
-        checked={prefs.overlayPositionsOnChart}
-        onChange={(v) => set({ overlayPositionsOnChart: v })}
-      />
-      <ColorPairRow
-        label="Open positions (Long / Short)"
-        a={{
-          value: prefs.colorPositionLong,
-          fallback: theme.positionLong,
-          onChange: (v) => set({ colorPositionLong: v }),
-        }}
-        b={{
-          value: prefs.colorPositionShort,
-          fallback: theme.positionShort,
-          onChange: (v) => set({ colorPositionShort: v }),
-        }}
-      />
-      <ColorRow
-        label="Pending orders"
-        value={prefs.colorOrderLine}
-        fallback={theme.orderLine}
-        onChange={(v) => set({ colorOrderLine: v })}
-      />
-      <ColorRow
-        label="Take profit"
-        value={prefs.colorTpLine}
-        fallback={theme.tpLine}
-        onChange={(v) => set({ colorTpLine: v })}
-      />
-      <ColorRow
-        label="Stop loss"
-        value={prefs.colorSlLine}
-        fallback={theme.slLine}
-        onChange={(v) => set({ colorSlLine: v })}
-      />
+      <TvRow label="Previous day close">
+        <TvSelect
+          value={prefs.showPrevDayCloseLine ? "both" : "hidden"}
+          options={[
+            { value: "hidden", label: "Hidden" },
+            { value: "both", label: "Value, line" },
+          ]}
+          onChange={(v) => set({ showPrevDayCloseLine: v !== "hidden" })}
+          className="w-40"
+        />
+        <TvColorBox
+          title="Previous day close color"
+          value={prefs.colorPrevDayCloseLine}
+          fallback="#94a3b8"
+          disabled={!prefs.showPrevDayCloseLine}
+          onChange={(v) => set({ colorPrevDayCloseLine: v })}
+        />
+      </TvRow>
 
-      <SectionTitle>Alert Lines</SectionTitle>
-      <ToggleRow
-        label="Show alert lines"
-        hint="Draw active price alerts directly on the chart"
-        checked={prefs.showAlertLines}
-        onChange={(v) => set({ showAlertLines: v })}
-      />
-      <ColorRow
-        label="Alert line color"
-        value={prefs.colorAlertLine}
-        fallback="#f59e0b"
-        disabled={!prefs.showAlertLines}
-        onChange={(v) => set({ colorAlertLine: v })}
-      />
-      <SelectRow
-        label="Alert line style"
-        value={prefs.alertLineStyle}
-        options={LINE_STYLE_OPTIONS}
-        disabled={!prefs.showAlertLines}
-        onChange={(v) => set({ alertLineStyle: v })}
-      />
+      <TvRow label="Indicators and financials">
+        <TvSelect
+          value={prefs.showIndicatorPriceLabels ? "value" : "hidden"}
+          options={[
+            { value: "hidden", label: "Hidden" },
+            { value: "value", label: "Value" },
+          ]}
+          onChange={(v) => set({ showIndicatorPriceLabels: v === "value" })}
+          className="w-40"
+        />
+      </TvRow>
 
-      <SectionTitle>Time &amp; Date</SectionTitle>
-      <SelectRow
-        label="Timezone"
-        hint="Formats time axis and crosshair timestamps"
-        value={prefs.timezone || "local"}
-        options={TIMEZONE_OPTIONS}
-        onChange={(v) => set({ timezone: v })}
-      />
-      <SelectRow
-        label="Time format"
-        value={prefs.timeFormat}
-        options={TIME_FORMAT_OPTIONS}
-        onChange={(v) => set({ timeFormat: v })}
-      />
-      <SelectRow
-        label="Date format"
-        value={prefs.dateFormat}
-        options={DATE_FORMAT_OPTIONS}
-        onChange={(v) => set({ dateFormat: v })}
-      />
+      <TvRow label="High and low">
+        <TvSelect
+          value={prefs.showHighLowLines ? "both" : "hidden"}
+          options={[
+            { value: "hidden", label: "Hidden" },
+            { value: "both", label: "Value, line" },
+          ]}
+          onChange={(v) => set({ showHighLowLines: v !== "hidden" })}
+          className="w-40"
+        />
+      </TvRow>
+
+      <TvRow label="Bid and ask">
+        <TvSelect
+          value={bidAskDisplayValue}
+          options={[
+            { value: "hidden", label: "Hidden" },
+            { value: "both", label: "Value, line" },
+          ]}
+          onChange={(v) => {
+            const on = v !== "hidden";
+            set({ showBidLine: on, showAskLine: on });
+          }}
+          className="w-36"
+        />
+        <TvColorBox
+          title="Bid line color"
+          value={prefs.colorBidLine}
+          fallback={theme.bidLine}
+          disabled={!prefs.showBidLine}
+          onChange={(v) => set({ colorBidLine: v })}
+        />
+        <TvColorBox
+          title="Ask line color"
+          value={prefs.colorAskLine}
+          fallback={theme.askLine}
+          disabled={!prefs.showAskLine}
+          onChange={(v) => set({ colorAskLine: v })}
+        />
+      </TvRow>
+
+      <SectionTitle>Time Scale</SectionTitle>
+      <TvRow label="Time format">
+        <TvSelect
+          value={prefs.timeFormat}
+          options={TIME_FORMAT_OPTIONS}
+          onChange={(v) => set({ timeFormat: v })}
+          className="w-56"
+        />
+      </TvRow>
+      <TvRow label="Date format">
+        <TvSelect
+          value={prefs.dateFormat}
+          options={DATE_FORMAT_OPTIONS}
+          onChange={(v) => set({ dateFormat: v })}
+          className="w-56"
+        />
+      </TvRow>
     </div>
   );
 }

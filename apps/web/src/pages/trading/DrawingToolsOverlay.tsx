@@ -1,22 +1,27 @@
 import {
-  Bell,
+  BellPlus,
+  Bookmark,
+  ChevronDown,
   ChevronsDown,
   ChevronsUp,
   Copy,
+  EyeOff,
   GripVertical,
   Lock,
   LockOpen,
   type LucideIcon,
-  Settings2,
+  MoreHorizontal,
+  PaintBucket,
+  Pencil,
+  Settings,
   Trash2,
   X,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useDragOffset } from "../../hooks/useDragOffset.ts";
 import { FIB_EXT_LEVELS, FIB_LEVELS } from "../../lib/chart-plugins/drawing-tools/resolve.ts";
 import { cn } from "../../lib/utils.ts";
 import {
-  DRAWING_COLORS,
   DRAWING_WIDTHS,
   type DrawingLine,
   type DrawingLineStyle,
@@ -27,180 +32,408 @@ import {
   saveTemplate,
   setTypeDefault,
 } from "./drawingStyles.ts";
+import { TvCheckbox, TvColorBox, TvSelect } from "./settings/SettingsControls.tsx";
+import { TvColorPalettePopover } from "./settings/TvColorPicker.tsx";
 
-// ── Floating toolbar (TradingView-style) shown while a drawing is selected ──
+const LINE_STYLES: Array<{ style: DrawingLineStyle; label: string; dash: string }> = [
+  { style: "solid", label: "Line", dash: "" },
+  { style: "dashed", label: "Dashed line", dash: "6 4" },
+  { style: "dotted", label: "Dotted line", dash: "2 3" },
+];
+
+const FILLABLE = new Set(["rectangle", "ellipse", "triangle", "channel"]);
+
+// ── Floating toolbar (TradingView-style — Screenshots #3 & #4) ──────────────
 
 export interface DrawingToolbarProps {
   drawing: DrawingLine;
+  /** Number of selected drawings (shows multi-select badge & applies bulk edits when > 1). */
+  selectedCount?: number;
+  /** Optional bulk style patch handler applied to all selected drawings when > 1. */
+  onPatchAll?: (patch: Partial<DrawingLine>) => void;
   onUpdate: (d: DrawingLine) => void;
   onClone: () => void;
   onRemove: () => void;
   onOpenSettings: () => void;
+  onAddAlert?: (drawing: DrawingLine) => void;
 }
 
-const LINE_STYLES: Array<{ style: DrawingLineStyle; dash: string }> = [
-  { style: "solid", dash: "" },
-  { style: "dashed", dash: "6 4" },
-  { style: "dotted", dash: "2 3" },
-];
+type ToolbarPopover = null | "templates" | "color" | "fill" | "width" | "style" | "more";
 
-function Divider() {
-  return <div className="h-4 border-l border-border mx-0.5" />;
-}
-
-function IconButton({
-  title,
-  active,
-  onClick,
-  children,
-}: {
-  title: string;
-  active?: boolean;
-  onClick: () => void;
-  children: React.ReactNode;
-}) {
-  return (
-    <button
-      type="button"
-      title={title}
-      onClick={onClick}
-      className={cn(
-        "p-1 rounded hover:bg-secondary",
-        active ? "text-primary bg-primary/15" : "text-muted-foreground",
-      )}
-    >
-      {children}
-    </button>
-  );
-}
-
-function ColorSwatches({ current, onPick }: { current: string; onPick: (color: string) => void }) {
-  return (
-    <div className="flex items-center gap-1">
-      {DRAWING_COLORS.map((c) => (
-        <button
-          key={c}
-          type="button"
-          title={c}
-          onClick={() => onPick(c)}
-          className={cn(
-            "h-4 w-4 rounded-full border",
-            current === c ? "ring-2 ring-primary border-transparent" : "border-border/60",
-          )}
-          style={{ backgroundColor: c }}
-        />
-      ))}
-    </div>
-  );
-}
-
-function WidthButtons({ current, onPick }: { current: number; onPick: (w: number) => void }) {
-  return (
-    <div className="flex items-center gap-0.5">
-      {DRAWING_WIDTHS.map((w) => (
-        <button
-          key={w}
-          type="button"
-          title={`${w}px`}
-          onClick={() => onPick(w)}
-          className={cn(
-            "px-1.5 py-1.5 rounded hover:bg-secondary",
-            current === w ? "bg-primary/15 text-primary" : "text-muted-foreground",
-          )}
-        >
-          <span className="block w-4 rounded-full bg-current" style={{ height: w }} />
-        </button>
-      ))}
-    </div>
-  );
-}
-
-function LineStyleButtons({
-  current,
-  onPick,
-}: {
-  current: DrawingLineStyle;
-  onPick: (s: DrawingLineStyle) => void;
-}) {
-  return (
-    <div className="flex items-center gap-0.5">
-      {LINE_STYLES.map(({ style, dash }) => (
-        <button
-          key={style}
-          type="button"
-          title={style}
-          onClick={() => onPick(style)}
-          className={cn(
-            "px-1 py-1.5 rounded hover:bg-secondary",
-            current === style ? "bg-primary/15 text-primary" : "text-muted-foreground",
-          )}
-        >
-          <svg width="20" height="4" viewBox="0 0 20 4" aria-hidden="true">
-            <line
-              x1="1"
-              y1="2"
-              x2="19"
-              y2="2"
-              stroke="currentColor"
-              strokeWidth="2"
-              strokeDasharray={dash || undefined}
-            />
-          </svg>
-        </button>
-      ))}
-    </div>
-  );
+function ToolbarDivider() {
+  return <div className="mx-0.5 h-4 border-l border-border/70" />;
 }
 
 export function DrawingFloatingToolbar({
   drawing,
+  selectedCount = 1,
+  onPatchAll,
   onUpdate,
   onClone,
   onRemove,
   onOpenSettings,
+  onAddAlert,
 }: DrawingToolbarProps) {
-  const patch = (p: Partial<DrawingLine>) => onUpdate({ ...drawing, ...p });
+  const [openPopover, setOpenPopover] = useState<ToolbarPopover>(null);
+  const [templates, setTemplates] = useState<DrawingTemplate[]>(() => getTemplates());
+  const drag = useDragOffset("kandl_pos_drawing_toolbar");
+  const isMulti = selectedCount > 1;
+  const patch = (p: Partial<DrawingLine>) => {
+    if (isMulti && onPatchAll) {
+      onPatchAll(p);
+      return;
+    }
+    const next = { ...drawing, ...p };
+    onUpdate(next);
+    setTypeDefault(next.type, next);
+  };
+
+  const width = drawing.width ?? 1;
+  const lineStyle = drawing.lineStyle ?? "solid";
+  const currentDash = LINE_STYLES.find((s) => s.style === lineStyle)?.dash ?? "";
+  const isFillable = isMulti || FILLABLE.has(drawing.type);
+  const canAlert = !isMulti && (drawing.type === "horizontal" || drawing.type === "trendline");
+
   return (
-    <div className="absolute top-2 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1 px-2 py-1 rounded-lg bg-card border border-border shadow-xl">
-      <ColorSwatches current={drawing.color} onPick={(color) => patch({ color })} />
-      <Divider />
-      <WidthButtons current={drawing.width ?? 2} onPick={(width) => patch({ width })} />
-      <Divider />
-      <LineStyleButtons
-        current={drawing.lineStyle ?? "solid"}
-        onPick={(lineStyle) => patch({ lineStyle })}
-      />
-      <Divider />
-      <IconButton
+    <div
+      style={drag.style}
+      onMouseDown={(e) => e.stopPropagation()}
+      className="absolute top-3 right-[104px] z-30 flex items-center gap-0.5 rounded-lg border border-border/90 bg-card/95 px-1.5 py-1 shadow-2xl backdrop-blur-md select-none"
+    >
+      {/* Drag grip */}
+      <div
+        onPointerDown={drag.onPointerDown}
+        title="Drag toolbar"
+        className="flex h-7 w-4 cursor-grab items-center justify-center text-muted-foreground/50 hover:text-foreground active:cursor-grabbing"
+      >
+        <GripVertical className="h-3.5 w-3.5" />
+      </div>
+
+      {isMulti && (
+        <span className="mr-0.5 rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-semibold text-primary tabular-nums">
+          {selectedCount} selected
+        </span>
+      )}
+
+      {/* Templates dropdown */}
+      <div className="relative">
+        <button
+          type="button"
+          title="Templates"
+          onClick={() => setOpenPopover((p) => (p === "templates" ? null : "templates"))}
+          className="flex h-7 w-7 items-center justify-center rounded text-muted-foreground hover:bg-secondary hover:text-foreground"
+        >
+          <Bookmark className="h-3.5 w-3.5" />
+        </button>
+        {openPopover === "templates" && (
+          <div className="absolute left-0 top-full mt-1.5 z-50 w-48 rounded-lg border border-border bg-card py-1 shadow-2xl text-xs">
+            <button
+              type="button"
+              onClick={() => {
+                const name = window.prompt("Template name")?.trim();
+                if (name) {
+                  saveTemplate(name, drawing);
+                  setTemplates(getTemplates());
+                }
+                setOpenPopover(null);
+              }}
+              className="flex w-full items-center px-3 py-1.5 text-left hover:bg-secondary"
+            >
+              Save drawing template as…
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setTypeDefault(drawing.type, drawing);
+                setOpenPopover(null);
+              }}
+              className="flex w-full items-center px-3 py-1.5 text-left hover:bg-secondary"
+            >
+              Set as default style
+            </button>
+            {templates.length > 0 && (
+              <>
+                <div className="my-1 border-t border-border" />
+                {templates.map((t) => (
+                  <button
+                    key={t.name}
+                    type="button"
+                    onClick={() => {
+                      patch(t.style);
+                      setOpenPopover(null);
+                    }}
+                    className="flex w-full items-center justify-between px-3 py-1.5 text-left hover:bg-secondary"
+                  >
+                    <span className="truncate">{t.name}</span>
+                  </button>
+                ))}
+              </>
+            )}
+          </div>
+        )}
+      </div>
+
+      <ToolbarDivider />
+
+      {/* Line tool color (Pencil icon + color underline bar, TradingView style) */}
+      <div className="relative">
+        <button
+          type="button"
+          title="Line tool color"
+          onClick={() => setOpenPopover((p) => (p === "color" ? null : "color"))}
+          className={cn(
+            "flex h-7 w-7 flex-col items-center justify-center rounded hover:bg-secondary",
+            openPopover === "color" ? "bg-secondary text-foreground" : "text-muted-foreground",
+          )}
+        >
+          <Pencil className="h-3.5 w-3.5" />
+          <span
+            className="mt-0.5 h-[3px] w-4 rounded-full"
+            style={{ backgroundColor: drawing.color }}
+          />
+        </button>
+        {openPopover === "color" && (
+          <TvColorPalettePopover
+            color={drawing.color}
+            opacity={drawing.opacity ?? 100}
+            onColorChange={(color) => patch({ color })}
+            onOpacityChange={(opacity) => patch({ opacity })}
+            onClose={() => setOpenPopover(null)}
+          />
+        )}
+      </div>
+
+      {/* Fill color (shapes / channels only) */}
+      {isFillable && (
+        <div className="relative">
+          <button
+            type="button"
+            title="Background fill color"
+            onClick={() => setOpenPopover((p) => (p === "fill" ? null : "fill"))}
+            className={cn(
+              "flex h-7 w-7 flex-col items-center justify-center rounded hover:bg-secondary",
+              openPopover === "fill" ? "bg-secondary text-foreground" : "text-muted-foreground",
+            )}
+          >
+            <PaintBucket className="h-3.5 w-3.5" />
+            <span
+              className="mt-0.5 h-[3px] w-4 rounded-full"
+              style={{ backgroundColor: drawing.fillColor ?? drawing.color }}
+            />
+          </button>
+          {openPopover === "fill" && (
+            <TvColorPalettePopover
+              color={drawing.fillColor ?? drawing.color}
+              opacity={Math.round((drawing.fillOpacity ?? 0.14) * 100)}
+              onColorChange={(fillColor) => patch({ fillColor })}
+              onOpacityChange={(op) => patch({ fillOpacity: op / 100 })}
+              onClose={() => setOpenPopover(null)}
+            />
+          )}
+        </div>
+      )}
+
+      {/* Line thickness dropdown (e.g. "— 1px") */}
+      {drawing.type !== "text" && (
+        <div className="relative">
+          <button
+            type="button"
+            title="Line width"
+            onClick={() => setOpenPopover((p) => (p === "width" ? null : "width"))}
+            className={cn(
+              "flex h-7 items-center gap-1.5 rounded px-2 text-xs font-mono hover:bg-secondary",
+              openPopover === "width" ? "bg-secondary text-foreground" : "text-foreground/90",
+            )}
+          >
+            <span className="block w-3.5 rounded-full bg-current" style={{ height: Math.min(4, width) }} />
+            <span>{width}px</span>
+          </button>
+          {openPopover === "width" && (
+            <div className="absolute left-0 top-full mt-1.5 z-50 w-28 rounded-lg border border-border bg-card py-1 shadow-2xl text-xs">
+              {DRAWING_WIDTHS.map((w) => (
+                <button
+                  key={w}
+                  type="button"
+                  onClick={() => {
+                    patch({ width: w });
+                    setOpenPopover(null);
+                  }}
+                  className={cn(
+                    "flex w-full items-center gap-2.5 px-3 py-1.5 hover:bg-secondary",
+                    width === w && "bg-secondary/70 text-primary font-medium",
+                  )}
+                >
+                  <span className="block w-8 rounded-full bg-current" style={{ height: w }} />
+                  <span className="font-mono">{w}px</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Line style dropdown */}
+      {drawing.type !== "text" && (
+        <div className="relative">
+          <button
+            type="button"
+            title="Line style"
+            onClick={() => setOpenPopover((p) => (p === "style" ? null : "style"))}
+            className={cn(
+              "flex h-7 w-8 items-center justify-center rounded hover:bg-secondary",
+              openPopover === "style" ? "bg-secondary text-foreground" : "text-muted-foreground",
+            )}
+          >
+            <svg width="18" height="4" viewBox="0 0 18 4" aria-hidden="true">
+              <line
+                x1="1"
+                y1="2"
+                x2="17"
+                y2="2"
+                stroke="currentColor"
+                strokeWidth="1.75"
+                strokeDasharray={currentDash || undefined}
+              />
+            </svg>
+          </button>
+          {openPopover === "style" && (
+            <div className="absolute left-0 top-full mt-1.5 z-50 w-36 rounded-lg border border-border bg-card py-1 shadow-2xl text-xs">
+              {LINE_STYLES.map(({ style, label, dash }) => (
+                <button
+                  key={style}
+                  type="button"
+                  onClick={() => {
+                    patch({ lineStyle: style });
+                    setOpenPopover(null);
+                  }}
+                  className={cn(
+                    "flex w-full items-center gap-2.5 px-3 py-1.5 hover:bg-secondary",
+                    lineStyle === style && "bg-secondary/70 text-primary font-medium",
+                  )}
+                >
+                  <svg width="22" height="4" viewBox="0 0 22 4" aria-hidden="true">
+                    <line
+                      x1="1"
+                      y1="2"
+                      x2="21"
+                      y2="2"
+                      stroke="currentColor"
+                      strokeWidth="1.75"
+                      strokeDasharray={dash || undefined}
+                    />
+                  </svg>
+                  <span>{label}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      <ToolbarDivider />
+
+      {/* Settings (single drawing only) */}
+      {!isMulti && (
+        <button
+          type="button"
+          title="Settings"
+          onClick={() => {
+            setOpenPopover(null);
+            onOpenSettings();
+          }}
+          className="flex h-7 w-7 items-center justify-center rounded text-muted-foreground hover:bg-secondary hover:text-foreground"
+        >
+          <Settings className="h-3.5 w-3.5" />
+        </button>
+      )}
+
+      {/* Add alert */}
+      {canAlert && (
+        <button
+          type="button"
+          title={drawing.alertEnabled ? "Manage / toggle alert on line" : "Add alert on line"}
+          onClick={() => {
+            setOpenPopover(null);
+            if (onAddAlert) {
+              onAddAlert(drawing);
+            } else {
+              patch({ alertEnabled: !drawing.alertEnabled });
+            }
+          }}
+          className={cn(
+            "flex h-7 w-7 items-center justify-center rounded hover:bg-secondary",
+            drawing.alertEnabled ? "bg-amber-400/15 text-amber-400" : "text-muted-foreground hover:text-foreground",
+          )}
+        >
+          <BellPlus className="h-3.5 w-3.5" />
+        </button>
+      )}
+
+      {/* Lock */}
+      <button
+        type="button"
         title={drawing.locked ? "Unlock" : "Lock"}
-        active={drawing.locked}
         onClick={() => patch({ locked: !drawing.locked })}
+        className={cn(
+          "flex h-7 w-7 items-center justify-center rounded hover:bg-secondary",
+          drawing.locked ? "bg-primary/15 text-primary" : "text-muted-foreground hover:text-foreground",
+        )}
       >
         {drawing.locked ? <Lock className="h-3.5 w-3.5" /> : <LockOpen className="h-3.5 w-3.5" />}
-      </IconButton>
-      {(drawing.type === "horizontal" || drawing.type === "trendline") && (
-        <IconButton
-          title={drawing.alertEnabled ? "Remove price alert" : "Add price alert"}
-          active={drawing.alertEnabled}
-          onClick={() => patch({ alertEnabled: !drawing.alertEnabled })}
-        >
-          <Bell className="h-3.5 w-3.5" />
-        </IconButton>
-      )}
-      <IconButton title="Clone" onClick={onClone}>
-        <Copy className="h-3.5 w-3.5" />
-      </IconButton>
-      <IconButton title="Settings" onClick={onOpenSettings}>
-        <Settings2 className="h-3.5 w-3.5" />
-      </IconButton>
-      <IconButton title="Delete (Del)" onClick={onRemove}>
+      </button>
+
+      {/* Delete */}
+      <button
+        type="button"
+        title={isMulti ? `Remove ${selectedCount} drawings (Del)` : "Remove (Del)"}
+        onClick={onRemove}
+        className="flex h-7 w-7 items-center justify-center rounded text-muted-foreground hover:bg-[#f23645]/10 hover:text-[#f23645]"
+      >
         <Trash2 className="h-3.5 w-3.5" />
-      </IconButton>
+      </button>
+
+      {/* More menu (...) */}
+      <div className="relative">
+        <button
+          type="button"
+          title="More"
+          onClick={() => setOpenPopover((p) => (p === "more" ? null : "more"))}
+          className="flex h-7 w-7 items-center justify-center rounded text-muted-foreground hover:bg-secondary hover:text-foreground"
+        >
+          <MoreHorizontal className="h-3.5 w-3.5" />
+        </button>
+        {openPopover === "more" && (
+          <div className="absolute right-0 top-full mt-1.5 z-50 w-44 rounded-lg border border-border bg-card py-1 shadow-2xl text-xs">
+            <button
+              type="button"
+              onClick={() => {
+                onClone();
+                setOpenPopover(null);
+              }}
+              className="flex w-full items-center gap-2 px-3 py-1.5 hover:bg-secondary"
+            >
+              <Copy className="h-3.5 w-3.5 text-muted-foreground" />
+              <span>Clone</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                patch({ hidden: true });
+                setOpenPopover(null);
+              }}
+              className="flex w-full items-center gap-2 px-3 py-1.5 hover:bg-secondary"
+            >
+              <EyeOff className="h-3.5 w-3.5 text-muted-foreground" />
+              <span>Hide</span>
+            </button>
+          </div>
+        )}
+      </div>
     </div>
   );
 }
 
-// ── Settings dialog (double-click a drawing or gear button) ──────────────────
+// ── TradingView 4-Tab Drawing Settings Dialog (Screenshot #5) ────────────────
 
 export interface DrawingSettingsProps {
   drawing: DrawingLine;
@@ -211,134 +444,23 @@ export interface DrawingSettingsProps {
   onClose: () => void;
 }
 
-function SettingsRow({ label, children }: { label: string; children: React.ReactNode }) {
+type SettingsTab = "style" | "text" | "coordinates" | "visibility";
+
+const SETTINGS_TABS: Array<{ id: SettingsTab; label: string }> = [
+  { id: "style", label: "Style" },
+  { id: "text", label: "Text" },
+  { id: "coordinates", label: "Coordinates" },
+  { id: "visibility", label: "Visibility" },
+];
+
+const FONT_SIZES = [8, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 40, 48];
+
+function DialogRow({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <div className="flex items-center justify-between gap-4">
-      <span className="text-xs text-muted-foreground">{label}</span>
-      {children}
+    <div className="grid grid-cols-[120px_1fr] items-center gap-3 py-1.5">
+      <span className="text-[12.5px] text-foreground">{label}</span>
+      <div className="flex items-center gap-2">{children}</div>
     </div>
-  );
-}
-
-function ExtendToggles({
-  drawing,
-  patch,
-}: {
-  drawing: DrawingLine;
-  patch: (p: Partial<DrawingLine>) => void;
-}) {
-  return (
-    <SettingsRow label="Extend">
-      <div className="flex items-center gap-3 text-xs">
-        <label className="flex items-center gap-1.5 cursor-pointer">
-          <input
-            type="checkbox"
-            checked={drawing.extendLeft ?? false}
-            onChange={(e) => patch({ extendLeft: e.target.checked })}
-          />
-          Left
-        </label>
-        <label className="flex items-center gap-1.5 cursor-pointer">
-          <input
-            type="checkbox"
-            checked={drawing.extendRight ?? false}
-            onChange={(e) => patch({ extendRight: e.target.checked })}
-          />
-          Right
-        </label>
-      </div>
-    </SettingsRow>
-  );
-}
-
-const FILLABLE = new Set(["rectangle", "ellipse", "triangle", "channel"]);
-
-function FillControls({
-  drawing,
-  patch,
-}: {
-  drawing: DrawingLine;
-  patch: (p: Partial<DrawingLine>) => void;
-}) {
-  return (
-    <SettingsRow label="Fill">
-      <div className="flex items-center gap-2">
-        <input
-          type="color"
-          value={drawing.fillColor ?? drawing.color}
-          onChange={(e) => patch({ fillColor: e.target.value })}
-          className="h-6 w-8 cursor-pointer bg-transparent border-0 p-0"
-        />
-        <input
-          type="range"
-          min={0}
-          max={1}
-          step={0.05}
-          value={drawing.fillOpacity ?? 0.14}
-          onChange={(e) => patch({ fillOpacity: Number.parseFloat(e.target.value) })}
-          className="w-20"
-        />
-      </div>
-    </SettingsRow>
-  );
-}
-
-function ArrowheadToggles({
-  drawing,
-  patch,
-}: {
-  drawing: DrawingLine;
-  patch: (p: Partial<DrawingLine>) => void;
-}) {
-  return (
-    <SettingsRow label="Arrows">
-      <div className="flex items-center gap-3 text-xs">
-        <label className="flex items-center gap-1.5 cursor-pointer">
-          <input
-            type="checkbox"
-            checked={drawing.arrowStart ?? false}
-            onChange={(e) => patch({ arrowStart: e.target.checked })}
-          />
-          Start
-        </label>
-        <label className="flex items-center gap-1.5 cursor-pointer">
-          <input
-            type="checkbox"
-            checked={drawing.arrowEnd ?? false}
-            onChange={(e) => patch({ arrowEnd: e.target.checked })}
-          />
-          End
-        </label>
-      </div>
-    </SettingsRow>
-  );
-}
-
-// Comma-separated custom fibonacci levels (commits on blur).
-function FibLevelsRow({
-  drawing,
-  patch,
-}: {
-  drawing: DrawingLine;
-  patch: (p: Partial<DrawingLine>) => void;
-}) {
-  const defaults = drawing.type === "fibextension" ? FIB_EXT_LEVELS : FIB_LEVELS;
-  const current = drawing.fibLevels ?? [...defaults];
-  return (
-    <SettingsRow label="Levels">
-      <input
-        type="text"
-        defaultValue={current.join(", ")}
-        onBlur={(e) => {
-          const levels = e.target.value
-            .split(",")
-            .map((s) => Number.parseFloat(s.trim()))
-            .filter((n) => Number.isFinite(n));
-          if (levels.length > 0) patch({ fibLevels: levels });
-        }}
-        className="bg-secondary text-xs rounded px-1.5 py-1 border border-border w-36"
-      />
-    </SettingsRow>
   );
 }
 
@@ -352,7 +474,7 @@ function NumRow({
   onChange: (v: number) => void;
 }) {
   return (
-    <SettingsRow label={label}>
+    <DialogRow label={label}>
       <input
         type="number"
         step="any"
@@ -361,396 +483,460 @@ function NumRow({
           const v = Number.parseFloat(e.target.value);
           if (Number.isFinite(v)) onChange(v);
         }}
-        className="bg-secondary text-xs rounded px-1.5 py-1 border border-border w-28 text-right"
+        className="h-7 w-36 rounded-md border border-border bg-background/80 px-2.5 text-right font-mono text-xs text-foreground focus:border-primary focus:outline-none"
       />
-    </SettingsRow>
+    </DialogRow>
   );
 }
 
-// Precise numeric coordinate entry (TradingView "Coordinates" tab).
-function CoordinateInputs({
-  drawing,
-  patch,
-}: {
-  drawing: DrawingLine;
-  patch: (p: Partial<DrawingLine>) => void;
-}) {
-  const isPos = drawing.type === "position";
-  return (
-    <>
-      <NumRow
-        label={isPos ? "Entry" : "Price"}
-        value={drawing.price}
-        onChange={(price) => patch({ price })}
-      />
-      {drawing.price2 != null && !isPos && (
-        <NumRow label="Price 2" value={drawing.price2} onChange={(price2) => patch({ price2 })} />
-      )}
-      {isPos && (
-        <NumRow
-          label="Stop"
-          value={drawing.stopPrice}
-          onChange={(stopPrice) => patch({ stopPrice })}
-        />
-      )}
-      {isPos && (
-        <NumRow
-          label="Target"
-          value={drawing.targetPrice}
-          onChange={(targetPrice) => patch({ targetPrice })}
-        />
-      )}
-      {isPos && (
-        <NumRow
-          label="Risk %"
-          value={drawing.riskPct ?? 1}
-          onChange={(riskPct) => patch({ riskPct })}
-        />
-      )}
-    </>
-  );
+export function DrawingSettingsDialog(props: DrawingSettingsProps) {
+  return <DrawingSettingsDialogInner key={props.drawing.id} {...props} />;
 }
 
-const FONT_SIZES = [8, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 40, 48];
-
-function TextFormatBar({
-  drawing,
-  patch,
-}: {
-  drawing: DrawingLine;
-  patch: (p: Partial<DrawingLine>) => void;
-}) {
-  const toggle =
-    "h-7 w-7 rounded border border-border flex items-center justify-center text-sm hover:bg-secondary";
-  const on = "bg-primary/20 text-primary border-primary/40";
-  return (
-    <div className="flex items-center gap-1.5">
-      <input
-        type="color"
-        value={drawing.color}
-        onChange={(e) => patch({ color: e.target.value })}
-        title="Text color"
-        className="h-7 w-9 cursor-pointer rounded bg-transparent border border-border p-0.5"
-      />
-      <select
-        value={drawing.fontSize ?? 14}
-        onChange={(e) => patch({ fontSize: Number.parseInt(e.target.value, 10) })}
-        className="h-7 rounded border border-border bg-secondary px-1.5 text-xs"
-        title="Font size"
-      >
-        {FONT_SIZES.map((s) => (
-          <option key={s} value={s}>
-            {s}
-          </option>
-        ))}
-      </select>
-      <button
-        type="button"
-        title="Bold"
-        onClick={() => patch({ bold: !drawing.bold })}
-        className={cn(toggle, "font-bold", drawing.bold && on)}
-      >
-        B
-      </button>
-      <button
-        type="button"
-        title="Italic"
-        onClick={() => patch({ italic: !drawing.italic })}
-        className={cn(toggle, "italic font-serif", drawing.italic && on)}
-      >
-        I
-      </button>
-    </div>
-  );
-}
-
-function TextToggleRow({
-  label,
-  enabled,
-  color,
-  fallback,
-  onToggle,
-  onColor,
-}: {
-  label: string;
-  enabled: boolean;
-  color: string;
-  fallback: string;
-  onToggle: (v: boolean) => void;
-  onColor: (c: string) => void;
-}) {
-  return (
-    <div className="flex items-center gap-2">
-      <label className="flex flex-1 items-center gap-2 text-xs cursor-pointer">
-        <input type="checkbox" checked={enabled} onChange={(e) => onToggle(e.target.checked)} />
-        {label}
-      </label>
-      <input
-        type="color"
-        value={color || fallback}
-        onChange={(e) => onColor(e.target.value)}
-        className="h-6 w-8 cursor-pointer rounded bg-transparent border border-border p-0.5"
-      />
-    </div>
-  );
-}
-
-// TradingView-style text editor: large multi-line input plus rich styling.
-function TextSettings({
-  drawing,
-  patch,
-}: {
-  drawing: DrawingLine;
-  patch: (p: Partial<DrawingLine>) => void;
-}) {
-  return (
-    <div className="space-y-2.5">
-      <TextFormatBar drawing={drawing} patch={patch} />
-      <textarea
-        value={drawing.text ?? ""}
-        onChange={(e) => patch({ text: e.target.value })}
-        placeholder="Text"
-        rows={5}
-        style={{
-          fontWeight: drawing.bold ? 700 : 400,
-          fontStyle: drawing.italic ? "italic" : "normal",
-        }}
-        className="min-h-[120px] w-full resize-y rounded-md border border-border bg-secondary px-2.5 py-2 text-sm leading-relaxed focus:outline-none focus:ring-1 focus:ring-primary/40"
-      />
-      <TextToggleRow
-        label="Background"
-        enabled={Boolean(drawing.textBg)}
-        color={drawing.textBgColor ?? ""}
-        fallback="#1e222d"
-        onToggle={(textBg) => patch({ textBg })}
-        onColor={(textBgColor) => patch({ textBgColor, textBg: true })}
-      />
-      <TextToggleRow
-        label="Border"
-        enabled={Boolean(drawing.textBorder)}
-        color={drawing.textBorderColor ?? ""}
-        fallback={drawing.color}
-        onToggle={(textBorder) => patch({ textBorder })}
-        onColor={(textBorderColor) => patch({ textBorderColor, textBorder: true })}
-      />
-    </div>
-  );
-}
-
-// Line/shape style controls (everything except text drawings).
-function LineStyleSection({
-  drawing,
-  patch,
-}: {
-  drawing: DrawingLine;
-  patch: (p: Partial<DrawingLine>) => void;
-}) {
-  return (
-    <>
-      <SettingsRow label="Color">
-        <input
-          type="color"
-          value={drawing.color}
-          onChange={(e) => patch({ color: e.target.value })}
-          className="h-6 w-10 cursor-pointer bg-transparent border-0 p-0"
-        />
-      </SettingsRow>
-      <SettingsRow label="Width">
-        <WidthButtons current={drawing.width ?? 2} onPick={(width) => patch({ width })} />
-      </SettingsRow>
-      <SettingsRow label="Style">
-        <LineStyleButtons
-          current={drawing.lineStyle ?? "solid"}
-          onPick={(lineStyle) => patch({ lineStyle })}
-        />
-      </SettingsRow>
-      {drawing.type === "trendline" && <ExtendToggles drawing={drawing} patch={patch} />}
-      {(drawing.type === "trendline" || drawing.type === "arrow") && (
-        <ArrowheadToggles drawing={drawing} patch={patch} />
-      )}
-      {FILLABLE.has(drawing.type) && <FillControls drawing={drawing} patch={patch} />}
-      {(drawing.type === "fibonacci" || drawing.type === "fibextension") && (
-        <FibLevelsRow drawing={drawing} patch={patch} />
-      )}
-    </>
-  );
-}
-
-// Save the drawing's look as the per-type default (new drawings inherit it) or
-// as a named template that can be re-applied to any drawing.
-function StyleTools({
-  drawing,
-  patch,
-}: {
-  drawing: DrawingLine;
-  patch: (p: Partial<DrawingLine>) => void;
-}) {
-  const [templates, setTemplates] = useState<DrawingTemplate[]>(() => getTemplates());
-  const btn = "px-2 py-1 rounded text-xs bg-secondary hover:bg-secondary/70";
-  return (
-    <div className="space-y-2 pt-1 border-t border-border/60">
-      <div className="flex items-center gap-2">
-        <button type="button" className={btn} onClick={() => setTypeDefault(drawing.type, drawing)}>
-          Set as default
-        </button>
-        <button
-          type="button"
-          className={btn}
-          onClick={() => {
-            const name = window.prompt("Template name")?.trim();
-            if (name) {
-              saveTemplate(name, drawing);
-              setTemplates(getTemplates());
-            }
-          }}
-        >
-          Save template
-        </button>
-      </div>
-      {templates.length > 0 && (
-        <SettingsRow label="Template">
-          <select
-            value=""
-            onChange={(e) => {
-              const t = templates.find((x) => x.name === e.target.value);
-              if (t) patch(t.style);
-            }}
-            className="bg-secondary text-xs rounded px-1.5 py-1 border border-border"
-          >
-            <option value="">Apply…</option>
-            {templates.map((t) => (
-              <option key={t.name} value={t.name}>
-                {t.name}
-              </option>
-            ))}
-          </select>
-        </SettingsRow>
-      )}
-    </div>
-  );
-}
-
-type SettingsTab = "style" | "coordinates" | "visibility";
-
-const SETTINGS_TABS: Array<{ id: SettingsTab; label: string }> = [
-  { id: "style", label: "Style" },
-  { id: "coordinates", label: "Coordinates" },
-  { id: "visibility", label: "Visibility" },
-];
-
-export function DrawingSettingsDialog({
+function DrawingSettingsDialogInner({
   drawing,
   currentTf,
   onUpdate,
-  onRemove,
   onClose,
 }: DrawingSettingsProps) {
-  const patch = (p: Partial<DrawingLine>) => onUpdate({ ...drawing, ...p });
-  const drag = useDragOffset();
-  const isText = drawing.type === "text";
-  const [tab, setTab] = useState<SettingsTab>("style");
+  const [snapshot] = useState<DrawingLine>(() => ({ ...drawing }));
+  const [tab, setTab] = useState<SettingsTab>(drawing.type === "text" ? "text" : "style");
+  const [templateMenuOpen, setTemplateMenuOpen] = useState(false);
+  const [templates, setTemplates] = useState<DrawingTemplate[]>(() => getTemplates());
+  const drag = useDragOffset("kandl_pos_drawing_settings");
+  const patch = (p: Partial<DrawingLine>) => {
+    const next = { ...drawing, ...p };
+    onUpdate(next);
+    setTypeDefault(next.type, next);
+  };
+
+  const isTrend = drawing.type === "trendline";
+  const isPos = drawing.type === "position";
+  const isFillable = FILLABLE.has(drawing.type);
+
+  const extendMode =
+    drawing.extendLeft && drawing.extendRight
+      ? "both"
+      : drawing.extendLeft
+        ? "left"
+        : drawing.extendRight
+          ? "right"
+          : "none";
+
+  const handleCancel = () => {
+    onUpdate(snapshot);
+    onClose();
+  };
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        onUpdate(snapshot);
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [snapshot, onUpdate, onClose]);
+
+  const title =
+    drawing.type === "trendline"
+      ? "Trendline"
+      : drawing.type.replace(/-/g, " ").replace(/^\w/, (c) => c.toUpperCase());
 
   return (
-    <div className="absolute inset-0 z-30 flex items-center justify-center bg-black/40">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-[1px]"
+      onClick={handleCancel}
+    >
       <div
-        className={cn(
-          "rounded-lg bg-card border border-border shadow-2xl",
-          isText ? "w-[340px]" : "w-72",
-        )}
+        role="dialog"
+        aria-label={`${title} settings`}
+        className="flex w-[390px] max-w-[94vw] flex-col rounded-xl border border-border/90 bg-card shadow-2xl"
         style={drag.style}
+        onClick={(e) => e.stopPropagation()}
       >
-        {/* Title bar — draggable, like TradingView's object settings window */}
+        {/* Header */}
         <div
           onPointerDown={drag.onPointerDown}
-          className="flex cursor-grab select-none items-center justify-between border-b border-border px-3 py-2 active:cursor-grabbing"
+          className="flex cursor-grab select-none items-center justify-between px-5 pt-4 pb-2 active:cursor-grabbing"
         >
-          <span className="flex items-center gap-1.5 text-sm font-semibold capitalize">
-            <GripVertical className="h-3.5 w-3.5 text-muted-foreground/60" />
-            {drawing.type.replace(/-/g, " ")} settings
-          </span>
+          <div className="flex items-center gap-2">
+            <span className="text-[16px] font-semibold tracking-tight text-foreground">{title}</span>
+            <Pencil className="h-3.5 w-3.5 text-muted-foreground/60" />
+          </div>
           <button
             type="button"
-            onClick={onClose}
+            onClick={handleCancel}
             aria-label="Close"
-            className="rounded p-1 text-muted-foreground hover:bg-secondary"
+            className="rounded-md p-1 text-muted-foreground hover:bg-secondary hover:text-foreground"
           >
-            <X className="h-3.5 w-3.5" />
+            <X className="h-4 w-4" />
           </button>
         </div>
 
-        {/* Tabs — Style / Coordinates / Visibility, matching TradingView */}
-        <div role="tablist" className="flex gap-0.5 border-b border-border px-2 pt-1.5">
-          {SETTINGS_TABS.map((t) => (
-            <button
-              key={t.id}
-              type="button"
-              role="tab"
-              aria-selected={tab === t.id}
-              onClick={() => setTab(t.id)}
-              className={cn(
-                "rounded-t px-2.5 py-1.5 text-xs font-medium transition-colors",
-                tab === t.id
-                  ? "bg-secondary text-foreground"
-                  : "text-muted-foreground hover:text-foreground",
-              )}
-            >
-              {t.label}
-            </button>
-          ))}
+        {/* TradingView 4-Tab Bar (Style | Text | Coordinates | Visibility) */}
+        <div role="tablist" className="flex gap-5 border-b border-border/80 px-5">
+          {SETTINGS_TABS.map((t) => {
+            const active = tab === t.id;
+            return (
+              <button
+                key={t.id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setTab(t.id)}
+                className={cn(
+                  "relative pb-2.5 pt-1 text-[12.5px] font-medium transition-colors",
+                  active
+                    ? "text-foreground after:absolute after:inset-x-0 after:bottom-0 after:h-[2px] after:bg-foreground"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                {t.label}
+              </button>
+            );
+          })}
         </div>
 
-        <div className="space-y-2.5 px-3 py-3">
-          {tab === "style" &&
-            (isText ? (
-              <TextSettings drawing={drawing} patch={patch} />
-            ) : (
-              <LineStyleSection drawing={drawing} patch={patch} />
-            ))}
+        {/* Tab Body */}
+        <div className="max-h-[380px] overflow-y-auto px-5 py-4 space-y-1">
+          {tab === "style" && (
+            <>
+              <DialogRow label="Line">
+                <TvColorBox
+                  title="Line color"
+                  value={drawing.color}
+                  fallback="#2962ff"
+                  onChange={(color) => patch({ color })}
+                />
+                <TvSelect
+                  value={String(drawing.width ?? 1)}
+                  options={DRAWING_WIDTHS.map((w) => ({ value: String(w), label: `${w}px` }))}
+                  onChange={(v) => patch({ width: Number(v) })}
+                  className="min-w-0 w-18"
+                />
+                <TvSelect
+                  value={drawing.lineStyle ?? "solid"}
+                  options={LINE_STYLES.map((s) => ({ value: s.style, label: s.label }))}
+                  onChange={(v) => patch({ lineStyle: v })}
+                  className="min-w-0 flex-1"
+                />
+              </DialogRow>
 
-          {tab === "coordinates" && <CoordinateInputs drawing={drawing} patch={patch} />}
+              {(isTrend || drawing.type === "arrow") && (
+                <DialogRow label="Ends">
+                  <TvSelect
+                    value={drawing.arrowStart ? "arrow" : "normal"}
+                    options={[
+                      { value: "normal", label: "Normal" },
+                      { value: "arrow", label: "Arrow" },
+                    ]}
+                    onChange={(v) => patch({ arrowStart: v === "arrow" })}
+                    className="min-w-0 flex-1"
+                  />
+                  <TvSelect
+                    value={drawing.arrowEnd ? "arrow" : "normal"}
+                    options={[
+                      { value: "normal", label: "Normal" },
+                      { value: "arrow", label: "Arrow" },
+                    ]}
+                    onChange={(v) => patch({ arrowEnd: v === "arrow" })}
+                    className="min-w-0 flex-1"
+                  />
+                </DialogRow>
+              )}
+
+              {isTrend && (
+                <>
+                  <DialogRow label="Extend">
+                    <TvSelect
+                      value={extendMode}
+                      options={[
+                        { value: "none", label: "Don't extend" },
+                        { value: "left", label: "Extend left" },
+                        { value: "right", label: "Extend right" },
+                        { value: "both", label: "Extend both" },
+                      ]}
+                      onChange={(v) =>
+                        patch({
+                          extendLeft: v === "left" || v === "both",
+                          extendRight: v === "right" || v === "both",
+                        })
+                      }
+                      className="w-full"
+                    />
+                  </DialogRow>
+
+                  <TvCheckbox
+                    label="Middle point"
+                    checked={Boolean(drawing.showMidpoint)}
+                    onChange={(showMidpoint) => patch({ showMidpoint })}
+                  />
+                  <TvCheckbox
+                    label="Price labels"
+                    checked={Boolean(drawing.showPriceLabels)}
+                    onChange={(showPriceLabels) => patch({ showPriceLabels })}
+                  />
+
+                  <div className="pt-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/70">
+                    Info
+                  </div>
+                  <DialogRow label="Stats">
+                    <TvSelect
+                      value={drawing.showStats ? "show" : "hidden"}
+                      options={[
+                        { value: "hidden", label: "Hidden" },
+                        { value: "show", label: "Price, bars & angle" },
+                      ]}
+                      onChange={(v) => patch({ showStats: v === "show" })}
+                      className="w-full"
+                    />
+                  </DialogRow>
+                  <DialogRow label="Stats position">
+                    <TvSelect
+                      value={drawing.statsPosition ?? "right"}
+                      disabled={!drawing.showStats}
+                      options={[
+                        { value: "left", label: "Left" },
+                        { value: "center", label: "Center" },
+                        { value: "right", label: "Right" },
+                      ]}
+                      onChange={(v) => patch({ statsPosition: v })}
+                      className="w-full"
+                    />
+                  </DialogRow>
+                  <TvCheckbox
+                    label="Always show stats"
+                    disabled={!drawing.showStats}
+                    checked={Boolean(drawing.alwaysShowStats)}
+                    onChange={(alwaysShowStats) => patch({ alwaysShowStats })}
+                  />
+                </>
+              )}
+
+              {isFillable && (
+                <DialogRow label="Background">
+                  <TvColorBox
+                    title="Fill color"
+                    value={drawing.fillColor ?? drawing.color}
+                    fallback={drawing.color}
+                    onChange={(fillColor) => patch({ fillColor })}
+                  />
+                  <input
+                    type="range"
+                    min={0}
+                    max={100}
+                    value={Math.round((drawing.fillOpacity ?? 0.14) * 100)}
+                    onChange={(e) => patch({ fillOpacity: Number(e.target.value) / 100 })}
+                    className="h-1.5 flex-1 cursor-pointer accent-primary"
+                  />
+                  <span className="w-9 text-right font-mono text-[11px] text-muted-foreground">
+                    {Math.round((drawing.fillOpacity ?? 0.14) * 100)}%
+                  </span>
+                </DialogRow>
+              )}
+
+              {(drawing.type === "fibonacci" || drawing.type === "fibextension") && (
+                <DialogRow label="Fib levels">
+                  <input
+                    type="text"
+                    defaultValue={(
+                      drawing.fibLevels ??
+                      [...(drawing.type === "fibextension" ? FIB_EXT_LEVELS : FIB_LEVELS)]
+                    ).join(", ")}
+                    onBlur={(e) => {
+                      const levels = e.target.value
+                        .split(",")
+                        .map((s) => Number.parseFloat(s.trim()))
+                        .filter((n) => Number.isFinite(n));
+                      if (levels.length > 0) patch({ fibLevels: levels });
+                    }}
+                    className="h-7 w-full rounded-md border border-border bg-background/80 px-2 text-xs text-foreground"
+                  />
+                </DialogRow>
+              )}
+            </>
+          )}
+
+          {tab === "text" && (
+            <div className="space-y-3">
+              <div className="flex items-center gap-2">
+                <TvColorBox
+                  title="Text color"
+                  value={drawing.color}
+                  fallback="#ffffff"
+                  onChange={(color) => patch({ color })}
+                />
+                <TvSelect
+                  value={String(drawing.fontSize ?? 14)}
+                  options={FONT_SIZES.map((s) => ({ value: String(s), label: `${s}` }))}
+                  onChange={(v) => patch({ fontSize: Number(v) })}
+                  className="min-w-0 w-18"
+                />
+                <button
+                  type="button"
+                  onClick={() => patch({ bold: !drawing.bold })}
+                  className={cn(
+                    "h-7 w-7 rounded-md border border-border text-xs font-bold",
+                    drawing.bold ? "bg-primary/20 text-primary border-primary/50" : "hover:bg-secondary",
+                  )}
+                >
+                  B
+                </button>
+                <button
+                  type="button"
+                  onClick={() => patch({ italic: !drawing.italic })}
+                  className={cn(
+                    "h-7 w-7 rounded-md border border-border font-serif text-xs italic",
+                    drawing.italic ? "bg-primary/20 text-primary border-primary/50" : "hover:bg-secondary",
+                  )}
+                >
+                  I
+                </button>
+              </div>
+              <textarea
+                value={drawing.text ?? ""}
+                onChange={(e) => patch({ text: e.target.value })}
+                placeholder="Add text label…"
+                rows={4}
+                className="w-full resize-y rounded-md border border-border bg-background/80 px-3 py-2 text-xs text-foreground focus:border-primary focus:outline-none"
+              />
+            </div>
+          )}
+
+          {tab === "coordinates" && (
+            <>
+              <NumRow
+                label={isPos ? "Entry price" : "#1 (Price)"}
+                value={drawing.price}
+                onChange={(price) => patch({ price })}
+              />
+              {drawing.price2 != null && !isPos && (
+                <NumRow
+                  label="#2 (Price)"
+                  value={drawing.price2}
+                  onChange={(price2) => patch({ price2 })}
+                />
+              )}
+              {isPos && (
+                <>
+                  <NumRow
+                    label="Stop price"
+                    value={drawing.stopPrice}
+                    onChange={(stopPrice) => patch({ stopPrice })}
+                  />
+                  <NumRow
+                    label="Target price"
+                    value={drawing.targetPrice}
+                    onChange={(targetPrice) => patch({ targetPrice })}
+                  />
+                  <NumRow
+                    label="Risk %"
+                    value={drawing.riskPct ?? 1}
+                    onChange={(riskPct) => patch({ riskPct })}
+                  />
+                </>
+              )}
+            </>
+          )}
 
           {tab === "visibility" && (
-            <>
-              <SettingsRow label="Timeframes">
-                <select
-                  value={drawing.visibility === "tf" ? "tf" : "all"}
-                  onChange={(e) =>
-                    patch(
-                      e.target.value === "tf"
-                        ? { visibility: "tf", createdTf: drawing.createdTf ?? currentTf }
-                        : { visibility: "all" },
-                    )
-                  }
-                  className="rounded border border-border bg-secondary px-1.5 py-1 text-xs"
-                >
-                  <option value="all">All timeframes</option>
-                  <option value="tf">Only {drawing.createdTf ?? currentTf}</option>
-                </select>
-              </SettingsRow>
-              <StyleTools drawing={drawing} patch={patch} />
-            </>
+            <DialogRow label="Timeframes">
+              <TvSelect
+                value={drawing.visibility === "tf" ? "tf" : "all"}
+                options={[
+                  { value: "all", label: "All timeframes" },
+                  { value: "tf", label: `Only ${drawing.createdTf ?? currentTf}` },
+                ]}
+                onChange={(v) =>
+                  patch(
+                    v === "tf"
+                      ? { visibility: "tf", createdTf: drawing.createdTf ?? currentTf }
+                      : { visibility: "all" },
+                  )
+                }
+                className="w-full"
+              />
+            </DialogRow>
           )}
         </div>
 
-        <div className="flex items-center justify-between border-t border-border px-3 py-2">
-          <button
-            type="button"
-            onClick={() => {
-              onRemove();
-              onClose();
-            }}
-            className="flex items-center gap-1.5 rounded px-2 py-1 text-xs text-[#f23645] hover:bg-[#f23645]/10"
-          >
-            <Trash2 className="h-3 w-3" />
-            Delete
-          </button>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded bg-primary px-3 py-1 text-xs text-primary-foreground hover:opacity-90"
-          >
-            OK
-          </button>
+        {/* Footer: Template ▾ (left) | Cancel + Ok (right) */}
+        <div className="flex items-center justify-between border-t border-border/80 px-5 py-3">
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setTemplateMenuOpen((v) => !v)}
+              className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border px-3 text-xs font-medium text-foreground hover:bg-secondary"
+            >
+              <span>Template</span>
+              <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
+            </button>
+            {templateMenuOpen && (
+              <div className="absolute left-0 bottom-full mb-1.5 z-50 w-48 rounded-lg border border-border bg-card py-1 shadow-2xl text-xs">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const name = window.prompt("Template name")?.trim();
+                    if (name) {
+                      saveTemplate(name, drawing);
+                      setTemplates(getTemplates());
+                    }
+                    setTemplateMenuOpen(false);
+                  }}
+                  className="flex w-full items-center px-3 py-1.5 text-left hover:bg-secondary"
+                >
+                  Save as…
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTypeDefault(drawing.type, drawing);
+                    setTemplateMenuOpen(false);
+                  }}
+                  className="flex w-full items-center px-3 py-1.5 text-left hover:bg-secondary"
+                >
+                  Set as default
+                </button>
+                {templates.length > 0 && (
+                  <>
+                    <div className="my-1 border-t border-border" />
+                    {templates.map((t) => (
+                      <button
+                        key={t.name}
+                        type="button"
+                        onClick={() => {
+                          patch(t.style);
+                          setTemplateMenuOpen(false);
+                        }}
+                        className="flex w-full items-center px-3 py-1.5 text-left hover:bg-secondary"
+                      >
+                        {t.name}
+                      </button>
+                    ))}
+                  </>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleCancel}
+              className="h-8 rounded-md border border-border px-4 text-xs font-medium text-foreground hover:bg-secondary"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              className="h-8 rounded-md bg-foreground px-5 text-xs font-semibold text-background hover:opacity-90"
+            >
+              Ok
+            </button>
+          </div>
         </div>
       </div>
     </div>
@@ -827,8 +1013,8 @@ export function DrawingContextMenu({
         className="fixed z-40 w-44 rounded-md bg-card border border-border shadow-2xl py-1"
         style={{ left: x, top: y }}
       >
-        <MenuItem icon={Settings2} label="Settings" onClick={act(onSettings)} />
-        <MenuItem icon={Copy} label="Duplicate" onClick={act(onDuplicate)} />
+        <MenuItem icon={Settings} label="Settings…" onClick={act(onSettings)} />
+        <MenuItem icon={Copy} label="Clone" onClick={act(onDuplicate)} />
         <MenuItem
           icon={ChevronsUp}
           label="Bring to front"
@@ -842,13 +1028,13 @@ export function DrawingContextMenu({
         />
         {canAlert && (
           <MenuItem
-            icon={Bell}
+            icon={BellPlus}
             label={drawing.alertEnabled ? "Remove alert" : "Add alert"}
             onClick={act(onToggleAlert)}
           />
         )}
         <div className="my-1 border-t border-border/60" />
-        <MenuItem icon={Trash2} label="Delete" danger onClick={act(onRemove)} />
+        <MenuItem icon={Trash2} label="Remove" danger onClick={act(onRemove)} />
       </div>
     </>
   );

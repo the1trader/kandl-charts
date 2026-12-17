@@ -8,6 +8,7 @@ import {
   useChartPreferences,
 } from "../../hooks/useChartPreferences.ts";
 import type { IndicatorType } from "../../lib/indicators.ts";
+import { usePlanState } from "../../lib/planLimits.ts";
 import { cn } from "../../lib/utils.ts";
 import {
   type ChartTemplate,
@@ -245,6 +246,7 @@ function TemplateList({
 export function ChartTemplatesMenu(props: ChartTemplatesMenuProps) {
   const { activeIndicators, onSetIndicators, activePlugins, onSetPlugins } = props;
   const prefs = useChartPreferences();
+  const plan = usePlanState();
   const { templates, save, remove } = useChartTemplates();
   const [open, setOpen] = useState(false);
   const [manageMode, setManageMode] = useState(false);
@@ -272,6 +274,14 @@ export function ChartTemplatesMenu(props: ChartTemplatesMenuProps) {
   };
 
   const addTemplate = (name: string) => {
+    const exists = templates.some((t) => t.name === name);
+    if (!exists && templates.length >= plan.limits.maxLayoutSyncs) {
+      toast.warning(
+        "Layout sync limit reached",
+        `${plan.limits.label} allows ${plan.limits.maxLayoutSyncs} synced layout${plan.limits.maxLayoutSyncs === 1 ? "" : "s"} (Pro: 3, Premium: 7).`,
+      );
+      return;
+    }
     save.mutate({ name, content });
     updateChartPreferences({ activeChartTemplate: name });
     toast.success("Templates", `Saved "${name}"`);

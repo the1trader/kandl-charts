@@ -2,10 +2,15 @@ import type { BitmapCoordinatesRenderingScope } from "fancy-canvas";
 import type { DrawingLine, DrawingLineStyle } from "../../../pages/trading/constants";
 import type { DrawCtxInfo, ResolvedEntry, ResolvedFibLevel } from "./types";
 
-const HANDLE_RADIUS = 5;
-const LINE_WIDTH = 2;
+const HANDLE_RADIUS = 4;
+const LINE_WIDTH = 1;
 const FIB_BAND_ALPHA = 0.08;
 const RECT_FILL_ALPHA = 0.14;
+
+function lineColor(d: DrawingLine): string {
+  const op = d.opacity ?? 100;
+  return op < 100 ? hexToRgba(d.color, Math.max(0, Math.min(1, op / 100))) : d.color;
+}
 
 interface BPt {
   x: number;
@@ -53,26 +58,30 @@ function strokeLine(
   dash?: readonly number[],
 ): void {
   const ctx = scope.context;
+  const lw = Math.max(1, Math.round(widthMedia * scope.verticalPixelRatio));
+  const half = lw % 2 === 1 ? 0.5 : 0;
   ctx.save();
   ctx.strokeStyle = color;
-  ctx.lineWidth = widthMedia * scope.verticalPixelRatio;
+  ctx.lineWidth = lw;
+  ctx.lineCap = "butt";
   applyDash(scope, dash);
   ctx.beginPath();
-  ctx.moveTo(a.x, a.y);
-  ctx.lineTo(b.x, b.y);
+  ctx.moveTo(a.x + half, a.y + half);
+  ctx.lineTo(b.x + half, b.y + half);
   ctx.stroke();
   ctx.restore();
 }
 
-function drawHandle(scope: BitmapCoordinatesRenderingScope, p: BPt, color: string): void {
+/** TradingView-style crisp hollow anchor ring (#131722 interior, #2962ff ring). */
+function drawHandle(scope: BitmapCoordinatesRenderingScope, p: BPt, _color: string): void {
   const ctx = scope.context;
   ctx.save();
   ctx.beginPath();
   ctx.arc(p.x, p.y, HANDLE_RADIUS * scope.horizontalPixelRatio, 0, Math.PI * 2);
-  ctx.fillStyle = "#ffffff";
+  ctx.fillStyle = "#131722";
   ctx.fill();
   ctx.lineWidth = 1.5 * scope.horizontalPixelRatio;
-  ctx.strokeStyle = color;
+  ctx.strokeStyle = "#2962ff";
   ctx.stroke();
   ctx.restore();
 }
@@ -421,19 +430,55 @@ function renderTrendline(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntr
   const seg = e.seg ?? { x1: e.x1, y1: e.y1, x2: e.x2, y2: e.y2 };
   const sa = toBitmap(scope, seg.x1, seg.y1);
   const sb = toBitmap(scope, seg.x2, seg.y2);
-  strokeLine(scope, sa, sb, e.d.color, e.d.width ?? LINE_WIDTH, dashFor(e.d.lineStyle));
-  if (e.d.arrowEnd) drawArrowhead(scope, sa, sb, e.d.color);
-  if (e.d.arrowStart) drawArrowhead(scope, sb, sa, e.d.color);
+  const stroke = lineColor(e.d);
+  strokeLine(scope, sa, sb, stroke, e.d.width ?? LINE_WIDTH, dashFor(e.d.lineStyle));
+  if (e.d.arrowEnd) drawArrowhead(scope, sa, sb, stroke);
+  if (e.d.arrowStart) drawArrowhead(scope, sb, sa, stroke);
   if (showHandles(e)) {
-    drawHandle(scope, a, e.d.color);
-    drawHandle(scope, b, e.d.color);
-    drawMidpointHandle(scope, a, b, e.d.color);
+    drawHandle(scope, a, stroke);
+    drawHandle(scope, b, stroke);
+    if (e.d.showMidpoint) drawMidpointHandle(scope, a, b, stroke);
+  }
+  if (e.d.text?.trim()) {
+    drawInlineLineLabel(scope, (a.x + b.x) / 2, (a.y + b.y) / 2 - 8 * scope.verticalPixelRatio, e.d);
   }
   if (e.d.alertEnabled) {
     const right = a.x >= b.x ? a : b;
     drawAlertBadge(scope, right.x, right.y);
   }
-  if (e.stats && e.stats.length > 0) drawStatsBox(scope, b, e.stats, e.d, a);
+  // Only show the stats readout when explicitly enabled (TradingView defaults to Stats: Hidden)
+  // or for the dedicated measure preview drawing.
+  const isMeasure = e.d.id === "__measure__";
+  const shouldShowStats =
+    isMeasure || (Boolean(e.d.showStats) && (e.d.alwaysShowStats || e.state === "selected"));
+  if (shouldShowStats && e.stats && e.stats.length > 0) {
+    const anchor =
+      e.d.statsPosition === "left"
+        ? a
+        : e.d.statsPosition === "center"
+          ? { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }
+          : b;
+    drawStatsBox(scope, anchor, e.stats, e.d, a);
+  }
+}
+
+function drawInlineLineLabel(
+  scope: BitmapCoordinatesRenderingScope,
+  x: number,
+  y: number,
+  d: DrawingLine,
+): void {
+  const text = d.text?.trim();
+  if (!text) return;
+  const ctx = scope.context;
+  const size = (d.fontSize ?? 12) * scope.verticalPixelRatio;
+  ctx.save();
+  ctx.font = textFont(d, size);
+  ctx.fillStyle = lineColor(d);
+  ctx.textAlign = "center";
+  ctx.textBaseline = "bottom";
+  ctx.fillText(text, x, y);
+  ctx.restore();
 }
 
 // Smaller square handle at the anchor midpoint — grabbing it body-drags the
@@ -498,16 +543,25 @@ function drawStatsBox(
 function renderHorizontal(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntry): void {
   if (e.y1 === null) return;
   const y = Math.round(e.y1 * scope.verticalPixelRatio);
+  const stroke = lineColor(e.d);
   strokeLine(
     scope,
     { x: 0, y },
     { x: scope.bitmapSize.width, y },
-    e.d.color,
-    e.d.width ?? 1.5,
+    stroke,
+    e.d.width ?? LINE_WIDTH,
     dashFor(e.d.lineStyle),
   );
+  if (e.d.text?.trim()) {
+    drawInlineLineLabel(
+      scope,
+      Math.round(scope.bitmapSize.width * 0.5),
+      y - 6 * scope.verticalPixelRatio,
+      e.d,
+    );
+  }
   if (showHandles(e))
-    drawHandle(scope, { x: Math.round(scope.bitmapSize.width / 2), y }, e.d.color);
+    drawHandle(scope, { x: Math.round(scope.bitmapSize.width / 2), y }, stroke);
   if (e.d.alertEnabled) {
     drawAlertBadge(scope, scope.bitmapSize.width - 14 * scope.horizontalPixelRatio, y);
   }
@@ -533,15 +587,16 @@ function renderRectangle(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntr
   const a = toBitmap(scope, e.x1, e.y1);
   const b = toBitmap(scope, e.x2, e.y2);
   const ctx = scope.context;
+  const stroke = lineColor(e.d);
   ctx.save();
-  ctx.fillStyle = hexToRgba(e.d.color, RECT_FILL_ALPHA);
+  ctx.fillStyle = hexToRgba(e.d.fillColor ?? e.d.color, e.d.fillOpacity ?? RECT_FILL_ALPHA);
   ctx.fillRect(Math.min(a.x, b.x), Math.min(a.y, b.y), Math.abs(b.x - a.x), Math.abs(b.y - a.y));
-  ctx.strokeStyle = e.d.color;
-  ctx.lineWidth = (e.d.width ?? 1.5) * scope.verticalPixelRatio;
+  ctx.strokeStyle = stroke;
+  ctx.lineWidth = (e.d.width ?? LINE_WIDTH) * scope.verticalPixelRatio;
   applyDash(scope, dashFor(e.d.lineStyle));
   ctx.strokeRect(Math.min(a.x, b.x), Math.min(a.y, b.y), Math.abs(b.x - a.x), Math.abs(b.y - a.y));
   ctx.restore();
-  if (showHandles(e)) drawRectHandles(scope, a, b, e.d.color, true);
+  if (showHandles(e)) drawRectHandles(scope, a, b, stroke, true);
 }
 
 function drawRectHandles(

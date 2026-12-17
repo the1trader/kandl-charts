@@ -10,18 +10,47 @@ import { renderEntry } from "./renderers";
 import { makeResolveCtx, resolveEntry } from "./resolve";
 import type { DrawCtxInfo, EntryState, ResolvedEntry } from "./types";
 
+export interface MarqueeRect {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
+
 class DrawingsPaneRenderer implements ISeriesPrimitivePaneRenderer {
   private readonly _entries: ResolvedEntry[];
   private readonly _info: DrawCtxInfo;
+  private readonly _marquee: MarqueeRect | null;
 
-  constructor(entries: ResolvedEntry[], info: DrawCtxInfo) {
+  constructor(entries: ResolvedEntry[], info: DrawCtxInfo, marquee: MarqueeRect | null) {
     this._entries = entries;
     this._info = info;
+    this._marquee = marquee;
   }
 
   draw(target: CanvasRenderingTarget2D): void {
     target.useBitmapCoordinateSpace((scope) => {
       for (const e of this._entries) renderEntry(scope, e, this._info);
+      if (this._marquee) {
+        const ctx = scope.context;
+        const hpr = scope.horizontalPixelRatio;
+        const vpr = scope.verticalPixelRatio;
+        const left = Math.round(Math.min(this._marquee.x1, this._marquee.x2) * hpr);
+        const top = Math.round(Math.min(this._marquee.y1, this._marquee.y2) * vpr);
+        const width = Math.round(Math.abs(this._marquee.x2 - this._marquee.x1) * hpr);
+        const height = Math.round(Math.abs(this._marquee.y2 - this._marquee.y1) * vpr);
+        if (width >= 1 && height >= 1) {
+          const lw = Math.max(1, Math.round(hpr));
+          const half = lw % 2 === 1 ? 0.5 : 0;
+          ctx.save();
+          ctx.fillStyle = "rgba(41, 98, 255, 0.14)";
+          ctx.fillRect(left, top, width, height);
+          ctx.strokeStyle = "#2962ff";
+          ctx.lineWidth = lw;
+          ctx.strokeRect(left + half, top + half, width, height);
+          ctx.restore();
+        }
+      }
     });
   }
 }
@@ -29,6 +58,7 @@ class DrawingsPaneRenderer implements ISeriesPrimitivePaneRenderer {
 class DrawingsPaneView implements ISeriesPrimitivePaneView {
   private readonly _source: DrawingsPrimitive;
   private _entries: ResolvedEntry[] = [];
+  private _marquee: MarqueeRect | null = null;
 
   constructor(source: DrawingsPrimitive) {
     this._source = source;
@@ -36,10 +66,11 @@ class DrawingsPaneView implements ISeriesPrimitivePaneView {
 
   update(): void {
     this._entries = this._source.resolveEntries();
+    this._marquee = this._source.marqueeRect();
   }
 
   renderer(): ISeriesPrimitivePaneRenderer {
-    return new DrawingsPaneRenderer(this._entries, this._source.drawInfo());
+    return new DrawingsPaneRenderer(this._entries, this._source.drawInfo(), this._marquee);
   }
 }
 
@@ -76,6 +107,15 @@ class PriceAxisLabelView implements ISeriesPrimitiveAxisView {
   }
 
   textColor(): string {
+    const m = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(this._color.trim());
+    if (m) {
+      const lum =
+        (0.299 * parseInt(m[1]!, 16) +
+          0.587 * parseInt(m[2]!, 16) +
+          0.114 * parseInt(m[3]!, 16)) /
+        255;
+      if (lum > 0.65) return "#131722";
+    }
     return "#ffffff";
   }
 
@@ -111,6 +151,7 @@ export class DrawingsPrimitive extends PluginBase {
   private _preview: DrawingLine | null = null;
   private _selectedIds: Set<string> = new Set();
   private _hoveredId: string | null = null;
+  private _marquee: MarqueeRect | null = null;
   private _intervalSec = 60;
   private _accountEquity = 0;
   private readonly _paneViews = [new DrawingsPaneView(this)];
@@ -137,6 +178,15 @@ export class DrawingsPrimitive extends PluginBase {
     if (this._hoveredId === id) return;
     this._hoveredId = id;
     this.requestUpdate();
+  }
+
+  setMarquee(rect: MarqueeRect | null): void {
+    this._marquee = rect;
+    this.requestUpdate();
+  }
+
+  marqueeRect(): MarqueeRect | null {
+    return this._marquee;
   }
 
   setAccountEquity(equity: number): void {

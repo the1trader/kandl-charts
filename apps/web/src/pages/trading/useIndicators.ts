@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef } from "react";
-import type { IChartApi, ISeriesApi, CandlestickData, Time } from "lightweight-charts";
+import type { IChartApi, ISeriesApi, CandlestickData, LineWidth, Time } from "lightweight-charts";
 import { LineStyle } from "lightweight-charts";
 import {
   sma,
@@ -15,14 +15,23 @@ import {
   type IndicatorConfig,
   type IndicatorType,
 } from "../../lib/indicators.ts";
+import type { LinePatternStyle } from "../../hooks/useChartPreferences.ts";
+import {
+  getEffectiveIndicatorSettings,
+  useIndicatorOverrides,
+  type BuiltInIndicatorOverride,
+} from "./indicatorSettingsStore.ts";
 import { toIndicatorCandles } from "./utils.ts";
 import { CHART_COLORS } from "./constants.ts";
 
 export interface IndicatorReadout {
   id: string;
   label: string;
+  title: string;
+  args: string;
   color: string;
   value: string;
+  hidden?: boolean;
 }
 
 export interface UseIndicatorsResult {
@@ -77,48 +86,64 @@ function formatNum(value: number | null, fixedDecimals?: number): string {
   return value.toFixed(5);
 }
 
+function toLwcLineStyle(style: LinePatternStyle): LineStyle {
+  if (style === "dashed") return LineStyle.Dashed;
+  if (style === "dotted") return LineStyle.Dotted;
+  return LineStyle.Solid;
+}
+
+function toLwcWidth(w: number): LineWidth {
+  return Math.min(4, Math.max(1, Math.round(w))) as LineWidth;
+}
+
 function attachIndicatorSeries(
   chart: IChartApi,
   type: IndicatorType,
   config: IndicatorConfig,
+  override: BuiltInIndicatorOverride,
   indCandles: CandleData[],
   upColor: string,
   downColor: string,
   seriesMap: Map<string, IndicatorSeriesApi>,
 ): IndicatorMetaEntry | null {
+  const params = { ...config.defaultParams, ...override.params };
+  const color = override.color || config.color;
+  const lineWidth = toLwcWidth(override.lineWidth);
+  const lineStyle = toLwcLineStyle(override.lineStyle);
+
   switch (type) {
     case "SMA": {
-      const period = config.defaultParams.period!;
+      const period = params.period ?? 20;
       const data = sma(indCandles, period);
-      const s = chart.addLineSeries({ color: config.color, lineWidth: 1, priceScaleId: "right" });
+      const s = chart.addLineSeries({ color, lineWidth, lineStyle, priceScaleId: "right" });
       s.setData(data.map((p) => ({ time: p.time as Time, value: p.value })));
       seriesMap.set("SMA", s);
       const latest = lastPointValue(data);
       return {
         id: "SMA",
         label: `SMA(${period})`,
-        color: config.color,
+        color,
         readValue: (sd) => formatNum(readSeriesPoint(sd, s, latest)),
       };
     }
     case "EMA": {
-      const period = config.defaultParams.period!;
+      const period = params.period ?? 20;
       const data = ema(indCandles, period);
-      const s = chart.addLineSeries({ color: config.color, lineWidth: 1, priceScaleId: "right" });
+      const s = chart.addLineSeries({ color, lineWidth, lineStyle, priceScaleId: "right" });
       s.setData(data.map((p) => ({ time: p.time as Time, value: p.value })));
       seriesMap.set("EMA", s);
       const latest = lastPointValue(data);
       return {
         id: "EMA",
         label: `EMA(${period})`,
-        color: config.color,
+        color,
         readValue: (sd) => formatNum(readSeriesPoint(sd, s, latest)),
       };
     }
     case "RSI": {
-      const period = config.defaultParams.period ?? 14;
+      const period = params.period ?? 14;
       const data = rsi(indCandles, period);
-      const s = chart.addLineSeries({ color: config.color, lineWidth: 1, priceScaleId: "rsi" });
+      const s = chart.addLineSeries({ color, lineWidth, lineStyle, priceScaleId: "rsi" });
       s.setData(data.map((p) => ({ time: p.time as Time, value: p.value })));
       seriesMap.set("RSI", s);
       const refHigh = chart.addLineSeries({
@@ -141,16 +166,16 @@ function attachIndicatorSeries(
       return {
         id: "RSI",
         label: `RSI(${period})`,
-        color: config.color,
+        color,
         readValue: (sd) => formatNum(readSeriesPoint(sd, s, latest), 2),
       };
     }
     case "MACD": {
-      const fast = config.defaultParams.fast ?? 12;
-      const slow = config.defaultParams.slow ?? 26;
-      const signal = config.defaultParams.signal ?? 9;
+      const fast = params.fast ?? 12;
+      const slow = params.slow ?? 26;
+      const signal = params.signal ?? 9;
       const data = macd(indCandles, fast, slow, signal);
-      const mLine = chart.addLineSeries({ color: "#2196f3", lineWidth: 1, priceScaleId: "macd" });
+      const mLine = chart.addLineSeries({ color, lineWidth, lineStyle, priceScaleId: "macd" });
       mLine.setData(data.macd.map((p) => ({ time: p.time as Time, value: p.value })));
       seriesMap.set("MACD-line", mLine);
       const sLine = chart.addLineSeries({ color: "#ff9800", lineWidth: 1, priceScaleId: "macd" });
@@ -170,7 +195,7 @@ function attachIndicatorSeries(
       return {
         id: "MACD",
         label: `MACD(${fast},${slow},${signal})`,
-        color: config.color,
+        color,
         readValue: (sd) => {
           const mv = formatNum(readSeriesPoint(sd, mLine, latestM));
           const sv = formatNum(readSeriesPoint(sd, sLine, latestS));
@@ -180,26 +205,29 @@ function attachIndicatorSeries(
       };
     }
     case "BOLL": {
-      const period = config.defaultParams.period ?? 20;
-      const stdDev = config.defaultParams.stdDev ?? 2;
+      const period = params.period ?? 20;
+      const stdDev = params.stdDev ?? 2;
       const data = bollingerBands(indCandles, period, stdDev);
       const upper = chart.addLineSeries({
-        color: config.color + "80",
-        lineWidth: 1,
+        color: color + "80",
+        lineWidth,
+        lineStyle,
         priceScaleId: "right",
       });
       upper.setData(data.upper.map((p) => ({ time: p.time as Time, value: p.value })));
       seriesMap.set("BOLL-upper", upper);
       const mid = chart.addLineSeries({
-        color: config.color,
-        lineWidth: 1,
+        color,
+        lineWidth,
+        lineStyle,
         priceScaleId: "right",
       });
       mid.setData(data.middle.map((p) => ({ time: p.time as Time, value: p.value })));
       seriesMap.set("BOLL-mid", mid);
       const lower = chart.addLineSeries({
-        color: config.color + "80",
-        lineWidth: 1,
+        color: color + "80",
+        lineWidth,
+        lineStyle,
         priceScaleId: "right",
       });
       lower.setData(data.lower.map((p) => ({ time: p.time as Time, value: p.value })));
@@ -210,7 +238,7 @@ function attachIndicatorSeries(
       return {
         id: "BOLL",
         label: `BB(${period},${stdDev})`,
-        color: config.color,
+        color,
         readValue: (sd) => {
           const mv = formatNum(readSeriesPoint(sd, mid, latestM));
           if (!mv) return "";
@@ -221,24 +249,24 @@ function attachIndicatorSeries(
       };
     }
     case "ATR": {
-      const period = config.defaultParams.period ?? 14;
+      const period = params.period ?? 14;
       const data = atr(indCandles, period);
-      const s = chart.addLineSeries({ color: config.color, lineWidth: 1, priceScaleId: "atr" });
+      const s = chart.addLineSeries({ color, lineWidth, lineStyle, priceScaleId: "atr" });
       s.setData(data.map((p) => ({ time: p.time as Time, value: p.value })));
       seriesMap.set("ATR", s);
       const latest = lastPointValue(data);
       return {
         id: "ATR",
         label: `ATR(${period})`,
-        color: config.color,
+        color,
         readValue: (sd) => formatNum(readSeriesPoint(sd, s, latest)),
       };
     }
     case "STOCH": {
-      const kPeriod = config.defaultParams.kPeriod ?? 14;
-      const dPeriod = config.defaultParams.dPeriod ?? 3;
+      const kPeriod = params.kPeriod ?? 14;
+      const dPeriod = params.dPeriod ?? 3;
       const data = stochastic(indCandles, kPeriod, dPeriod);
-      const kLine = chart.addLineSeries({ color: "#ab47bc", lineWidth: 1, priceScaleId: "stoch" });
+      const kLine = chart.addLineSeries({ color, lineWidth, lineStyle, priceScaleId: "stoch" });
       kLine.setData(data.k.map((p) => ({ time: p.time as Time, value: p.value })));
       seriesMap.set("STOCH-K", kLine);
       const dLine = chart.addLineSeries({ color: "#ff7043", lineWidth: 1, priceScaleId: "stoch" });
@@ -249,7 +277,7 @@ function attachIndicatorSeries(
       return {
         id: "STOCH",
         label: `STOCH(${kPeriod},${dPeriod})`,
-        color: config.color,
+        color,
         readValue: (sd) => {
           const kv = formatNum(readSeriesPoint(sd, kLine, latestK), 1);
           const dv = formatNum(readSeriesPoint(sd, dLine, latestD), 1);
@@ -261,9 +289,9 @@ function attachIndicatorSeries(
     case "VWAP": {
       const data = vwap(indCandles);
       const s = chart.addLineSeries({
-        color: config.color,
-        lineWidth: 2,
-        lineStyle: LineStyle.Dashed,
+        color,
+        lineWidth,
+        lineStyle,
         priceScaleId: "right",
       });
       s.setData(data.map((p) => ({ time: p.time as Time, value: p.value })));
@@ -272,11 +300,21 @@ function attachIndicatorSeries(
       return {
         id: "VWAP",
         label: "VWAP",
-        color: config.color,
+        color,
         readValue: (sd) => formatNum(readSeriesPoint(sd, s, latest)),
       };
     }
   }
+}
+
+function splitIndicatorLabel(label: string): { title: string; args: string } {
+  const m = /^([^(]+)\(([^)]*)\)$/.exec(label);
+  if (!m) return { title: label, args: "" };
+  return { title: m[1]!.trim(), args: m[2]!.trim() };
+}
+
+function seriesMatchesIndicator(seriesKey: string, indicatorId: string): boolean {
+  return seriesKey === indicatorId || seriesKey.startsWith(`${indicatorId}-`);
 }
 
 export function useIndicators(
@@ -287,28 +325,47 @@ export function useIndicators(
   isDark: boolean,
   volumeData?: Array<{ time: Time; value: number }>,
   chartEpoch = 0,
+  hiddenIndicators?: ReadonlySet<string>,
+  hideAllIndicators = false,
 ): UseIndicatorsResult {
+  const indicatorOverrides = useIndicatorOverrides();
   const indicatorSeriesRef = useRef<Map<string, IndicatorSeriesApi>>(new Map());
   const indicatorMetaRef = useRef<IndicatorMetaEntry[]>([]);
+  const hiddenRef = useRef<{ set?: ReadonlySet<string>; all: boolean }>({
+    set: hiddenIndicators,
+    all: hideAllIndicators,
+  });
+  useEffect(() => {
+    hiddenRef.current = { set: hiddenIndicators, all: hideAllIndicators };
+  }, [hiddenIndicators, hideAllIndicators]);
   const colors = isDark ? CHART_COLORS.dark : CHART_COLORS.light;
 
   const activeBuiltInSubPanes = useMemo(() => {
+    if (hideAllIndicators) return [];
     const panes: string[] = [];
     for (const type of activeIndicators) {
+      if (hiddenIndicators?.has(type)) continue;
       const id = SUB_PANE_BY_TYPE[type];
       if (id && !panes.includes(id)) panes.push(id);
     }
     return panes;
-  }, [activeIndicators]);
+  }, [activeIndicators, hiddenIndicators, hideAllIndicators]);
 
   const readIndicatorValues = useCallback(
     (seriesData?: ReadonlyMap<unknown, unknown>): IndicatorReadout[] =>
-      indicatorMetaRef.current.map((entry) => ({
-        id: entry.id,
-        label: entry.label,
-        color: entry.color,
-        value: entry.readValue(seriesData),
-      })),
+      indicatorMetaRef.current.map((entry) => {
+        const { title, args } = splitIndicatorLabel(entry.label);
+        const hidden = hiddenRef.current.all || Boolean(hiddenRef.current.set?.has(entry.id));
+        return {
+          id: entry.id,
+          label: entry.label,
+          title,
+          args,
+          color: entry.color,
+          value: entry.readValue(seriesData),
+          hidden,
+        };
+      }),
     [],
   );
 
@@ -346,6 +403,7 @@ export function useIndicators(
         chart,
         type,
         config,
+        getEffectiveIndicatorSettings(type, indicatorOverrides),
         indCandles,
         colors.up,
         colors.down,
@@ -354,6 +412,18 @@ export function useIndicators(
       if (entry) meta.push(entry);
     }
     indicatorMetaRef.current = meta;
+
+    // Apply current visibility immediately after attaching series.
+    for (const [key, series] of seriesMap) {
+      const isHidden =
+        hiddenRef.current.all ||
+        (hiddenRef.current.set
+          ? Array.from(hiddenRef.current.set).some((id) => seriesMatchesIndicator(key, id))
+          : false);
+      if (isHidden) {
+        series.applyOptions({ visible: false });
+      }
+    }
 
     return () => {
       clearAll();
@@ -366,8 +436,26 @@ export function useIndicators(
     volumeData,
     colors.up,
     colors.down,
+    indicatorOverrides,
     chartEpoch,
   ]);
+
+  // Toggle series visibility in place without recomputing indicator data.
+  useEffect(() => {
+    const seriesMap = indicatorSeriesRef.current;
+    for (const [key, series] of seriesMap) {
+      const isHidden =
+        hideAllIndicators ||
+        (hiddenIndicators
+          ? Array.from(hiddenIndicators).some((id) => seriesMatchesIndicator(key, id))
+          : false);
+      try {
+        series.applyOptions({ visible: !isHidden });
+      } catch {
+        /* ignore detached series */
+      }
+    }
+  }, [hiddenIndicators, hideAllIndicators]);
 
   return useMemo(
     () => ({ activeBuiltInSubPanes, readIndicatorValues }),

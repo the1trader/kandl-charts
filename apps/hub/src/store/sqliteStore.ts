@@ -155,7 +155,7 @@ export class SqliteStore {
     opts?: { limit?: number; fromMs?: number; toMs?: number },
   ): StoredCandle[] {
     const sym = symbol.toUpperCase();
-    const limit = Math.min(2000, Math.max(1, Math.floor(opts?.limit ?? 500)));
+    const limit = Math.min(10_000, Math.max(1, Math.floor(opts?.limit ?? 500)));
     const clauses = ["symbol = ?", "timeframe = ?"];
     const params: Array<string | number> = [sym, timeframe];
 
@@ -202,6 +202,12 @@ export class SqliteStore {
       )
       .get(symbol.toUpperCase(), timeframe) as StoredCandle | undefined;
     return row ?? null;
+  }
+
+  clearCandlesForTimeframes(timeframes: readonly string[]): void {
+    if (timeframes.length === 0) return;
+    const placeholders = timeframes.map(() => "?").join(", ");
+    this.db.prepare(`DELETE FROM candles WHERE timeframe IN (${placeholders})`).run(...timeframes);
   }
 
   getStorage(userId: string, key: string): string | null {
@@ -381,6 +387,13 @@ export class SqliteStore {
       .prepare(`DELETE FROM alerts WHERE id = ? AND user_id = ?`)
       .run(id, userId);
     return res.changes > 0;
+  }
+
+  countAlertsCreatedSince(userId: string, sinceMs: number): number {
+    const row = this.db
+      .prepare(`SELECT COUNT(*) AS cnt FROM alerts WHERE user_id = ? AND created_at >= ?`)
+      .get(userId, sinceMs) as { cnt?: number } | undefined;
+    return Number(row?.cnt ?? 0);
   }
 
   close(): void {

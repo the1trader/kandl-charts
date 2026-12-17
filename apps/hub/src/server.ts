@@ -7,7 +7,16 @@ import type { HubConfig } from "./config.ts";
 import type { InstrumentRegistry } from "./instruments.ts";
 import type { AlertEngine } from "./services/alertEngine.ts";
 import { BarAggregator, TIMEFRAMES, type Timeframe } from "./services/barAggregator.ts";
-import type { FanoutBus } from "./services/fanoutBus.ts";
+import {
+  getPlanLimits,
+  startOfUtcDayMs,
+  type PlanTier,
+} from "./services/entitlements.ts";
+import {
+  toPublicFeedStatus,
+  type FanoutBus,
+  type FeedSource,
+} from "./services/fanoutBus.ts";
 import type { SqliteStore } from "./store/sqliteStore.ts";
 
 const TF_SET = new Set<string>(TIMEFRAMES);
@@ -44,7 +53,7 @@ export interface HubServerDeps {
   bus: FanoutBus;
   alerts: AlertEngine;
   bridge: FeedStatusProvider;
-  getFeedSource: () => "exness-mt5" | "simulated" | "disconnected";
+  getFeedSource: () => FeedSource;
   onRemoteIngest?: (payload: RemoteIngestPayload) => void;
 }
 
@@ -98,6 +107,15 @@ export function createHubServer(deps: HubServerDeps) {
     return "owner";
   };
 
+  const resolveUserTier = (userId: string): PlanTier => {
+    const mapped = config.userTiers?.[userId];
+    if (mapped) return mapped;
+    return config.defaultPlanTier ?? "free";
+  };
+
+  const getLimitsForUser = (userId: string) =>
+    getPlanLimits(resolveUserTier(userId), config.maxActiveTabsPerUser);
+
   const server = http.createServer(async (req, res) => {
     const reqUrl = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
     const pathname = reqUrl.pathname;
@@ -119,20 +137,20 @@ export function createHubServer(deps: HubServerDeps) {
       return;
     }
 
-    // Public health endpoint (stripped of sensitive internals)
+    // Public health endpoint (stripped of upstream vendor/broker identity)
     if (pathname === "/api/health" && req.method === "GET") {
       const bridgeStatus = bridge.getStatus();
-      const feedSource = getFeedSource();
+      const rawFeedSource = getFeedSource();
+      const publicFeedSource = toPublicFeedStatus(rawFeedSource);
       const symbolNames = registry.list().map((s) => s.name);
       const tickHealth = aggregator.getTickHealth(symbolNames);
-      const adapterStatus =
-        feedSource === "exness-mt5" || feedSource === "simulated" ? "ok" : "unavailable";
+      const adapterStatus = publicFeedSource !== "disconnected" ? "ok" : "unavailable";
       sendJson(res, 200, {
         ok: true,
         brand: config.brandName,
-        feedSource,
+        feedSource: publicFeedSource,
+        sessionAlignment: aggregator.getAlignment(),
         bridgeConnected: bridgeStatus.connected,
-        bridgeServer: bridgeStatus.server ?? null,
         lastTickAt: bridgeStatus.lastTickAt,
         lastHeartbeatAt: bridgeStatus.lastHeartbeatAt,
         subscribers: bus.count(),
@@ -143,10 +161,7 @@ export function createHubServer(deps: HubServerDeps) {
         totalSymbols: tickHealth.totalSymbols,
         adapter: {
           status: adapterStatus,
-          reason:
-            adapterStatus === "ok"
-              ? undefined
-              : "MT5 bridge offline — attach KandlBridge EA in MetaTrader 5",
+          reason: adapterStatus === "ok" ? undefined : "Market data stream temporarily unavailable",
         },
       });
       return;
@@ -176,6 +191,23 @@ export function createHubServer(deps: HubServerDeps) {
       const userId = resolveUserId(req, reqUrl);
       if (!userId) {
         sendJson(res, 401, { error: "Unauthorized" });
+        return;
+      }
+
+      if (pathname === "/api/plan" && req.method === "GET") {
+        const tier = resolveUserTier(userId);
+        const limits = getLimitsForUser(userId);
+        const alertsToday = store.countAlertsCreatedSince(userId, startOfUtcDayMs());
+        const activeTabs = bus.getUserConnectionCount(userId);
+        sendJson(res, 200, {
+          userId,
+          tier,
+          limits,
+          usage: {
+            alertsToday,
+            activeTabs,
+          },
+        });
         return;
       }
 
@@ -256,6 +288,24 @@ export function createHubServer(deps: HubServerDeps) {
             sendJson(res, 400, { error: "Expected { value: string }" });
             return;
           }
+          // Enforce tiered layout sync quota (free=1, pro=3, premium=7)
+          if (key === "chart_templates" || key.endsWith(":chart_templates")) {
+            try {
+              const parsed = JSON.parse(body.value);
+              const limits = getLimitsForUser(userId);
+              if (Array.isArray(parsed) && parsed.length > limits.maxLayoutSyncs) {
+                sendJson(res, 403, {
+                  error: `Layout sync limit reached (${limits.maxLayoutSyncs} on ${limits.label}). Upgrade for more synced layouts.`,
+                  code: "LAYOUT_SYNC_LIMIT",
+                  limit: limits.maxLayoutSyncs,
+                  tier: limits.tier,
+                });
+                return;
+              }
+            } catch {
+              /* non-JSON value */
+            }
+          }
           store.setStorage(userId, key, body.value);
           sendJson(res, 200, { ok: true });
           return;
@@ -297,6 +347,19 @@ export function createHubServer(deps: HubServerDeps) {
         }
         if (!["above", "below", "cross"].includes(condition)) {
           sendJson(res, 400, { error: "Invalid condition" });
+          return;
+        }
+        // Enforce daily alert creation limit per plan (Free: 30, Pro: 100, Premium: 200)
+        const limits = getLimitsForUser(userId);
+        const alertsToday = store.countAlertsCreatedSince(userId, startOfUtcDayMs());
+        if (alertsToday >= limits.alertsPerDay) {
+          sendJson(res, 403, {
+            error: `Daily alert limit reached (${alertsToday}/${limits.alertsPerDay} on ${limits.label}). Upgrade your plan for more alerts.`,
+            code: "ALERT_DAILY_LIMIT",
+            limit: limits.alertsPerDay,
+            used: alertsToday,
+            tier: limits.tier,
+          });
           return;
         }
         const created = store.createAlert({
@@ -390,16 +453,21 @@ export function createHubServer(deps: HubServerDeps) {
       socket.destroy();
       return;
     }
+    const tabId = reqUrl.searchParams.get("tabId")?.trim().slice(0, 64) || crypto.randomUUID();
     wss.handleUpgrade(req, socket, head, (ws) => {
-      const client = bus.add(ws, userId);
+      const client = bus.add(ws, userId, tabId);
+      const limits = getLimitsForUser(userId);
+      // Enforce max active tabs per user: >3 tabs cuts off ALL active tabs for this user.
+      if (bus.enforceMaxTabs(userId, limits.maxActiveTabs)) {
+        return;
+      }
+
       const bridgeStatus = bridge.getStatus();
       ws.send(
         JSON.stringify({
           type: "status",
           bridgeConnected: bridgeStatus.connected,
-          feedSource: getFeedSource(),
-          account: bridgeStatus.account,
-          server: bridgeStatus.server,
+          feedSource: toPublicFeedStatus(getFeedSource()),
         }),
       );
       for (const q of aggregator.getAllQuotes()) {

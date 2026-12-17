@@ -1,11 +1,59 @@
-import { lazy, Suspense, useState, useCallback, useMemo } from "react";
-import { Star } from "lucide-react";
+import {
+  lazy,
+  Suspense,
+  useState,
+  useCallback,
+  useMemo,
+  useRef,
+  useEffect,
+  type DragEvent,
+  type MouseEvent as ReactMouseEvent,
+} from "react";
+import {
+  ArrowDown,
+  ArrowUp,
+  Bell,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Flag,
+  FolderPlus,
+  GripVertical,
+  MoreHorizontal,
+  Pencil,
+  Plus,
+  RotateCcw,
+  Search,
+  Star,
+  Trash2,
+  X,
+} from "lucide-react";
 import { usePlaceOrder } from "../../services/queries.ts";
 import { formatNumber, cn } from "../../lib/utils.ts";
-import { getPipDigits } from "./utils.ts";
+import { formatSpreadPips, getPipDigits } from "./utils.ts";
 import { toast } from "../../services/toast.ts";
 import { safeStorage } from "../../lib/safe-storage.ts";
 import { isHyperliquidMode } from "../../hyperliquid/ui/mode.ts";
+import {
+  DEFAULT_WATCHLIST_COLS,
+  insertWatchlistSection,
+  loadCustomSymbols,
+  loadRemovedSymbols,
+  loadWatchlistCols,
+  loadWatchlistFlags,
+  loadWatchlistItems,
+  reconcileWatchlistItems,
+  reorderWatchlistItems,
+  saveCustomSymbols,
+  saveRemovedSymbols,
+  saveWatchlistCols,
+  saveWatchlistFlags,
+  saveWatchlistItems,
+  WATCHLIST_FLAG_COLORS,
+  type WatchlistColumnPrefs,
+  type WatchlistFlagColor,
+  type WatchlistItem,
+} from "./watchlistStore.ts";
 
 // The Hyperliquid watchlist (categories, search, windowing, risk badges) is
 // loaded on demand so it never reaches the default demo bundle.
@@ -13,24 +61,35 @@ const HlWatchlist = lazy(() =>
   import("../../hyperliquid/ui/HlWatchlist.tsx").then((m) => ({ default: m.HlWatchlist })),
 );
 
+export interface WatchlistSymbolMeta {
+  id?: string;
+  name: string;
+  displayName?: string | null;
+  assetClass?: string;
+  category?: string;
+  digits?: number;
+  tickSize?: number;
+  isActive?: boolean;
+}
+
 export interface WatchlistPanelProps {
-  symbols: Array<{
-    id?: string;
-    name: string;
-    displayName?: string | null;
-    assetClass?: string;
-    category?: string;
-    digits?: number;
-    tickSize?: number;
-    isActive?: boolean;
-  }>;
+  symbols: WatchlistSymbolMeta[];
   ticks: Record<string, { bid: number; ask: number; timestamp: number }>;
   selectedSymbol: string;
   onSelect: (s: string) => void;
   oneClick?: boolean;
   accountId?: string | null;
   isFeedConnected?: boolean;
+  onAddAlert?: (symbol: string) => void;
 }
+
+type SortKey = "custom" | "name-asc" | "name-desc" | "price-desc" | "price-asc";
+
+type ContextTarget =
+  | { kind: "symbol"; symbol: string; index: number; x: number; y: number }
+  | { kind: "section"; id: string; title: string; index: number; x: number; y: number };
+
+const FLAG_HEX_MAP = new Map(WATCHLIST_FLAG_COLORS.map((f) => [f.id, f.hex]));
 
 /** The instrument list: the Hyperliquid variant when that adapter is installed, else the generic one. */
 export function WatchlistPanel(props: WatchlistPanelProps) {
@@ -52,9 +111,21 @@ function GenericWatchlistPanel({
   oneClick,
   accountId,
   isFeedConnected = true,
+  onAddAlert,
 }: WatchlistPanelProps) {
   const [filter, setFilter] = useState("");
+  const [selectedCat, setSelectedCat] = useState<string | null>(null);
+  const [sortKey, setSortKey] = useState<SortKey>("custom");
+  const [showAddModal, setShowAddModal] = useState(false);
+  const [addQuery, setAddQuery] = useState("");
+  const [showSettingsMenu, setShowSettingsMenu] = useState(false);
+  const [editingSectionId, setEditingSectionId] = useState<string | null>(null);
+  const [editingTitle, setEditingTitle] = useState("");
+  const [ctxMenu, setCtxMenu] = useState<ContextTarget | null>(null);
+  const [dragIdx, setDragIdx] = useState<number | null>(null);
+  const [dropIdx, setDropIdx] = useState<number | null>(null);
   const placeOrder = usePlaceOrder();
+  const settingsRef = useRef<HTMLDivElement>(null);
 
   const [favorites, setFavorites] = useState<Set<string>>(() => {
     try {
@@ -64,6 +135,91 @@ function GenericWatchlistPanel({
       return new Set<string>();
     }
   });
+
+  const [flags, setFlags] = useState<Record<string, WatchlistFlagColor>>(() =>
+    loadWatchlistFlags(),
+  );
+  const [cols, setCols] = useState<WatchlistColumnPrefs>(() => loadWatchlistCols());
+  const [customSymbols, setCustomSymbols] = useState<string[]>(() => loadCustomSymbols());
+  const [removedSymbols, setRemovedSymbols] = useState<string[]>(() => loadRemovedSymbols());
+  const [persistedItems, setPersistedItems] = useState<WatchlistItem[]>(() => loadWatchlistItems());
+
+  // Close settings popover on click-outside
+  useEffect(() => {
+    if (!showSettingsMenu) return;
+    const onDown = (e: MouseEvent) => {
+      if (settingsRef.current && !settingsRef.current.contains(e.target as Node)) {
+        setShowSettingsMenu(false);
+      }
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [showSettingsMenu]);
+
+  // Close context menu on Escape
+  useEffect(() => {
+    if (!ctxMenu) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setCtxMenu(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [ctxMenu]);
+
+  // Smoothly keep the active symbol visible when navigating Watchlist via ArrowUp/ArrowDown.
+  useEffect(() => {
+    if (!selectedSymbol || typeof document === "undefined") return;
+    const row = document.querySelector(
+      `[data-watchlist-symbol="${CSS.escape(selectedSymbol)}"]`,
+    );
+    if (row instanceof HTMLElement) {
+      row.scrollIntoView({ block: "nearest" });
+    }
+  }, [selectedSymbol]);
+
+  const activeFeedSymbols = useMemo(
+    () => symbols.filter((s) => s.isActive !== false),
+    [symbols],
+  );
+
+  const symbolMap = useMemo(() => {
+    const map = new Map<string, WatchlistSymbolMeta>();
+    for (const s of activeFeedSymbols) {
+      map.set(s.name, s);
+    }
+    for (const cs of customSymbols) {
+      if (!map.has(cs)) {
+        map.set(cs, { name: cs, category: "Custom", isActive: true });
+      }
+    }
+    return map;
+  }, [activeFeedSymbols, customSymbols]);
+
+  const removedSet = useMemo(() => new Set(removedSymbols), [removedSymbols]);
+
+  const orderedItems = useMemo(
+    () =>
+      reconcileWatchlistItems(
+        persistedItems,
+        activeFeedSymbols.map((s) => s.name),
+        customSymbols,
+        removedSet,
+      ),
+    [persistedItems, activeFeedSymbols, customSymbols, removedSet],
+  );
+
+  const watchlistSymbolSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const item of orderedItems) {
+      if (item.type === "symbol") set.add(item.symbol);
+    }
+    return set;
+  }, [orderedItems]);
+
+  const commitItems = useCallback((next: WatchlistItem[]) => {
+    setPersistedItems(next);
+    saveWatchlistItems(next);
+  }, []);
 
   const toggleFavorite = useCallback((name: string) => {
     setFavorites((prev) => {
@@ -75,56 +231,585 @@ function GenericWatchlistPanel({
     });
   }, []);
 
+  const setSymbolFlag = useCallback((name: string, color: WatchlistFlagColor | null) => {
+    setFlags((prev) => {
+      const next = { ...prev };
+      if (!color) delete next[name];
+      else next[name] = color;
+      saveWatchlistFlags(next);
+      return next;
+    });
+  }, []);
+
+  const updateCols = useCallback((patch: Partial<WatchlistColumnPrefs>) => {
+    setCols((prev) => {
+      const next = { ...prev, ...patch };
+      saveWatchlistCols(next);
+      return next;
+    });
+  }, []);
+
+  const handleAddSectionAt = useCallback(
+    (index: number, defaultTitle = "NEW SECTION") => {
+      const { items, sectionId } = insertWatchlistSection(orderedItems, index, defaultTitle);
+      commitItems(items);
+      setSortKey("custom");
+      setSelectedCat(null);
+      setFilter("");
+      setEditingSectionId(sectionId);
+      setEditingTitle(defaultTitle);
+    },
+    [orderedItems, commitItems],
+  );
+
+  const handleCommitSectionRename = useCallback(
+    (id: string) => {
+      const clean = editingTitle.trim() || "SECTION";
+      const next = orderedItems.map((item) =>
+        item.type === "section" && item.id === id ? { ...item, title: clean } : item,
+      );
+      commitItems(next);
+      setEditingSectionId(null);
+    },
+    [editingTitle, orderedItems, commitItems],
+  );
+
+  const handleToggleSectionCollapse = useCallback(
+    (id: string) => {
+      const next = orderedItems.map((item) =>
+        item.type === "section" && item.id === id
+          ? { ...item, collapsed: !item.collapsed }
+          : item,
+      );
+      commitItems(next);
+    },
+    [orderedItems, commitItems],
+  );
+
+  const handleDeleteSection = useCallback(
+    (id: string) => {
+      commitItems(orderedItems.filter((item) => !(item.type === "section" && item.id === id)));
+    },
+    [orderedItems, commitItems],
+  );
+
+  const handleAddSymbolToWatchlist = useCallback(
+    (rawSym: string) => {
+      const sym = rawSym.trim().toUpperCase();
+      if (!sym) return;
+      if (removedSet.has(sym)) {
+        const nextRemoved = removedSymbols.filter((s) => s !== sym);
+        setRemovedSymbols(nextRemoved);
+        saveRemovedSymbols(nextRemoved);
+      }
+      if (!symbolMap.has(sym) && !customSymbols.includes(sym)) {
+        const nextCustom = [...customSymbols, sym];
+        setCustomSymbols(nextCustom);
+        saveCustomSymbols(nextCustom);
+      }
+      if (!watchlistSymbolSet.has(sym)) {
+        commitItems([...orderedItems, { type: "symbol", symbol: sym }]);
+      }
+      toast.success("Watchlist", `Added ${sym}`);
+    },
+    [
+      removedSet,
+      removedSymbols,
+      symbolMap,
+      customSymbols,
+      watchlistSymbolSet,
+      orderedItems,
+      commitItems,
+    ],
+  );
+
+  const handleRemoveSymbolFromWatchlist = useCallback(
+    (sym: string) => {
+      const nextItems = orderedItems.filter(
+        (item) => !(item.type === "symbol" && item.symbol === sym),
+      );
+      commitItems(nextItems);
+      if (!removedSet.has(sym)) {
+        const nextRemoved = [...removedSymbols, sym];
+        setRemovedSymbols(nextRemoved);
+        saveRemovedSymbols(nextRemoved);
+      }
+      toast.info("Removed", `${sym} removed from watchlist`);
+    },
+    [orderedItems, commitItems, removedSet, removedSymbols],
+  );
+
+  const handleResetWatchlist = useCallback(() => {
+    setRemovedSymbols([]);
+    saveRemovedSymbols([]);
+    setCustomSymbols([]);
+    saveCustomSymbols([]);
+    commitItems(activeFeedSymbols.map((s) => ({ type: "symbol", symbol: s.name })));
+    setSortKey("custom");
+    setSelectedCat(null);
+    setFilter("");
+    toast.success("Watchlist", "Reset to default symbols");
+  }, [activeFeedSymbols, commitItems]);
+
+  const handleMoveItem = useCallback(
+    (index: number, targetIndex: number) => {
+      commitItems(reorderWatchlistItems(orderedItems, index, targetIndex));
+      setSortKey("custom");
+    },
+    [orderedItems, commitItems],
+  );
+
   const categories = useMemo(() => {
-    const cats = new Set(symbols.map((s) => s.category || "Other"));
+    const cats = new Set<string>();
+    for (const sym of watchlistSymbolSet) {
+      cats.add(symbolMap.get(sym)?.category || "Other");
+    }
     return Array.from(cats).sort();
-  }, [symbols]);
+  }, [watchlistSymbolSet, symbolMap]);
 
-  const [selectedCat, setSelectedCat] = useState<string | null>(null);
+  const flaggedCount = useMemo(
+    () => Object.keys(flags).filter((s) => watchlistSymbolSet.has(s)).length,
+    [flags, watchlistSymbolSet],
+  );
 
-  const filtered = useMemo(() => {
-    return symbols
-      .filter((s) => {
-        if (filter && !s.name.toLowerCase().includes(filter.toLowerCase())) return false;
-        if (selectedCat === "★") return favorites.has(s.name);
-        if (selectedCat && selectedCat !== "★" && s.category !== selectedCat) return false;
-        return s.isActive !== false;
-      })
-      .sort((a, b) => {
-        const aFav = favorites.has(a.name) ? 0 : 1;
-        const bFav = favorites.has(b.name) ? 0 : 1;
-        if (aFav !== bFav) return aFav - bFav;
-        return a.name.localeCompare(b.name);
+  // Whether we are showing the structured section view (custom order, no active filter/category)
+  const isStructuredView = !filter && !selectedCat && sortKey === "custom";
+
+  // Count symbols per section for display badges
+  const sectionCounts = useMemo(() => {
+    const counts = new Map<string, number>();
+    let currentSec: string | null = null;
+    for (const item of orderedItems) {
+      if (item.type === "section") {
+        currentSec = item.id;
+        counts.set(currentSec, 0);
+      } else if (currentSec) {
+        counts.set(currentSec, (counts.get(currentSec) ?? 0) + 1);
+      }
+    }
+    return counts;
+  }, [orderedItems]);
+
+  // Flat filtered/sorted symbols when filtering or sorting
+  const flatFilteredSymbols = useMemo(() => {
+    const syms: WatchlistSymbolMeta[] = [];
+    for (const item of orderedItems) {
+      if (item.type !== "symbol") continue;
+      const meta = symbolMap.get(item.symbol) ?? { name: item.symbol, category: "Custom" };
+      if (filter && !meta.name.toLowerCase().includes(filter.toLowerCase())) continue;
+      if (selectedCat === "★" && !favorites.has(meta.name)) continue;
+      if (selectedCat === "⚑" && !flags[meta.name]) continue;
+      if (
+        selectedCat &&
+        selectedCat !== "★" &&
+        selectedCat !== "⚑" &&
+        (meta.category || "Other") !== selectedCat
+      ) {
+        continue;
+      }
+      syms.push(meta);
+    }
+
+    if (sortKey === "name-asc") {
+      syms.sort((a, b) => a.name.localeCompare(b.name));
+    } else if (sortKey === "name-desc") {
+      syms.sort((a, b) => b.name.localeCompare(a.name));
+    } else if (sortKey === "price-desc") {
+      syms.sort((a, b) => (ticks[b.name]?.bid ?? -1) - (ticks[a.name]?.bid ?? -1));
+    } else if (sortKey === "price-asc") {
+      syms.sort((a, b) => (ticks[a.name]?.bid ?? Infinity) - (ticks[b.name]?.bid ?? Infinity));
+    }
+    return syms;
+  }, [orderedItems, symbolMap, filter, selectedCat, favorites, flags, sortKey, ticks]);
+
+  // Add-symbol modal catalog
+  const addCatalog = useMemo(() => {
+    const q = addQuery.trim().toLowerCase();
+    const all = activeFeedSymbols.filter(
+      (s) =>
+        !q ||
+        s.name.toLowerCase().includes(q) ||
+        (s.displayName && s.displayName.toLowerCase().includes(q)) ||
+        (s.category && s.category.toLowerCase().includes(q)),
+    );
+    return all;
+  }, [activeFeedSymbols, addQuery]);
+
+  const cycleNameSort = () => {
+    setSortKey((prev) =>
+      prev === "name-asc" ? "name-desc" : prev === "name-desc" ? "custom" : "name-asc",
+    );
+  };
+
+  const cyclePriceSort = () => {
+    setSortKey((prev) =>
+      prev === "price-desc" ? "price-asc" : prev === "price-asc" ? "custom" : "price-desc",
+    );
+  };
+
+  const handleQuickTrade = useCallback(
+    (symbolName: string, side: "BUY" | "SELL") => {
+      if (!isFeedConnected) {
+        toast.warning("No Data Feed", "Cannot trade while disconnected");
+        return;
+      }
+      if (!accountId) {
+        toast.warning("No Account", "Select an account first");
+        return;
+      }
+      placeOrder.mutate(
+        {
+          accountId,
+          symbol: symbolName,
+          side,
+          type: "MARKET",
+          quantity: 0.1,
+        },
+        {
+          onSuccess: () => toast.success("Quick Trade", `${side} 0.1 ${symbolName}`),
+          onError: (err: unknown) =>
+            toast.error("Trade Failed", (err as { message?: string })?.message || "Failed"),
+        },
+      );
+    },
+    [isFeedConnected, accountId, placeOrder],
+  );
+
+  const renderSymbolRow = (s: WatchlistSymbolMeta, orderedIndex: number | null) => {
+    const t = ticks[s.name];
+    const isFav = favorites.has(s.name);
+    const flagColor = flags[s.name];
+    const flagHex = flagColor ? FLAG_HEX_MAP.get(flagColor) : undefined;
+    const decimals = getPipDigits(s, s.name);
+    const spread = t ? formatSpreadPips(t.bid, t.ask, s, s.name) : null;
+    const isDragging = orderedIndex != null && dragIdx === orderedIndex;
+    const isDropTarget = orderedIndex != null && dropIdx === orderedIndex && dragIdx !== orderedIndex;
+
+    const onDragStart = (e: DragEvent<HTMLDivElement>) => {
+      if (orderedIndex == null) return;
+      setDragIdx(orderedIndex);
+      e.dataTransfer.effectAllowed = "move";
+      e.dataTransfer.setData("text/plain", String(orderedIndex));
+    };
+
+    const onDragOver = (e: DragEvent<HTMLDivElement>) => {
+      if (orderedIndex == null || dragIdx == null) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "move";
+      if (dropIdx !== orderedIndex) setDropIdx(orderedIndex);
+    };
+
+    const onDrop = (e: DragEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      if (orderedIndex != null && dragIdx != null && dragIdx !== orderedIndex) {
+        handleMoveItem(dragIdx, orderedIndex);
+      }
+      setDragIdx(null);
+      setDropIdx(null);
+    };
+
+    const onRowContextMenu = (e: ReactMouseEvent<HTMLDivElement>) => {
+      e.preventDefault();
+      const idx =
+        orderedIndex ??
+        orderedItems.findIndex((it) => it.type === "symbol" && it.symbol === s.name);
+      setCtxMenu({
+        kind: "symbol",
+        symbol: s.name,
+        index: idx >= 0 ? idx : 0,
+        x: Math.min(e.clientX, window.innerWidth - 210),
+        y: Math.min(e.clientY, window.innerHeight - 280),
       });
-  }, [symbols, filter, selectedCat, favorites]);
+    };
+
+    return (
+      <div
+        key={s.id || s.name}
+        data-watchlist-symbol={s.name}
+        draggable={orderedIndex != null}
+        onDragStart={onDragStart}
+        onDragOver={onDragOver}
+        onDrop={onDrop}
+        onDragEnd={() => {
+          setDragIdx(null);
+          setDropIdx(null);
+        }}
+        onContextMenu={onRowContextMenu}
+        className={cn(
+          "relative w-full flex items-center justify-between px-2.5 py-1.5 text-xs hover:bg-secondary/80 border-b border-border/30 group transition-colors",
+          s.name === selectedSymbol && "bg-secondary",
+          isDragging && "opacity-40",
+          isDropTarget && "border-t-2 border-t-primary",
+        )}
+      >
+        {/* TradingView left-edge bookmark flag */}
+        {flagHex && (
+          <span
+            className="absolute left-0 top-1 bottom-1 w-[3px] rounded-r"
+            style={{ backgroundColor: flagHex }}
+          />
+        )}
+
+        <div className="flex items-center gap-1 min-w-0 flex-1">
+          {orderedIndex != null && (
+            <GripVertical className="h-3 w-3 shrink-0 text-muted-foreground/20 group-hover:text-muted-foreground/60 cursor-grab" />
+          )}
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              toggleFavorite(s.name);
+            }}
+            title={isFav ? "Remove from favorites" : "Add to favorites"}
+            className={cn(
+              "shrink-0",
+              isFav ? "text-yellow-400" : "text-muted-foreground/25 hover:text-yellow-400/70",
+            )}
+          >
+            <Star className="h-3 w-3" fill={isFav ? "currentColor" : "none"} />
+          </button>
+          <div
+            onClick={() => onSelect(s.name)}
+            role="button"
+            tabIndex={0}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") onSelect(s.name);
+            }}
+            className="text-left flex-1 min-w-0 cursor-pointer pl-0.5"
+          >
+            <div className="font-semibold truncate leading-tight">{s.name}</div>
+            {cols.showCategory && (
+              <div className="text-[10px] text-muted-foreground/75 truncate leading-tight flex items-center gap-1.5">
+                <span>{s.category || "Market"}</span>
+                {cols.showSpread && spread && (
+                  <span className="font-mono text-[9px] text-muted-foreground/60">
+                    {spread}p
+                  </span>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="flex items-center gap-1 shrink-0">
+          {t ? (
+            <div className="flex items-center gap-1 cursor-pointer" onClick={() => onSelect(s.name)}>
+              <div className="text-right font-mono tabular-nums leading-tight">
+                {cols.showBidAsk ? (
+                  <>
+                    <div className="text-buy text-[11px]">{formatNumber(t.bid, decimals)}</div>
+                    <div className="text-sell text-[10px] opacity-85">
+                      {formatNumber(t.ask, decimals)}
+                    </div>
+                  </>
+                ) : (
+                  <div className="text-foreground text-[11px] font-medium">
+                    {formatNumber(t.bid, decimals)}
+                  </div>
+                )}
+              </div>
+              {oneClick && accountId && (
+                <div className="hidden group-hover:flex flex-col gap-0.5 ml-0.5">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleQuickTrade(s.name, "BUY");
+                    }}
+                    className="px-1 py-0.5 text-[8px] rounded bg-buy/20 text-buy hover:bg-buy/30 font-semibold"
+                  >
+                    B
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleQuickTrade(s.name, "SELL");
+                    }}
+                    className="px-1 py-0.5 text-[8px] rounded bg-sell/20 text-sell hover:bg-sell/30 font-semibold"
+                  >
+                    S
+                  </button>
+                </div>
+              )}
+            </div>
+          ) : (
+            <span className="text-muted-foreground font-mono text-[11px]">--</span>
+          )}
+
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              handleRemoveSymbolFromWatchlist(s.name);
+            }}
+            title={`Remove ${s.name}`}
+            aria-label={`Remove ${s.name}`}
+            className="opacity-0 group-hover:opacity-100 p-0.5 rounded text-muted-foreground/60 hover:text-[#f23645] hover:bg-[#f23645]/10 transition-opacity"
+          >
+            <X className="h-3 w-3" />
+          </button>
+        </div>
+      </div>
+    );
+  };
 
   return (
-    <div className="flex flex-col h-full">
-      <div className="px-3 py-2 border-b border-border bg-secondary">
-        <h3 className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-1.5">
-          Watchlist
-        </h3>
-        <input
-          placeholder="Search..."
-          value={filter}
-          onChange={(e) => setFilter(e.target.value)}
-          className="w-full text-xs"
-        />
+    <div className="flex flex-col h-full select-none relative">
+      {/* ── TradingView-style Watchlist Header ── */}
+      <div className="px-2.5 py-2 border-b border-border bg-secondary/70">
+        <div className="flex items-center justify-between gap-1 mb-1.5">
+          <div className="flex items-center gap-1.5 min-w-0">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-foreground truncate">
+              Watchlist
+            </h3>
+            <span className="text-[10px] font-mono text-muted-foreground/70">
+              ({watchlistSymbolSet.size})
+            </span>
+          </div>
+
+          <div className="flex items-center gap-0.5">
+            <button
+              type="button"
+              onClick={() => {
+                setAddQuery("");
+                setShowAddModal(true);
+              }}
+              title="Add symbol to watchlist"
+              aria-label="Add symbol to watchlist"
+              className="flex h-6 w-6 items-center justify-center rounded text-muted-foreground hover:bg-card hover:text-foreground transition-colors"
+            >
+              <Plus className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => handleAddSectionAt(0, "SECTION")}
+              title="Add section divider"
+              aria-label="Add section divider"
+              className="flex h-6 w-6 items-center justify-center rounded text-muted-foreground hover:bg-card hover:text-foreground transition-colors"
+            >
+              <FolderPlus className="h-3.5 w-3.5" />
+            </button>
+            <div ref={settingsRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setShowSettingsMenu((v) => !v)}
+                title="Watchlist settings"
+                aria-label="Watchlist settings"
+                className="flex h-6 w-6 items-center justify-center rounded text-muted-foreground hover:bg-card hover:text-foreground transition-colors"
+              >
+                <MoreHorizontal className="h-3.5 w-3.5" />
+              </button>
+              {showSettingsMenu && (
+                <div className="absolute right-0 top-full mt-1 z-40 w-48 rounded-lg border border-border bg-card py-1 shadow-2xl text-xs">
+                  <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/70">
+                    Customize Columns
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => updateCols({ showBidAsk: !cols.showBidAsk })}
+                    className="flex w-full items-center justify-between px-3 py-1.5 hover:bg-secondary"
+                  >
+                    <span>Show Bid / Ask</span>
+                    {cols.showBidAsk && <Check className="h-3.5 w-3.5 text-primary" />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => updateCols({ showSpread: !cols.showSpread })}
+                    className="flex w-full items-center justify-between px-3 py-1.5 hover:bg-secondary"
+                  >
+                    <span>Show Spread (pips)</span>
+                    {cols.showSpread && <Check className="h-3.5 w-3.5 text-primary" />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => updateCols({ showCategory: !cols.showCategory })}
+                    className="flex w-full items-center justify-between px-3 py-1.5 hover:bg-secondary"
+                  >
+                    <span>Show Category</span>
+                    {cols.showCategory && <Check className="h-3.5 w-3.5 text-primary" />}
+                  </button>
+                  <div className="my-1 border-t border-border" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleAddSectionAt(orderedItems.length, "SECTION");
+                      setShowSettingsMenu(false);
+                    }}
+                    className="flex w-full items-center gap-2 px-3 py-1.5 hover:bg-secondary"
+                  >
+                    <FolderPlus className="h-3.5 w-3.5 text-muted-foreground" />
+                    <span>Add section at bottom</span>
+                  </button>
+                  {flaggedCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setFlags({});
+                        saveWatchlistFlags({});
+                        setShowSettingsMenu(false);
+                      }}
+                      className="flex w-full items-center gap-2 px-3 py-1.5 hover:bg-secondary"
+                    >
+                      <Flag className="h-3.5 w-3.5 text-muted-foreground" />
+                      <span>Clear all flags</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      updateCols(DEFAULT_WATCHLIST_COLS);
+                      handleResetWatchlist();
+                      setShowSettingsMenu(false);
+                    }}
+                    className="flex w-full items-center gap-2 px-3 py-1.5 text-muted-foreground hover:bg-secondary hover:text-foreground"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    <span>Reset default list</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+
+        <div className="relative">
+          <Search className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 h-3 w-3 text-muted-foreground/60" />
+          <input
+            placeholder="Filter symbols..."
+            value={filter}
+            onChange={(e) => setFilter(e.target.value)}
+            className="w-full rounded border border-border/70 bg-background/80 pl-6 pr-6 py-1 text-xs focus:border-primary focus:outline-none"
+          />
+          {filter && (
+            <button
+              type="button"
+              onClick={() => setFilter("")}
+              className="absolute right-1.5 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          )}
+        </div>
       </div>
+
+      {/* ── Filter Tabs (All / ★ / ⚑ / Categories) ── */}
       <div className="flex gap-1 px-2 py-1 border-b border-border overflow-x-auto text-[10px]">
         <button
+          type="button"
           onClick={() => setSelectedCat(null)}
           className={cn(
-            "px-2 py-0.5 rounded whitespace-nowrap",
+            "px-2 py-0.5 rounded whitespace-nowrap transition-colors",
             !selectedCat ? "bg-primary text-primary-foreground" : "hover:bg-secondary",
           )}
         >
           All
         </button>
         <button
+          type="button"
           onClick={() => setSelectedCat("★")}
           className={cn(
-            "px-2 py-0.5 rounded whitespace-nowrap flex items-center gap-0.5",
+            "px-2 py-0.5 rounded whitespace-nowrap flex items-center gap-0.5 transition-colors",
             selectedCat === "★"
               ? "bg-primary text-primary-foreground"
               : "hover:bg-secondary text-yellow-400",
@@ -133,12 +818,28 @@ function GenericWatchlistPanel({
           <Star className="h-2.5 w-2.5" fill="currentColor" />
           {favorites.size > 0 && <span className="text-[9px]">{favorites.size}</span>}
         </button>
+        {flaggedCount > 0 && (
+          <button
+            type="button"
+            onClick={() => setSelectedCat("⚑")}
+            className={cn(
+              "px-2 py-0.5 rounded whitespace-nowrap flex items-center gap-0.5 transition-colors",
+              selectedCat === "⚑"
+                ? "bg-primary text-primary-foreground"
+                : "hover:bg-secondary text-[#f23645]",
+            )}
+          >
+            <Flag className="h-2.5 w-2.5" fill="currentColor" />
+            <span className="text-[9px]">{flaggedCount}</span>
+          </button>
+        )}
         {categories.map((c) => (
           <button
             key={c}
+            type="button"
             onClick={() => setSelectedCat(c)}
             className={cn(
-              "px-2 py-0.5 rounded whitespace-nowrap",
+              "px-2 py-0.5 rounded whitespace-nowrap transition-colors",
               selectedCat === c ? "bg-primary text-primary-foreground" : "hover:bg-secondary",
             )}
           >
@@ -146,97 +847,456 @@ function GenericWatchlistPanel({
           </button>
         ))}
       </div>
+
+      {/* ── Sortable Column Header ── */}
+      <div className="flex items-center justify-between px-3 py-1 border-b border-border/70 bg-secondary/30 text-[10px] font-medium text-muted-foreground">
+        <button
+          type="button"
+          onClick={cycleNameSort}
+          className="inline-flex items-center gap-1 hover:text-foreground transition-colors"
+        >
+          <span>Symbol</span>
+          {sortKey === "name-asc" && <ArrowUp className="h-2.5 w-2.5 text-primary" />}
+          {sortKey === "name-desc" && <ArrowDown className="h-2.5 w-2.5 text-primary" />}
+        </button>
+        <button
+          type="button"
+          onClick={cyclePriceSort}
+          className="inline-flex items-center gap-1 hover:text-foreground transition-colors"
+        >
+          <span>{cols.showBidAsk ? "Bid / Ask" : "Last"}</span>
+          {sortKey === "price-desc" && <ArrowDown className="h-2.5 w-2.5 text-primary" />}
+          {sortKey === "price-asc" && <ArrowUp className="h-2.5 w-2.5 text-primary" />}
+        </button>
+      </div>
+
+      {/* ── Watchlist Rows (Structured with Sections OR Flat Filtered/Sorted) ── */}
       <div className="flex-1 overflow-y-auto">
-        {filtered.map((s) => {
-          const t = ticks[s.name];
-          const isFav = favorites.has(s.name);
-          const decimals = getPipDigits(s, s.name);
-          const handleQuickTrade = (side: "BUY" | "SELL") => {
-            if (!isFeedConnected) {
-              toast.warning("No Data Feed", "Cannot trade while disconnected");
-              return;
-            }
-            if (!accountId) {
-              toast.warning("No Account", "Select an account first");
-              return;
-            }
-            placeOrder.mutate(
-              {
-                accountId,
-                symbol: s.name,
-                side,
-                type: "MARKET",
-                quantity: 0.1,
-              },
-              {
-                onSuccess: () => toast.success("Quick Trade", `${side} 0.1 ${s.name}`),
-                onError: (err: unknown) =>
-                  toast.error("Trade Failed", (err as { message?: string })?.message || "Failed"),
-              },
-            );
-          };
-          return (
-            <div
-              key={s.id || s.name}
-              className={cn(
-                "w-full flex items-center justify-between px-3 py-1.5 text-xs hover:bg-secondary border-b border-border/30 group",
-                s.name === selectedSymbol && "bg-secondary",
-              )}
-            >
-              <button
-                onClick={(e) => {
-                  e.stopPropagation();
-                  toggleFavorite(s.name);
-                }}
-                className={cn(
-                  "shrink-0 mr-1",
-                  isFav ? "text-yellow-400" : "text-muted-foreground/20 hover:text-yellow-400/60",
-                )}
-              >
-                <Star className="h-3 w-3" fill={isFav ? "currentColor" : "none"} />
-              </button>
-              <div
-                onClick={() => onSelect(s.name)}
-                role="button"
-                tabIndex={0}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter" || e.key === " ") onSelect(s.name);
-                }}
-                className="text-left flex-1 min-w-0 cursor-pointer"
-              >
-                <div className="font-semibold">{s.name}</div>
-                <div className="text-[10px] text-muted-foreground">{s.category}</div>
-              </div>
-              {t ? (
-                <div className="flex items-center gap-1 cursor-pointer" onClick={() => onSelect(s.name)}>
-                  <div className="text-right font-mono">
-                    <div className="text-buy">{formatNumber(t.bid, decimals)}</div>
-                    <div className="text-sell">{formatNumber(t.ask, decimals)}</div>
+        {isStructuredView ? (
+          (() => {
+            let currentCollapsed = false;
+            return orderedItems.map((item, idx) => {
+              if (item.type === "section") {
+                currentCollapsed = Boolean(item.collapsed);
+                const isEditing = editingSectionId === item.id;
+                const count = sectionCounts.get(item.id) ?? 0;
+                const isDragging = dragIdx === idx;
+                const isDropTarget = dropIdx === idx && dragIdx !== idx;
+
+                return (
+                  <div
+                    key={item.id}
+                    draggable={!isEditing}
+                    onDragStart={(e) => {
+                      setDragIdx(idx);
+                      e.dataTransfer.effectAllowed = "move";
+                      e.dataTransfer.setData("text/plain", String(idx));
+                    }}
+                    onDragOver={(e) => {
+                      if (dragIdx == null) return;
+                      e.preventDefault();
+                      if (dropIdx !== idx) setDropIdx(idx);
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      if (dragIdx != null && dragIdx !== idx) {
+                        handleMoveItem(dragIdx, idx);
+                      }
+                      setDragIdx(null);
+                      setDropIdx(null);
+                    }}
+                    onDragEnd={() => {
+                      setDragIdx(null);
+                      setDropIdx(null);
+                    }}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      setCtxMenu({
+                        kind: "section",
+                        id: item.id,
+                        title: item.title,
+                        index: idx,
+                        x: Math.min(e.clientX, window.innerWidth - 200),
+                        y: Math.min(e.clientY, window.innerHeight - 200),
+                      });
+                    }}
+                    className={cn(
+                      "flex items-center gap-1 px-2 py-1 bg-secondary/55 border-y border-border/60 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground group",
+                      isDragging && "opacity-40",
+                      isDropTarget && "border-t-2 border-t-primary",
+                    )}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => handleToggleSectionCollapse(item.id)}
+                      className="text-muted-foreground hover:text-foreground"
+                      title={item.collapsed ? "Expand section" : "Collapse section"}
+                    >
+                      {item.collapsed ? (
+                        <ChevronRight className="h-3 w-3" />
+                      ) : (
+                        <ChevronDown className="h-3 w-3" />
+                      )}
+                    </button>
+
+                    {isEditing ? (
+                      <input
+                        autoFocus
+                        value={editingTitle}
+                        onChange={(e) => setEditingTitle(e.target.value)}
+                        onBlur={() => handleCommitSectionRename(item.id)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") handleCommitSectionRename(item.id);
+                          if (e.key === "Escape") setEditingSectionId(null);
+                        }}
+                        className="flex-1 min-w-0 rounded bg-background px-1.5 py-0.5 text-[10px] font-semibold uppercase text-foreground border border-primary focus:outline-none"
+                      />
+                    ) : (
+                      <span
+                        onDoubleClick={() => {
+                          setEditingSectionId(item.id);
+                          setEditingTitle(item.title);
+                        }}
+                        className="flex-1 truncate cursor-pointer text-foreground/85"
+                        title="Double-click to rename section"
+                      >
+                        {item.title}
+                        <span className="ml-1.5 font-mono text-[9px] text-muted-foreground/60">
+                          {count}
+                        </span>
+                      </span>
+                    )}
+
+                    {!isEditing && (
+                      <div className="hidden group-hover:flex items-center gap-0.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingSectionId(item.id);
+                            setEditingTitle(item.title);
+                          }}
+                          title="Rename section"
+                          className="p-0.5 rounded hover:bg-card hover:text-foreground"
+                        >
+                          <Pencil className="h-2.5 w-2.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteSection(item.id)}
+                          title="Delete section (keeps symbols)"
+                          className="p-0.5 rounded hover:bg-[#f23645]/10 hover:text-[#f23645]"
+                        >
+                          <X className="h-2.5 w-2.5" />
+                        </button>
+                      </div>
+                    )}
                   </div>
-                  {oneClick && accountId && (
-                    <div className="hidden group-hover:flex flex-col gap-0.5 ml-1">
-                      <button
-                        onClick={() => handleQuickTrade("BUY")}
-                        className="px-1 py-0.5 text-[8px] rounded bg-buy/20 text-buy hover:bg-buy/30 font-semibold"
-                      >
-                        B
-                      </button>
-                      <button
-                        onClick={() => handleQuickTrade("SELL")}
-                        className="px-1 py-0.5 text-[8px] rounded bg-sell/20 text-sell hover:bg-sell/30 font-semibold"
-                      >
-                        S
-                      </button>
+                );
+              }
+
+              if (currentCollapsed) return null;
+              const meta = symbolMap.get(item.symbol) ?? {
+                name: item.symbol,
+                category: "Custom",
+              };
+              return renderSymbolRow(meta, idx);
+            });
+          })()
+        ) : flatFilteredSymbols.length > 0 ? (
+          flatFilteredSymbols.map((s) => renderSymbolRow(s, null))
+        ) : (
+          <div className="px-3 py-6 text-center text-xs text-muted-foreground">
+            No symbols match filter.
+          </div>
+        )}
+      </div>
+
+      {/* ── Add Symbol Modal (TradingView "+" button) ── */}
+      {showAddModal && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-[2px] p-4"
+          onClick={() => setShowAddModal(false)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-xl border border-border bg-card shadow-2xl overflow-hidden flex flex-col max-h-[75vh]"
+          >
+            <div className="flex items-center justify-between px-4 py-3 border-b border-border">
+              <h4 className="text-sm font-semibold text-foreground">Add Symbol to Watchlist</h4>
+              <button
+                type="button"
+                onClick={() => setShowAddModal(false)}
+                className="p-1 rounded text-muted-foreground hover:bg-secondary hover:text-foreground"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="p-3 border-b border-border flex items-center gap-2">
+              <div className="relative flex-1">
+                <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
+                <input
+                  autoFocus
+                  placeholder="Search instruments or type custom symbol (e.g. XAUUSD)..."
+                  value={addQuery}
+                  onChange={(e) => setAddQuery(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") setShowAddModal(false);
+                    if (e.key === "Enter" && addQuery.trim()) {
+                      const exact = addCatalog[0];
+                      handleAddSymbolToWatchlist(exact ? exact.name : addQuery);
+                      setAddQuery("");
+                    }
+                  }}
+                  className="w-full rounded-md border border-border bg-background pl-8 pr-3 py-1.5 text-xs focus:border-primary focus:outline-none"
+                />
+              </div>
+              {addQuery.trim() &&
+                !addCatalog.some(
+                  (s) => s.name.toLowerCase() === addQuery.trim().toLowerCase(),
+                ) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleAddSymbolToWatchlist(addQuery);
+                      setAddQuery("");
+                    }}
+                    className="shrink-0 rounded-md bg-primary px-2.5 py-1.5 text-xs font-medium text-primary-foreground hover:bg-primary/90"
+                  >
+                    + Add “{addQuery.trim().toUpperCase()}”
+                  </button>
+                )}
+            </div>
+            <div className="flex-1 overflow-y-auto divide-y divide-border/40">
+              {addCatalog.map((s) => {
+                const inList = watchlistSymbolSet.has(s.name);
+                return (
+                  <button
+                    key={s.id || s.name}
+                    type="button"
+                    onClick={() => {
+                      if (inList) handleRemoveSymbolFromWatchlist(s.name);
+                      else handleAddSymbolToWatchlist(s.name);
+                    }}
+                    className="flex w-full items-center justify-between px-4 py-2 text-left text-xs hover:bg-secondary/70 transition-colors"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-semibold text-foreground">{s.name}</div>
+                      <div className="text-[10px] text-muted-foreground">
+                        {s.displayName || s.category || "Instrument"}
+                      </div>
                     </div>
-                  )}
+                    <span
+                      className={cn(
+                        "flex h-6 w-6 items-center justify-center rounded-full border transition-colors",
+                        inList
+                          ? "border-primary bg-primary/15 text-primary"
+                          : "border-border text-muted-foreground hover:border-foreground hover:text-foreground",
+                      )}
+                    >
+                      {inList ? <Check className="h-3.5 w-3.5" /> : <Plus className="h-3.5 w-3.5" />}
+                    </span>
+                  </button>
+                );
+              })}
+              {addCatalog.length === 0 && (
+                <div className="px-4 py-6 text-center text-xs text-muted-foreground">
+                  No catalog match. Press Enter to add{" "}
+                  <span className="font-mono font-semibold text-foreground">
+                    {addQuery.trim().toUpperCase()}
+                  </span>{" "}
+                  as a custom symbol.
                 </div>
-              ) : (
-                <span className="text-muted-foreground">--</span>
               )}
             </div>
-          );
-        })}
-      </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── Right-click Context Menu (Symbol or Section) ── */}
+      {ctxMenu && (
+        <>
+          <div
+            className="fixed inset-0 z-40"
+            onClick={() => setCtxMenu(null)}
+            onContextMenu={(e) => {
+              e.preventDefault();
+              setCtxMenu(null);
+            }}
+          />
+          <div
+            style={{ left: ctxMenu.x, top: ctxMenu.y }}
+            className="fixed z-50 w-52 rounded-lg border border-border bg-card/98 py-1 shadow-2xl backdrop-blur-xl text-xs"
+          >
+            {ctxMenu.kind === "symbol" ? (
+              <>
+                <div className="px-3 py-1 flex items-center justify-between">
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                    Flag {ctxMenu.symbol}
+                  </span>
+                  {flags[ctxMenu.symbol] && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSymbolFlag(ctxMenu.symbol, null);
+                        setCtxMenu(null);
+                      }}
+                      className="text-[10px] text-muted-foreground hover:text-foreground"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+                <div className="px-3 pb-1.5 flex items-center gap-1.5">
+                  {WATCHLIST_FLAG_COLORS.map((fc) => (
+                    <button
+                      key={fc.id}
+                      type="button"
+                      title={fc.label}
+                      onClick={() => {
+                        setSymbolFlag(
+                          ctxMenu.symbol,
+                          flags[ctxMenu.symbol] === fc.id ? null : fc.id,
+                        );
+                        setCtxMenu(null);
+                      }}
+                      className={cn(
+                        "h-4 w-4 rounded-full border transition-transform hover:scale-110",
+                        flags[ctxMenu.symbol] === fc.id
+                          ? "border-white ring-2 ring-primary"
+                          : "border-transparent",
+                      )}
+                      style={{ backgroundColor: fc.hex }}
+                    />
+                  ))}
+                </div>
+                <div className="my-1 border-t border-border" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleAddSectionAt(ctxMenu.index, "SECTION");
+                    setCtxMenu(null);
+                  }}
+                  className="flex w-full items-center gap-2 px-3 py-1.5 hover:bg-secondary"
+                >
+                  <FolderPlus className="h-3.5 w-3.5 text-muted-foreground" />
+                  <span>Add section above</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleAddSectionAt(ctxMenu.index + 1, "SECTION");
+                    setCtxMenu(null);
+                  }}
+                  className="flex w-full items-center gap-2 px-3 py-1.5 hover:bg-secondary"
+                >
+                  <FolderPlus className="h-3.5 w-3.5 text-muted-foreground" />
+                  <span>Add section below</span>
+                </button>
+                <div className="my-1 border-t border-border" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    toggleFavorite(ctxMenu.symbol);
+                    setCtxMenu(null);
+                  }}
+                  className="flex w-full items-center gap-2 px-3 py-1.5 hover:bg-secondary"
+                >
+                  <Star className="h-3.5 w-3.5 text-yellow-400" />
+                  <span>
+                    {favorites.has(ctxMenu.symbol) ? "Remove favorite" : "Add to favorites"}
+                  </span>
+                </button>
+                {onAddAlert && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onSelect(ctxMenu.symbol);
+                      onAddAlert(ctxMenu.symbol);
+                      setCtxMenu(null);
+                    }}
+                    className="flex w-full items-center gap-2 px-3 py-1.5 hover:bg-secondary"
+                  >
+                    <Bell className="h-3.5 w-3.5 text-amber-400" />
+                    <span>Add alert on {ctxMenu.symbol}…</span>
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleMoveItem(ctxMenu.index, 0);
+                    setCtxMenu(null);
+                  }}
+                  className="flex w-full items-center gap-2 px-3 py-1.5 hover:bg-secondary"
+                >
+                  <ArrowUp className="h-3.5 w-3.5 text-muted-foreground" />
+                  <span>Move to top</span>
+                </button>
+                <div className="my-1 border-t border-border" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleRemoveSymbolFromWatchlist(ctxMenu.symbol);
+                    setCtxMenu(null);
+                  }}
+                  className="flex w-full items-center gap-2 px-3 py-1.5 text-[#f23645] hover:bg-[#f23645]/10"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  <span>Remove {ctxMenu.symbol}</span>
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingSectionId(ctxMenu.id);
+                    setEditingTitle(ctxMenu.title);
+                    setCtxMenu(null);
+                  }}
+                  className="flex w-full items-center gap-2 px-3 py-1.5 hover:bg-secondary"
+                >
+                  <Pencil className="h-3.5 w-3.5 text-muted-foreground" />
+                  <span>Rename section</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleAddSectionAt(ctxMenu.index, "SECTION");
+                    setCtxMenu(null);
+                  }}
+                  className="flex w-full items-center gap-2 px-3 py-1.5 hover:bg-secondary"
+                >
+                  <FolderPlus className="h-3.5 w-3.5 text-muted-foreground" />
+                  <span>Add section above</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleAddSectionAt(ctxMenu.index + 1, "SECTION");
+                    setCtxMenu(null);
+                  }}
+                  className="flex w-full items-center gap-2 px-3 py-1.5 hover:bg-secondary"
+                >
+                  <FolderPlus className="h-3.5 w-3.5 text-muted-foreground" />
+                  <span>Add section below</span>
+                </button>
+                <div className="my-1 border-t border-border" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    handleDeleteSection(ctxMenu.id);
+                    setCtxMenu(null);
+                  }}
+                  className="flex w-full items-center gap-2 px-3 py-1.5 text-[#f23645] hover:bg-[#f23645]/10"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  <span>Delete section</span>
+                </button>
+              </>
+            )}
+          </div>
+        </>
+      )}
     </div>
   );
 }

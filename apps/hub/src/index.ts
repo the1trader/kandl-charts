@@ -1,12 +1,13 @@
-import { SimProvider } from "./bridge/simProvider.ts";
+import { CTraderBridgeSource } from "./bridge/ctraderBridge.ts";
 import { FileBridgeSource } from "./bridge/fileBridge.ts";
+import { SimProvider } from "./bridge/simProvider.ts";
 import { TcpBridgeServer } from "./bridge/tcpBridge.ts";
 import { loadConfig } from "./config.ts";
 import { InstrumentRegistry } from "./instruments.ts";
 import { createHubServer, type FeedStatusProvider, type RemoteIngestPayload } from "./server.ts";
 import { AlertEngine } from "./services/alertEngine.ts";
 import { BarAggregator, TIMEFRAMES, type Timeframe } from "./services/barAggregator.ts";
-import { FanoutBus } from "./services/fanoutBus.ts";
+import { FanoutBus, type FeedSource } from "./services/fanoutBus.ts";
 import { SqliteStore, type StoredCandle } from "./store/sqliteStore.ts";
 
 const VALID_TFS = new Set<string>(TIMEFRAMES);
@@ -20,7 +21,19 @@ async function main() {
 
   const registry = new InstrumentRegistry(config.symbols);
   const store = new SqliteStore(config.dataDir);
-  const aggregator = new BarAggregator(store);
+
+  // If the candle session alignment changed (e.g. utc -> ny_close), clear old 4h/1d/1w bars
+  // so they rebuild cleanly from 1h history without mixing overlapping UTC & NY-close buckets.
+  const prevAlignment = store.getStorage("__system__", "candle_session_alignment");
+  if (prevAlignment !== config.candleSessionAlignment) {
+    console.log(
+      `[KandlHub] Session alignment ${prevAlignment ?? "unset"} -> ${config.candleSessionAlignment}; rebuilding 4h/1d/1w candles`,
+    );
+    store.clearCandlesForTimeframes(["4h", "1d", "1w"]);
+    store.setStorage("__system__", "candle_session_alignment", config.candleSessionAlignment);
+  }
+
+  const aggregator = new BarAggregator(store, config.candleSessionAlignment);
   aggregator.seedFromStore(config.symbols);
 
   const bus = new FanoutBus();
@@ -58,6 +71,8 @@ async function main() {
     }
   };
 
+  const liveFeedLabel: FeedSource = config.feedMode === "ctrader" ? "ctrader" : "exness-mt5";
+
   const announceConnected = (info: {
     account?: number;
     server?: string;
@@ -77,9 +92,7 @@ async function main() {
     bus.broadcast({
       type: "status",
       bridgeConnected: true,
-      feedSource: "exness-mt5",
-      account: info.account,
-      server: info.server,
+      feedSource: "live",
     });
   };
 
@@ -157,13 +170,24 @@ async function main() {
     }
   };
 
-  // ── Feed transport: file (investor-safe), tcp, or http (remote relay) ──
+  // ── Feed transport: cTrader Open API WS, or MT5 (file / tcp / http relay) ──
   let feed: FeedStatusProvider;
   let startFeed: () => Promise<void>;
   let stopFeed: () => Promise<void>;
   let feedConnected: () => boolean;
 
-  if (config.bridgeTransport === "tcp") {
+  if (config.feedMode === "ctrader") {
+    const ctrader = new CTraderBridgeSource(config.ctrader, config.symbols, {
+      onHello: (info) => announceConnected(info),
+      onDisconnect: announceDisconnected,
+      onTick: handleTick,
+      onBars: handleBars,
+    });
+    feed = ctrader;
+    startFeed = () => ctrader.start();
+    stopFeed = () => ctrader.stop();
+    feedConnected = () => ctrader.getStatus().connected;
+  } else if (config.bridgeTransport === "tcp") {
     const server = new TcpBridgeServer(config, registry, {
       onHello: (info) => announceConnected(info),
       onDisconnect: announceDisconnected,
@@ -219,8 +243,8 @@ async function main() {
     feedConnected = () => source.getStatus().connected || remoteStatus.connected;
   }
 
-  const getFeedSource = (): "exness-mt5" | "simulated" | "disconnected" => {
-    if (feedConnected()) return "exness-mt5";
+  const getFeedSource = (): FeedSource => {
+    if (feedConnected()) return liveFeedLabel;
     if (usingSim) return "simulated";
     return "disconnected";
   };

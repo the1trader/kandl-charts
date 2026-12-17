@@ -2,6 +2,7 @@ import { useEffect, useMemo } from "react";
 import { api } from "../../services/api.ts";
 import { useReplaySession } from "../../services/queries.ts";
 import type { Candle } from "../../services/schemas.ts";
+import { usePlanState } from "../../lib/planLimits.ts";
 import { useTradingStore } from "../../services/store.tsx";
 import { toast } from "../../services/toast.ts";
 
@@ -47,6 +48,7 @@ export function useReplayChartData(accountId: string | null): {
   const replayCursorTimestamp = useTradingStore((s) => s.replayCursorTimestamp);
   const setSelectedSymbol = useTradingStore((s) => s.setSelectedSymbol);
   const selectedSymbol = useTradingStore((s) => s.selectedSymbol);
+  const plan = usePlanState();
 
   const { data } = useReplaySession(
     isReplaying ? accountId : null,
@@ -70,11 +72,17 @@ export function useReplayChartData(accountId: string | null): {
     useTradingStore.getState().onReplayStateChanged("stopped");
   }, [isReplaying, data, replaySessionDate, accountId]);
 
-  // Progressive reveal: all 1m bars at or before the playback cursor.
+  // Progressive reveal: all 1m bars at or before the playback cursor, capped to
+  // the user's plan depth (Free: 2,000 · Pro: 5,000 · Premium: 10,000 bars).
   const replayCandles = useMemo<Candle[] | null>(() => {
     if (!isReplaying || !data || data.tickBuffer.length === 0) return null;
-    return sliceBufferToCursor(data.tickBuffer, replayCursorTimestamp);
-  }, [isReplaying, data, replayCursorTimestamp]);
+    const maxBars = plan.limits.replayMaxBars;
+    const bounded =
+      data.tickBuffer.length > maxBars
+        ? data.tickBuffer.slice(data.tickBuffer.length - maxBars)
+        : data.tickBuffer;
+    return sliceBufferToCursor(bounded, replayCursorTimestamp);
+  }, [isReplaying, data, replayCursorTimestamp, plan.limits.replayMaxBars]);
 
   return {
     replayCandles,

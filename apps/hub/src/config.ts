@@ -2,6 +2,9 @@ import path from "node:path";
 import fs from "node:fs";
 import { fileURLToPath } from "node:url";
 import dotenv from "dotenv";
+import type { CTraderConfig } from "./bridge/ctraderBridge.ts";
+import type { SessionAlignment } from "./services/barAggregator.ts";
+import { normalizePlanTier, type PlanTier } from "./services/entitlements.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "../../..");
@@ -15,7 +18,10 @@ export interface HubConfig {
   bridgeHost: string;
   bridgePort: number;
   bridgeToken: string;
-  feedMode: "mt5" | "auto";
+  feedMode: "mt5" | "ctrader" | "auto";
+  /** Candle session alignment for 4H/1D/1W: `ny_close` (5pm America/New_York = OANDA/TV) or `utc` (Exness UTC+0). */
+  candleSessionAlignment: SessionAlignment;
+  ctrader: CTraderConfig;
   simFallback: boolean;
   symbols: string[];
   dataDir: string;
@@ -32,6 +38,12 @@ export interface HubConfig {
   telegramBotToken: string;
   telegramChatId: string;
   telegramCooldownSec: number;
+  /** Default subscription tier for users not listed in `userTiers`. */
+  defaultPlanTier?: PlanTier;
+  /** Optional per-user tier map parsed from `USER_TIERS=user1:pro,user2:premium`. */
+  userTiers?: Record<string, PlanTier>;
+  /** Maximum concurrent active tabs per signed-up user (default 3; >3 cuts off all). */
+  maxActiveTabsPerUser?: number;
 }
 
 function parseList(raw: string | undefined, fallback: string[]): string[] {
@@ -86,7 +98,24 @@ export function loadConfig(): HubConfig {
     bridgeHost: process.env.BRIDGE_HOST?.trim() || "127.0.0.1",
     bridgePort: Number(process.env.BRIDGE_PORT || 18080),
     bridgeToken: process.env.BRIDGE_TOKEN?.trim() || "change-me-local-bridge-token",
-    feedMode: process.env.FEED_MODE?.trim().toLowerCase() === "auto" ? "auto" : "mt5",
+    feedMode: (() => {
+      const m = process.env.FEED_MODE?.trim().toLowerCase();
+      if (m === "ctrader" || m === "auto") return m;
+      return "mt5";
+    })(),
+    candleSessionAlignment:
+      process.env.CANDLE_SESSION_ALIGNMENT?.trim().toLowerCase() === "utc" ? "utc" : "ny_close",
+    ctrader: {
+      env: process.env.CTRADER_ENV?.trim().toLowerCase() === "live" ? "live" : "demo",
+      clientId: process.env.CTRADER_CLIENT_ID?.trim() || "",
+      clientSecret: process.env.CTRADER_CLIENT_SECRET?.trim() || "",
+      accessToken: process.env.CTRADER_ACCESS_TOKEN?.trim() || "",
+      refreshToken: process.env.CTRADER_REFRESH_TOKEN?.trim() || "",
+      accountId: process.env.CTRADER_ACCOUNT_ID?.trim()
+        ? Number(process.env.CTRADER_ACCOUNT_ID.trim())
+        : undefined,
+      wsUrl: process.env.CTRADER_WS_URL?.trim() || undefined,
+    },
     simFallback: process.env.SIM_FALLBACK === "1",
     symbols: parseList(process.env.SYMBOLS, [
       "XAUUSD",
@@ -113,5 +142,16 @@ export function loadConfig(): HubConfig {
     telegramBotToken: process.env.TELEGRAM_BOT_TOKEN?.trim() || "",
     telegramChatId: process.env.TELEGRAM_CHAT_ID?.trim() || "",
     telegramCooldownSec: Math.max(5, Number(process.env.TELEGRAM_COOLDOWN_SEC || 60)),
+    defaultPlanTier: normalizePlanTier(process.env.DEFAULT_PLAN_TIER),
+    userTiers: (() => {
+      const map: Record<string, PlanTier> = {};
+      const raw = process.env.USER_TIERS?.trim() || "";
+      for (const pair of raw.split(",")) {
+        const [u, t] = pair.split(":").map((s) => s.trim());
+        if (u && t) map[u] = normalizePlanTier(t);
+      }
+      return map;
+    })(),
+    maxActiveTabsPerUser: Math.max(1, Number(process.env.MAX_ACTIVE_TABS_PER_USER || 3)),
   };
 }

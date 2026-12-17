@@ -63,6 +63,7 @@ import { INDICATOR_REGISTRY, type IndicatorType } from "../../lib/indicators.ts"
 import { safeStorage } from "../../lib/safe-storage.ts";
 import { cn, formatNumber } from "../../lib/utils.ts";
 import { toast } from "../../services/toast.ts";
+import { loadCustomSymbols } from "./watchlistStore.ts";
 import {
   type DrawingLine,
   type DrawingTool,
@@ -175,16 +176,29 @@ export function ChartToolbar({
 }: ChartToolbarProps) {
   const [showSymbolSearch, setShowSymbolSearch] = useState(false);
   const [symbolFilter, setSymbolFilter] = useState("");
+  const [activeSearchIdx, setActiveSearchIdx] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const symbolMenuRef = useRef<HTMLDivElement>(null);
+  const symbolInputRef = useRef<HTMLInputElement>(null);
   const indicatorMenuRef = useRef<HTMLDivElement>(null);
   const feedStatus = useSyncExternalStore(subscribeHubFeedStatus, getHubFeedStatus);
   const chartPrefs = useChartPreferences();
 
   useEffect(() => {
-    const onOpenSearch = () => {
-      setSymbolFilter("");
+    const onOpenSearch = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ initialQuery?: string }>).detail;
+      const initial = typeof detail?.initialQuery === "string" ? detail.initialQuery : "";
+      setSymbolFilter(initial);
+      setActiveSearchIdx(0);
       setShowSymbolSearch(true);
+      window.requestAnimationFrame(() => {
+        const input = symbolInputRef.current;
+        if (input) {
+          input.focus();
+          const len = input.value.length;
+          input.setSelectionRange(len, len);
+        }
+      });
     };
     const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
     window.addEventListener("kandl:open-symbol-search", onOpenSearch);
@@ -239,12 +253,37 @@ export function ChartToolbar({
     }
   };
 
-  const filteredSymbols = symbols.filter(
-    (s) =>
-      s.name.toLowerCase().includes(symbolFilter.toLowerCase()) ||
-      (s.category || "").toLowerCase().includes(symbolFilter.toLowerCase()) ||
-      (s.displayName || "").toLowerCase().includes(symbolFilter.toLowerCase()),
-  );
+  const allSearchSymbols = (() => {
+    const existing = new Set(symbols.map((s) => s.name.toUpperCase()));
+    const extras = loadCustomSymbols()
+      .filter((name) => !existing.has(name.toUpperCase()))
+      .map((name) => ({
+        id: name,
+        name,
+        displayName: name,
+        category: "Custom",
+        assetClass: "Custom",
+      }));
+    return [...symbols, ...extras];
+  })();
+
+  const qLower = symbolFilter.trim().toLowerCase();
+  const filteredSymbols = allSearchSymbols
+    .filter(
+      (s) =>
+        !qLower ||
+        s.name.toLowerCase().includes(qLower) ||
+        (s.category || "").toLowerCase().includes(qLower) ||
+        (s.displayName || "").toLowerCase().includes(qLower),
+    )
+    .sort((a, b) => {
+      if (!qLower) return 0;
+      const aStarts = a.name.toLowerCase().startsWith(qLower) ? 0 : 1;
+      const bStarts = b.name.toLowerCase().startsWith(qLower) ? 0 : 1;
+      return aStarts - bStarts;
+    });
+  const clampedSearchIdx =
+    filteredSymbols.length > 0 ? Math.min(activeSearchIdx, filteredSymbols.length - 1) : 0;
 
   // Spread in standard trader pips via shared precision helper.
   const pipDigits = getPipDigits(symbolInfo, selectedSymbol);
@@ -258,47 +297,45 @@ export function ChartToolbar({
         <KandlMark className="h-4 w-4" />
         <span>Kandl</span>
       </span>
-      {!hasTrading && (
-        <button
-          type="button"
-          onClick={() => onRightPanel("alerts")}
-          title={
-            feedStatus.feedSource === "exness-mt5"
-              ? `Live Exness MT5${feedStatus.server ? ` (${feedStatus.server})` : ""}`
-              : feedStatus.feedSource === "simulated"
-                ? "Simulated feed (MT5 offline)"
-                : "MT5 bridge disconnected — click to open Alerts & Status"
-          }
-          className={cn(
-            "hidden lg:inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[10px] font-medium border shrink-0",
-            feedStatus.feedSource === "exness-mt5"
-              ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-400"
-              : feedStatus.feedSource === "simulated"
-                ? "border-amber-500/30 bg-amber-500/10 text-amber-400"
-                : "border-rose-500/30 bg-rose-500/10 text-rose-400",
-          )}
-        >
-          <span
-            className={cn(
-              "h-1.5 w-1.5 rounded-full",
-              feedStatus.feedSource === "exness-mt5"
-                ? "bg-emerald-400"
+      {!hasTrading && (() => {
+        const isLive =
+          feedStatus.feedSource === "live" ||
+          feedStatus.feedSource === "exness-mt5" ||
+          feedStatus.feedSource === "ctrader";
+        return (
+          <button
+            type="button"
+            onClick={() => onRightPanel("alerts")}
+            title={
+              isLive
+                ? "Market stream live — click to open Alerts"
                 : feedStatus.feedSource === "simulated"
-                  ? "bg-amber-400"
-                  : "bg-rose-400",
+                  ? "Simulated stream"
+                  : "Stream disconnected — click to open Alerts & Status"
+            }
+            className={cn(
+              "hidden lg:inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[10px] font-medium border shrink-0",
+              isLive
+                ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-400"
+                : feedStatus.feedSource === "simulated"
+                  ? "border-amber-500/30 bg-amber-500/10 text-amber-400"
+                  : "border-rose-500/30 bg-rose-500/10 text-rose-400",
             )}
-          />
-          {feedStatus.feedSource === "exness-mt5" ? (
-            <>
-              <span className="hidden 2xl:inline">Exness </span>Live
-            </>
-          ) : feedStatus.feedSource === "simulated" ? (
-            "Sim"
-          ) : (
-            "Offline"
-          )}
-        </button>
-      )}
+          >
+            <span
+              className={cn(
+                "h-1.5 w-1.5 rounded-full",
+                isLive
+                  ? "bg-emerald-400"
+                  : feedStatus.feedSource === "simulated"
+                    ? "bg-amber-400"
+                    : "bg-rose-400",
+              )}
+            />
+            {isLive ? "Live" : feedStatus.feedSource === "simulated" ? "Demo" : "Offline"}
+          </button>
+        );
+      })()}
       {/* Symbol Selector — TradingView style */}
       <div ref={symbolMenuRef} className="relative shrink-0">
         <button
@@ -377,46 +414,87 @@ export function ChartToolbar({
               </div>
             </div>
 
-            {/* Desktop: absolute dropdown */}
-            <div className="hidden md:block absolute top-full left-0 z-50 mt-1 w-72 bg-card border border-border rounded-lg shadow-2xl overflow-hidden">
+            {/* Desktop: TradingView-style keyboard-navigable symbol search */}
+            <div
+              role="dialog"
+              aria-label="Symbol search"
+              className="hidden md:block absolute top-full left-0 z-50 mt-1 w-80 bg-card border border-border rounded-lg shadow-2xl overflow-hidden"
+            >
               <div className="flex items-center gap-2 px-3 py-2 border-b border-border">
                 <Search className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
                 <input
+                  ref={symbolInputRef}
                   autoFocus
-                  placeholder="Search symbol… (Enter to select)"
+                  placeholder="Type pair name… (Enter to switch)"
                   value={symbolFilter}
-                  onChange={(e) => setSymbolFilter(e.target.value)}
+                  onChange={(e) => {
+                    setSymbolFilter(e.target.value);
+                    setActiveSearchIdx(0);
+                  }}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter" && filteredSymbols[0]) {
-                      onSymbolChange(filteredSymbols[0].name);
+                    if (e.key === "ArrowDown") {
+                      e.preventDefault();
+                      if (filteredSymbols.length > 0) {
+                        setActiveSearchIdx((i) => (i + 1) % filteredSymbols.length);
+                      }
+                    } else if (e.key === "ArrowUp") {
+                      e.preventDefault();
+                      if (filteredSymbols.length > 0) {
+                        setActiveSearchIdx(
+                          (i) => (i - 1 + filteredSymbols.length) % filteredSymbols.length,
+                        );
+                      }
+                    } else if (e.key === "Enter") {
+                      e.preventDefault();
+                      const chosen = filteredSymbols[clampedSearchIdx];
+                      if (chosen) {
+                        onSymbolChange(chosen.name);
+                        setShowSymbolSearch(false);
+                        setSymbolFilter("");
+                      }
+                    } else if (e.key === "Escape") {
+                      e.preventDefault();
                       setShowSymbolSearch(false);
-                      setSymbolFilter("");
                     }
                   }}
-                  className="flex-1 text-sm bg-transparent outline-none"
+                  className="flex-1 text-sm bg-transparent outline-none uppercase placeholder:normal-case"
                 />
               </div>
-              <div className="max-h-60 overflow-y-auto">
-                {filteredSymbols.map((s) => (
-                  <button
-                    key={s.id || s.name}
-                    onClick={() => {
-                      onSymbolChange(s.name);
-                      setShowSymbolSearch(false);
-                      setSymbolFilter("");
-                    }}
-                    className={cn(
-                      "w-full flex items-center justify-between px-3 py-1.5 text-sm hover:bg-secondary",
-                      s.name === selectedSymbol && "bg-secondary",
-                    )}
-                  >
-                    <span className="font-medium">{s.name}</span>
-                    {s.displayName && s.displayName !== s.name && (
-                      <span className="text-xs text-muted-foreground ml-2 mr-auto">{s.displayName}</span>
-                    )}
-                    <span className="text-muted-foreground text-xs">{s.category}</span>
-                  </button>
-                ))}
+              <div className="max-h-64 overflow-y-auto">
+                {filteredSymbols.length === 0 ? (
+                  <div className="px-3 py-4 text-center text-xs text-muted-foreground">
+                    No symbols match &ldquo;{symbolFilter}&rdquo;
+                  </div>
+                ) : (
+                  filteredSymbols.map((s, idx) => (
+                    <button
+                      key={s.id || s.name}
+                      type="button"
+                      onMouseEnter={() => setActiveSearchIdx(idx)}
+                      onClick={() => {
+                        onSymbolChange(s.name);
+                        setShowSymbolSearch(false);
+                        setSymbolFilter("");
+                      }}
+                      className={cn(
+                        "w-full flex items-center justify-between px-3 py-1.5 text-sm transition-colors",
+                        idx === clampedSearchIdx
+                          ? "bg-primary/20 text-foreground"
+                          : s.name === selectedSymbol
+                            ? "bg-secondary/70"
+                            : "hover:bg-secondary",
+                      )}
+                    >
+                      <span className="font-medium">{s.name}</span>
+                      {s.displayName && s.displayName !== s.name && (
+                        <span className="text-xs text-muted-foreground ml-2 mr-auto truncate">
+                          {s.displayName}
+                        </span>
+                      )}
+                      <span className="text-muted-foreground text-xs">{s.category}</span>
+                    </button>
+                  ))
+                )}
               </div>
             </div>
           </>

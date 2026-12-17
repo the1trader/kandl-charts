@@ -1,4 +1,5 @@
 import {
+  AlertTriangle,
   ArrowUpDown,
   Bell,
   Code2,
@@ -8,20 +9,29 @@ import {
   List,
   type LucideIcon,
   Newspaper,
+  RefreshCw,
   Settings,
   Star,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  getSessionTerminated,
+  subscribeSessionTerminated,
+  type SessionTerminatedInfo,
+} from "../adapter/kandl-hub.ts";
 import { MobileAccountBar, MobileTradingPanel } from "../components/MobileTradingPanel.tsx";
 import { NewsFeed as MarketNewsFeed } from "../components/TradingPowerFeatures.tsx";
 import { TradingViewTechnicalAnalysis } from "../components/TradingViewWidgets.tsx";
 import { isHyperliquidMode } from "../hyperliquid/ui/mode.ts";
+import { useCustomScripts } from "../lib/custom-indicators/index.ts";
 import type { IndicatorType } from "../lib/indicators.ts";
+import { checkIndicatorQuota, usePlanState } from "../lib/planLimits.ts";
 import { safeStorage } from "../lib/safe-storage.ts";
 import { cn } from "../lib/utils.ts";
 import type { PlaceOrderInput } from "../services/schemas.ts";
 import { updateChartPreferences } from "../hooks/useChartPreferences.ts";
 import { useTradingStore } from "../services/store.tsx";
+import { toast } from "../services/toast.ts";
 import { useTerminal } from "../terminal/use-terminal.ts";
 import { BottomPanel } from "./trading/BottomPanel.tsx";
 import { ChartPanel } from "./trading/ChartPanel.tsx";
@@ -35,6 +45,12 @@ import { ReplayScrubber } from "./trading/ReplayScrubber.tsx";
 import { ShortcutsDialog } from "./trading/ShortcutsDialog.tsx";
 import { TelegramAlertsPanel } from "./trading/TelegramAlertsPanel.tsx";
 import { WatchlistPanel } from "./trading/WatchlistPanel.tsx";
+import {
+  loadCustomSymbols,
+  loadRemovedSymbols,
+  loadWatchlistItems,
+  reconcileWatchlistItems,
+} from "./trading/watchlistStore.ts";
 
 type RightPanelId = "order" | "dom" | "watchlist" | "alerts" | "news" | "tv-analysis";
 
@@ -49,13 +65,45 @@ const QUICK_TF_MAP: Record<string, Timeframe> = {
   "30m": "30m",
   "60": "1h",
   "1h": "1h",
+  "4": "4h",
   "240": "4h",
   "4h": "4h",
+  "1440": "1d",
   d: "1d",
   "1d": "1d",
   w: "1w",
   "1w": "1w",
 };
+
+const QUICK_TF_LABELS: Record<Timeframe, string> = {
+  "1m": "1 minute",
+  "5m": "5 minutes",
+  "15m": "15 minutes",
+  "30m": "30 minutes",
+  "1h": "1 hour",
+  "4h": "4 hours",
+  "1d": "1 day",
+  "1w": "1 week",
+};
+
+function getVisibleWatchlistSymbols(feedSymbolNames: readonly string[]): string[] {
+  const reconciled = reconcileWatchlistItems(
+    loadWatchlistItems(),
+    feedSymbolNames,
+    loadCustomSymbols(),
+    new Set(loadRemovedSymbols()),
+  );
+  const visible: string[] = [];
+  let collapsed = false;
+  for (const item of reconciled) {
+    if (item.type === "section") {
+      collapsed = Boolean(item.collapsed);
+    } else if (!collapsed) {
+      visible.push(item.symbol);
+    }
+  }
+  return visible.length > 0 ? visible : [...feedSymbolNames];
+}
 
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) return false;
@@ -170,12 +218,57 @@ export function TradingPage() {
     deleteJournal,
   } = useTerminal();
 
-  // ── Layout state ──
+  // ── Layout state (persisted across reloads) ──
   const effectiveAccountId = activeAccountId ?? (hasTrading ? null : "kandl-owner");
+  const planState = usePlanState();
+  const customScripts = useCustomScripts();
+  const [sessionTerminated, setSessionTerminated] = useState<SessionTerminatedInfo | null>(() =>
+    getSessionTerminated(),
+  );
+  useEffect(() => subscribeSessionTerminated(setSessionTerminated), []);
+
   const [showIndicatorMenu, setShowIndicatorMenu] = useState(false);
-  const [bottomTab, setBottomTab] = useState<
+  const [bottomTab, setBottomTabState] = useState<
     "positions" | "orders" | "history" | "journal" | "scripts" | "calendar" | "news"
-  >(hasTrading ? "positions" : "journal");
+  >(() => {
+    const saved = safeStorage.getItem("bottomPanelTab");
+    const allowed = new Set([
+      "positions",
+      "orders",
+      "history",
+      "journal",
+      "scripts",
+      "calendar",
+      "news",
+    ]);
+    if (saved && allowed.has(saved)) {
+      return saved as
+        | "positions"
+        | "orders"
+        | "history"
+        | "journal"
+        | "scripts"
+        | "calendar"
+        | "news";
+    }
+    return hasTrading ? "positions" : "journal";
+  });
+  const setBottomTab = useCallback(
+    (
+      next:
+        | "positions"
+        | "orders"
+        | "history"
+        | "journal"
+        | "scripts"
+        | "calendar"
+        | "news",
+    ) => {
+      setBottomTabState(next);
+      safeStorage.setItem("bottomPanelTab", next);
+    },
+    [],
+  );
   const [bottomCollapsed, setBottomCollapsed] = useState<boolean>(() => {
     const saved = safeStorage.getItem("bottomPanelCollapsed");
     if (saved === "true") return true;
@@ -183,8 +276,35 @@ export function TradingPage() {
     // In pure charting + alerts mode, maximize chart height by collapsing the bottom drawer by default.
     return !hasTrading;
   });
-  const [rightPanel, setRightPanel] = useState<RightPanelId>("watchlist");
-  const [showRightPanel, setShowRightPanel] = useState(true);
+  const [rightPanel, setRightPanelState] = useState<RightPanelId>(() => {
+    const saved = safeStorage.getItem("rightPanelTab");
+    const allowed = new Set<RightPanelId>([
+      "order",
+      "dom",
+      "watchlist",
+      "alerts",
+      "news",
+      "tv-analysis",
+    ]);
+    return saved && allowed.has(saved as RightPanelId) ? (saved as RightPanelId) : "watchlist";
+  });
+  const [showRightPanel, setShowRightPanelState] = useState<boolean>(() => {
+    const saved = safeStorage.getItem("rightPanelOpen");
+    if (saved === "false") return false;
+    if (saved === "true") return true;
+    return true;
+  });
+  const setRightPanel = useCallback((next: RightPanelId) => {
+    setRightPanelState(next);
+    safeStorage.setItem("rightPanelTab", next);
+  }, []);
+  const setShowRightPanel = useCallback((next: boolean | ((prev: boolean) => boolean)) => {
+    setShowRightPanelState((prev) => {
+      const resolved = typeof next === "function" ? next(prev) : next;
+      safeStorage.setItem("rightPanelOpen", String(resolved));
+      return resolved;
+    });
+  }, []);
   const [rightPanelWidth, setRightPanelWidth] = useState<number>(() => {
     const saved = safeStorage.getItem("rightPanelWidth");
     const parsed = saved ? parseInt(saved, 10) : 300;
@@ -195,7 +315,17 @@ export function TradingPage() {
   const [alertModalPrice, setAlertModalPrice] = useState<number | undefined>(undefined);
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [quickTfInput, setQuickTfInput] = useState("");
-  const quickTfTimerRef = useRef<number | null>(null);
+  const quickTfInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (!quickTfInput) return;
+    const el = quickTfInputRef.current;
+    if (el) {
+      el.focus();
+      const len = el.value.length;
+      el.setSelectionRange(len, len);
+    }
+  }, [quickTfInput]);
 
   const toggleBottomCollapsed = useCallback(() => {
     setBottomCollapsed((prev) => {
@@ -215,7 +345,7 @@ export function TradingPage() {
     return () => {
       window.removeEventListener("kandl:open-script-editor", onOpenScriptEditor);
     };
-  }, []);
+  }, [setBottomTab]);
 
   const handleSelectRightPanel = useCallback(
     (panel: RightPanelId) => {
@@ -226,7 +356,7 @@ export function TradingPage() {
         setShowRightPanel(true);
       }
     },
-    [showRightPanel, rightPanel],
+    [showRightPanel, rightPanel, setRightPanel, setShowRightPanel],
   );
 
   const openCreateAlert = useCallback(
@@ -262,18 +392,10 @@ export function TradingPage() {
     [rightPanelWidth],
   );
 
-  // ── TradingView-style global keyboard shortcuts & quick interval typing ──
+  // ── TradingView-style global keyboard shortcuts, Watchlist arrows & instant TF/Symbol typing ──
   useEffect(() => {
-    const clearQuickTf = () => {
-      setQuickTfInput("");
-      if (quickTfTimerRef.current !== null) {
-        window.clearTimeout(quickTfTimerRef.current);
-        quickTfTimerRef.current = null;
-      }
-    };
-
     const onKeyDown = (e: KeyboardEvent) => {
-      if (isEditableTarget(e.target)) return;
+      if (e.defaultPrevented || isEditableTarget(e.target)) return;
       const mod = e.metaKey || e.ctrlKey;
 
       if (mod && e.key.toLowerCase() === "k") {
@@ -323,9 +445,29 @@ export function TradingPage() {
           });
           return;
         }
+        if (code === "KeyI") {
+          e.preventDefault();
+          updateChartPreferences({ priceScaleInverted: !chartPrefs.priceScaleInverted });
+          return;
+        }
+        if (code === "KeyD") {
+          e.preventDefault();
+          updateChartPreferences({ showDrawingRail: !chartPrefs.showDrawingRail });
+          return;
+        }
       }
 
       if (mod || e.altKey) return;
+
+      // Never intercept navigation or typing shortcuts while a modal dialog is open.
+      if (
+        showAlertModal ||
+        showShortcuts ||
+        quickTfInput ||
+        document.querySelector('[role="dialog"]')
+      ) {
+        return;
+      }
 
       if (e.key === "/") {
         e.preventDefault();
@@ -337,44 +479,58 @@ export function TradingPage() {
         setShowShortcuts((v) => !v);
         return;
       }
-      if (quickTfInput) {
-        if (e.key === "Escape") {
+
+      // TradingView Watchlist Up / Down arrow symbol switching
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        const ordered = getVisibleWatchlistSymbols(symbols.map((s) => s.name));
+        if (ordered.length > 1) {
           e.preventDefault();
-          clearQuickTf();
-          return;
+          const curIdx = ordered.indexOf(selectedSymbol);
+          const step = e.key === "ArrowDown" ? 1 : -1;
+          const nextIdx =
+            curIdx < 0
+              ? step > 0
+                ? 0
+                : ordered.length - 1
+              : (curIdx + step + ordered.length) % ordered.length;
+          const nextSym = ordered[nextIdx];
+          if (nextSym) setSelectedSymbol(nextSym);
         }
-        if (e.key === "Backspace") {
-          e.preventDefault();
-          setQuickTfInput((prev) => prev.slice(0, -1));
-          return;
-        }
-        if (e.key === "Enter") {
-          e.preventDefault();
-          const matched = QUICK_TF_MAP[quickTfInput.toLowerCase()];
-          if (matched && !isReplaying) handleTimeframeChange(matched);
-          clearQuickTf();
-          return;
-        }
+        return;
       }
-      if (/^[0-9dDwWhHmM]$/.test(e.key) && !isReplaying) {
-        const nextBuf = (quickTfInput + e.key).slice(0, 4);
-        setQuickTfInput(nextBuf);
-        if (quickTfTimerRef.current !== null) window.clearTimeout(quickTfTimerRef.current);
-        quickTfTimerRef.current = window.setTimeout(() => setQuickTfInput(""), 2_500);
+
+      // TradingView instant typing: digits open Change Interval; letters open Symbol Search
+      if (/^[0-9]$/.test(e.key) && !isReplaying) {
+        e.preventDefault();
+        setQuickTfInput(e.key);
+        return;
+      }
+      if (/^[a-zA-Z]$/.test(e.key)) {
+        e.preventDefault();
+        window.dispatchEvent(
+          new CustomEvent("kandl:open-symbol-search", {
+            detail: { initialQuery: e.key.toUpperCase() },
+          }),
+        );
       }
     };
 
     window.addEventListener("keydown", onKeyDown);
     return () => {
       window.removeEventListener("keydown", onKeyDown);
-      if (quickTfTimerRef.current !== null) window.clearTimeout(quickTfTimerRef.current);
     };
   }, [
     chartPrefs.priceScaleMode,
-    handleTimeframeChange,
+    chartPrefs.priceScaleInverted,
+    chartPrefs.showDrawingRail,
     isReplaying,
     openCreateAlert,
     quickTfInput,
+    selectedSymbol,
+    setSelectedSymbol,
+    showAlertModal,
+    showShortcuts,
+    symbols,
   ]);
 
   // ── Vertical resize: chart vs bottom panel ──
@@ -420,14 +576,38 @@ export function TradingPage() {
     [bottomPanelHeight],
   );
 
+  const enabledCustomCount = customScripts.filter((s) => s.enabled).length;
+
+  const handleToggleIndicator = useCallback(
+    (type: IndicatorType) => {
+      const isAdding = !activeIndicators.includes(type);
+      if (isAdding) {
+        const check = checkIndicatorQuota(
+          "builtin",
+          activeIndicators.length,
+          enabledCustomCount,
+          planState.limits,
+        );
+        if (!check.allowed) {
+          toast.warning("Indicator limit reached", check.reason);
+          return;
+        }
+      }
+      toggleIndicator(type);
+    },
+    [activeIndicators, enabledCustomCount, planState.limits, toggleIndicator],
+  );
+
   // Loading a chart template swaps the whole indicator list; the toolbar's
   // own menu toggles one at a time.
   const setIndicators = useCallback(
     (next: IndicatorType[]) => {
-      for (const type of next) if (!activeIndicators.includes(type)) toggleIndicator(type);
-      for (const type of activeIndicators) if (!next.includes(type)) toggleIndicator(type);
+      const maxBuiltIn = planState.limits.maxBuiltInIndicators;
+      const capped = maxBuiltIn != null ? next.slice(0, maxBuiltIn) : next;
+      for (const type of activeIndicators) if (!capped.includes(type)) toggleIndicator(type);
+      for (const type of capped) if (!activeIndicators.includes(type)) toggleIndicator(type);
     },
-    [activeIndicators, toggleIndicator],
+    [activeIndicators, planState.limits.maxBuiltInIndicators, toggleIndicator],
   );
   const ticks = useTradingStore((s) => s.ticks);
 
@@ -454,7 +634,7 @@ export function TradingPage() {
         timeframe={timeframe}
         onTimeframeChange={handleTimeframeChange}
         activeIndicators={activeIndicators}
-        onToggleIndicator={toggleIndicator}
+        onToggleIndicator={handleToggleIndicator}
         showIndicatorMenu={showIndicatorMenu}
         onToggleIndicatorMenu={() => setShowIndicatorMenu((v) => !v)}
         drawingTool={drawingTool}
@@ -487,7 +667,7 @@ export function TradingPage() {
         isDark={isDark}
       />
 
-      <MarketClosedBanner symbolInfo={symbolInfo} />
+      {chartPrefs.showMarketClosedBanner && <MarketClosedBanner symbolInfo={symbolInfo} />}
 
       {/* ── Main Layout ──────────────────────────────────── */}
       <div className="flex flex-col md:flex-row flex-1 overflow-hidden">
@@ -529,28 +709,69 @@ export function TradingPage() {
               onClearDrawings={clearDrawings}
               onClearIndicators={handleClearIndicators}
               hasTrading={hasTrading}
-              onToggleIndicator={toggleIndicator}
+              onToggleIndicator={handleToggleIndicator}
               onOpenCreateAlert={openCreateAlert}
             />
 
-            {/* TradingView-style quick timeframe typing pill */}
-            {quickTfInput && (
-              <div className="pointer-events-none absolute inset-x-0 top-10 z-40 flex justify-center">
-                <div className="rounded-lg border border-border bg-card/95 px-4 py-2 shadow-2xl backdrop-blur-sm text-center">
-                  <div className="text-[10px] uppercase tracking-wider text-muted-foreground">
-                    Change Interval
-                  </div>
-                  <div className="text-lg font-mono font-bold text-foreground">
-                    {quickTfInput.toUpperCase()}
-                    {QUICK_TF_MAP[quickTfInput.toLowerCase()] && (
-                      <span className="ml-2 text-xs text-primary font-normal">
-                        → {QUICK_TF_MAP[quickTfInput.toLowerCase()]} (Enter)
-                      </span>
-                    )}
+            {/* TradingView-style Change Interval quick-typing modal */}
+            {quickTfInput && (() => {
+              const matched = QUICK_TF_MAP[quickTfInput.trim().toLowerCase()];
+              const commitTf = (tf?: Timeframe) => {
+                const target = tf ?? matched;
+                if (target && !isReplaying) handleTimeframeChange(target);
+                setQuickTfInput("");
+              };
+              return (
+                <div
+                  className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 backdrop-blur-[1px]"
+                  onMouseDown={() => setQuickTfInput("")}
+                >
+                  <div
+                    role="dialog"
+                    aria-label="Change interval"
+                    onMouseDown={(e) => e.stopPropagation()}
+                    className="w-72 rounded-xl border border-border bg-card p-4 shadow-2xl text-center space-y-2.5"
+                  >
+                    <div className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                      Change interval
+                    </div>
+                    <input
+                      ref={quickTfInputRef}
+                      type="text"
+                      value={quickTfInput}
+                      onChange={(e) => {
+                        const clean = e.target.value.replace(/[^0-9mhdwMHDW]/g, "").slice(0, 5);
+                        setQuickTfInput(clean);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Escape") {
+                          e.preventDefault();
+                          setQuickTfInput("");
+                        } else if (e.key === "Enter") {
+                          e.preventDefault();
+                          commitTf();
+                        } else if (e.key === "Backspace" && quickTfInput.length <= 1) {
+                          e.preventDefault();
+                          setQuickTfInput("");
+                        }
+                      }}
+                      className="w-full rounded-lg border border-primary/60 bg-background/80 px-3 py-2 text-center font-mono text-2xl font-bold uppercase tracking-wide text-foreground outline-none focus:border-primary"
+                    />
+                    <div className="min-h-[18px] text-xs">
+                      {matched ? (
+                        <span className="font-medium text-primary">
+                          {QUICK_TF_LABELS[matched]} · Press Enter
+                        </span>
+                      ) : (
+                        <span className="text-muted-foreground">
+                          Try 1, 5, 15, 30, 60, 4h, 1d, 1w
+                        </span>
+                      )}
+                    </div>
                   </div>
                 </div>
-              </div>
-            )}
+              );
+            })()}
           </div>
 
           {/* Replay timeline scrubber */}
@@ -634,6 +855,7 @@ export function TradingPage() {
                   oneClick={oneClick}
                   accountId={activeAccountId}
                   isFeedConnected={isFeedConnected}
+                  onAddAlert={() => openCreateAlert()}
                 />
               )}
               {rightPanel === "alerts" && (
@@ -763,6 +985,45 @@ export function TradingPage() {
 
       {/* Keyboard Shortcuts Reference Dialog (?) */}
       <ShortcutsDialog open={showShortcuts} onClose={() => setShowShortcuts(false)} />
+
+      {/* 3-Tab Simultaneous Session Limit Cutoff Modal */}
+      {sessionTerminated && (
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 backdrop-blur-sm p-4">
+          <div className="w-full max-w-md rounded-xl border border-border bg-card p-6 shadow-2xl space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-amber-500/15 text-amber-400">
+                <AlertTriangle className="h-5 w-5" />
+              </div>
+              <div className="space-y-1">
+                <h2 className="text-base font-semibold text-foreground">
+                  Session limit exceeded ({sessionTerminated.maxTabs} active tabs max)
+                </h2>
+                <p className="text-xs leading-relaxed text-muted-foreground">
+                  {sessionTerminated.message}
+                </p>
+              </div>
+            </div>
+            <div className="rounded-lg border border-border/70 bg-secondary/40 px-3 py-2.5 text-[11px] text-muted-foreground">
+              Each account can stream live charts across up to{" "}
+              <span className="font-semibold text-foreground">
+                {sessionTerminated.maxTabs} active tabs
+              </span>
+              . Opening a 4th tab cuts off all active sessions to protect your stream. Close extra
+              tabs, then reconnect.
+            </div>
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-primary px-4 py-2 text-xs font-semibold text-primary-foreground hover:opacity-90 transition-opacity"
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                Reconnect this tab
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* ── Mobile Trading Panel (small screens only, trading adapters) ──── */}
       {hasTrading && (

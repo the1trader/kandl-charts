@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import type { Timeframe } from "../services/barAggregator.ts";
+import { getNyCloseShiftSec, type Timeframe } from "../services/barAggregator.ts";
 import type { StoredCandle } from "../store/sqliteStore.ts";
 
 export interface FileBridgeSymbolMeta {
@@ -175,6 +175,24 @@ export class FileBridgeSource {
     return true;
   }
 
+  private getSnappedServerOffsetSec(): number {
+    const raw = this.status.serverOffsetSec;
+    if (raw === undefined || !Number.isFinite(raw)) return 0;
+    // Snap to nearest 15 minutes (900s) to eliminate 1–2s clock drift between TimeCurrent() and TimeGMT()
+    return Math.round(raw / 900) * 900;
+  }
+
+  private normalizeBrokerTimeSec(rawSec: number): number {
+    const offset = this.getSnappedServerOffsetSec();
+    if (offset === 0) return rawSec;
+    // NY-close MT5 brokers (GMT+2 winter / GMT+3 summer) shift with US DST across historical bars
+    if (offset === 7200 || offset === 10800) {
+      const approxUtc = rawSec - offset;
+      return rawSec - getNyCloseShiftSec(approxUtc);
+    }
+    return rawSec - offset;
+  }
+
   private readQuotes(): boolean {
     const file = path.join(this.dir, "kandl_quotes.txt");
     let stat: fs.Stats;
@@ -210,7 +228,13 @@ export class FileBridgeSource {
       let ts = Number(parts[3]);
       if (!symbol || !Number.isFinite(bid) || !Number.isFinite(ask)) continue;
       if (!Number.isFinite(ts) || ts <= 0) ts = Date.now();
-      else if (ts < 1_000_000_000_000) ts *= 1000;
+      else {
+        if (ts < 1_000_000_000_000) ts *= 1000;
+        const offset = this.getSnappedServerOffsetSec();
+        if (offset !== 0) {
+          ts -= offset * 1000;
+        }
+      }
 
       const prev = this.lastQuotes.get(symbol);
       if (prev && prev.bid === bid && prev.ask === ask && prev.ts === ts) {
@@ -287,7 +311,7 @@ export class FileBridgeSource {
           continue;
         }
         bars.push({
-          time,
+          time: this.normalizeBrokerTimeSec(time),
           open,
           high,
           low,

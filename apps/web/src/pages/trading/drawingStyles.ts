@@ -9,13 +9,22 @@ export type StylePatch = Partial<
   Pick<
     DrawingLine,
     | "color"
+    | "opacity"
     | "width"
     | "lineStyle"
+    | "extendLeft"
+    | "extendRight"
     | "fillColor"
     | "fillOpacity"
     | "arrowStart"
     | "arrowEnd"
     | "fontSize"
+    | "bold"
+    | "italic"
+    | "showMidpoint"
+    | "showStats"
+    | "alwaysShowStats"
+    | "statsPosition"
   >
 >;
 
@@ -51,13 +60,22 @@ function persist(key: string, value: unknown): void {
 export function pickStyle(d: DrawingLine): StylePatch {
   return {
     color: d.color,
+    opacity: d.opacity,
     width: d.width,
     lineStyle: d.lineStyle,
+    extendLeft: d.extendLeft,
+    extendRight: d.extendRight,
     fillColor: d.fillColor,
     fillOpacity: d.fillOpacity,
     arrowStart: d.arrowStart,
     arrowEnd: d.arrowEnd,
     fontSize: d.fontSize,
+    bold: d.bold,
+    italic: d.italic,
+    showMidpoint: d.showMidpoint,
+    showStats: d.showStats,
+    alwaysShowStats: d.alwaysShowStats,
+    statsPosition: d.statsPosition,
   };
 }
 

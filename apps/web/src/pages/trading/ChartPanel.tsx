@@ -63,23 +63,30 @@ import {
   TF_INTERVAL_MS,
   type Timeframe,
 } from "./constants.ts";
-import { ChartContextMenu } from "./ChartContextMenu.tsx";
-import { ChartSettingsDialog } from "./ChartSettingsDialog.tsx";
-import { ChartStatusLine } from "./ChartStatusLine.tsx";
+import { ChartContextMenu, PriceScaleContextMenu } from "./ChartContextMenu.tsx";
+import { ChartSettingsDialog, type SettingsTabId } from "./ChartSettingsDialog.tsx";
+import { ChartStatusLine, type StatusIndicatorItem } from "./ChartStatusLine.tsx";
+import {
+  IndicatorSettingsModal,
+  type IndicatorSettingsTarget,
+} from "./IndicatorSettingsModal.tsx";
+import { toggleCustomScript } from "../../lib/custom-indicators/index.ts";
 import {
   DrawingContextMenu,
   DrawingFloatingToolbar,
   DrawingSettingsDialog,
 } from "./DrawingToolsOverlay.tsx";
-import { DrawingToolRail } from "./DrawingToolRail.tsx";
+import { DrawingToolRail, FavoritesDrawingToolbar } from "./DrawingToolRail.tsx";
 import { DRAWING_STYLES_EVENT, getStyleDefaults } from "./drawingStyles.ts";
 import { NewsOverlay } from "./NewsOverlay.tsx";
 import { ObjectTreePanel } from "./ObjectTreePanel.tsx";
 import { useChallengeLevels } from "./useChallengeLevels.ts";
 import {
+  ChartBottomRangeBar,
   ChartQuickScaleBar,
   PriceAxisCountdownBadge,
   PriceAxisQuickAddButton,
+  type QuickDateRange,
 } from "./ChartOverlayWidgets.tsx";
 import {
   buildTimeFormatters,
@@ -666,17 +673,8 @@ function applyBidAskLines(
     axisLabelColor: ctx.colors.askLabelBg,
     axisLabelTextColor: "#ffffff",
   });
-  // Mid line only when both bid+ask are hidden — otherwise it overlaps them.
-  upsertPriceLine(ctx.midLine, series, !prefs.showBidLine && !prefs.showAskLine, {
-    price: (tick.bid + tick.ask) / 2,
-    color: "#7aa2ff99",
-    lineWidth: 1,
-    lineStyle: LineStyle.Dashed,
-    axisLabelVisible: true,
-    title: "",
-    axisLabelColor: "#3b5ab5",
-    axisLabelTextColor: "#ffffff",
-  });
+  // Never leave a ghost mid-price line behind when Bid & Ask lines are explicitly disabled.
+  removePriceLineSafe(ctx.midLine, series);
 }
 
 function detachPlugins(series: ISeriesApi<"Candlestick">, list: ISeriesPrimitive<Time>[]): void {
@@ -1058,25 +1056,31 @@ function useLastPriceY(
 // Extracted so the selection branching doesn't inflate ChartPanel's CC.
 function DrawingOverlays({
   drawing,
+  selectedCount = 1,
   showSettings,
   currentTf,
+  onPatchAll,
   onUpdate,
   onClone,
   onRemove,
   onOpenSettings,
   onCloseSettings,
+  onAddAlert,
 }: {
   drawing: DrawingLine | null;
+  selectedCount?: number;
   showSettings: boolean;
   currentTf: string;
+  onPatchAll?: (patch: Partial<DrawingLine>) => void;
   onUpdate: (d: DrawingLine) => void;
   onClone: () => void;
   onRemove: () => void;
   onOpenSettings: () => void;
   onCloseSettings: () => void;
+  onAddAlert?: (d: DrawingLine) => void;
 }) {
   if (!drawing) return null;
-  if (showSettings) {
+  if (showSettings && selectedCount === 1) {
     return (
       <DrawingSettingsDialog
         drawing={drawing}
@@ -1090,10 +1094,13 @@ function DrawingOverlays({
   return (
     <DrawingFloatingToolbar
       drawing={drawing}
+      selectedCount={selectedCount}
+      onPatchAll={onPatchAll}
       onUpdate={onUpdate}
       onClone={onClone}
       onRemove={onRemove}
       onOpenSettings={onOpenSettings}
+      onAddAlert={onAddAlert}
     />
   );
 }
@@ -1346,15 +1353,26 @@ export function ChartPanel({
   const [chartMenu, setChartMenu] = useState<{ x: number; y: number; price: number | null } | null>(
     null,
   );
+  const [priceScaleMenu, setPriceScaleMenu] = useState<{ x: number; y: number } | null>(null);
   const [showChartSettings, setShowChartSettings] = useState(false);
-  // The style toolbar / settings dialog only apply to a single selection.
-  const selectedDrawing = useMemo(
+  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTabId | undefined>(undefined);
+  const openSettingsAt = useCallback((tab?: SettingsTabId) => {
+    setSettingsInitialTab(tab);
+    setShowChartSettings(true);
+  }, []);
+  const [hiddenIndicators, setHiddenIndicators] = useState<Set<string>>(() => new Set());
+  const [indicatorSettingsTarget, setIndicatorSettingsTarget] =
+    useState<IndicatorSettingsTarget | null>(null);
+  // All currently selected drawings (supports TradingView Cmd/Ctrl+drag marquee multi-select).
+  const selectedDrawings = useMemo(
     () =>
-      selectedDrawingIds.length === 1
-        ? (drawings.find((d) => d.id === selectedDrawingIds[0]) ?? null)
-        : null,
+      selectedDrawingIds.length > 0
+        ? drawings.filter((d) => selectedDrawingIds.includes(d.id))
+        : [],
     [drawings, selectedDrawingIds],
   );
+  const primarySelectedDrawing = selectedDrawings[0] ?? null;
+  const selectedDrawing = selectedDrawings.length === 1 ? primarySelectedDrawing : null;
 
   // Drawings actually shown on this chart: respects global hideAll/lockAll,
   // per-drawing hidden flag, and timeframe visibility scope.
@@ -1365,8 +1383,19 @@ export function ChartPanel({
       .map((d) => (chartPrefs.lockAllDrawings ? { ...d, locked: true } : d));
   }, [drawings, timeframe, chartPrefs.hideAllDrawings, chartPrefs.lockAllDrawings]);
 
-  // TradingView-style "+" quick-alert button position along the right price axis
+  // TradingView-style "+" quick-action button along the right price axis.
+  // While hovering "+" or while its popover menu is open, freeze y/price so
+  // the button never shifts away under the pointer or flickers.
   const [axisQuickAdd, setAxisQuickAdd] = useState<{ y: number; price: number } | null>(null);
+  const [axisMenuOpen, setAxisMenuOpen] = useState(false);
+  const axisMenuOpenRef = useRef(false);
+  const axisHoverRef = useRef(false);
+  useEffect(() => {
+    axisMenuOpenRef.current = axisMenuOpen;
+  }, [axisMenuOpen]);
+  const handleAxisHoverChange = useCallback((hovering: boolean) => {
+    axisHoverRef.current = hovering;
+  }, []);
 
   // Stable refs so the chart-create effect doesn't re-run on every parent render
   // when these props are unstable (e.g. inline onAddDrawing).
@@ -1421,18 +1450,39 @@ export function ChartPanel({
     onRedoDrawingRef.current = onRedoDrawing;
   });
 
-  // Clone the selected drawing, offset 5 bars right so the copy is visible.
+  // Apply a style/lock/hide patch to every selected drawing at once (multi-select toolbar).
+  const handleBulkPatchDrawings = useCallback(
+    (patch: Partial<DrawingLine>) => {
+      if (!onUpdateDrawing) return;
+      for (const d of selectedDrawings) {
+        onUpdateDrawing({ ...d, ...patch });
+      }
+    },
+    [selectedDrawings, onUpdateDrawing],
+  );
+
+  // Clone all selected drawings, offset 5 bars right so copies are visible.
   const handleCloneDrawing = useCallback(() => {
-    const d = selectedDrawing;
-    if (!d) return;
+    if (selectedDrawings.length === 0) return;
     const offsetSec = ((TF_INTERVAL_MS[timeframe] ?? 60_000) / 1000) * 5;
-    onAddDrawing({
-      ...d,
-      id: crypto.randomUUID(),
-      time: d.time != null ? d.time + offsetSec : undefined,
-      time2: d.time2 != null ? d.time2 + offsetSec : undefined,
-    });
-  }, [selectedDrawing, timeframe, onAddDrawing]);
+    for (const d of selectedDrawings) {
+      onAddDrawing({
+        ...d,
+        id: crypto.randomUUID(),
+        time: d.time != null ? d.time + offsetSec : undefined,
+        time2: d.time2 != null ? d.time2 + offsetSec : undefined,
+        time3: d.time3 != null ? d.time3 + offsetSec : undefined,
+      });
+    }
+  }, [selectedDrawings, timeframe, onAddDrawing]);
+
+  const handleRemoveSelectedDrawings = useCallback(() => {
+    if (!onRemoveDrawing || selectedDrawings.length === 0) return;
+    for (const d of selectedDrawings) {
+      onRemoveDrawing(d.id);
+    }
+    setSelectedDrawingIds([]);
+  }, [selectedDrawings, onRemoveDrawing]);
 
   // Z-order: bring to front = above the current max, send to back = below min.
   const handleReorderDrawing = useCallback(
@@ -1554,8 +1604,16 @@ export function ChartPanel({
       return;
     }
     const rect = e.currentTarget.getBoundingClientRect();
+    const distFromRight = rect.right - e.clientX;
+    // Right-clicking directly on the right price scale opens the Price Scale menu.
+    if (distFromRight >= 0 && distFromRight <= 82) {
+      setChartMenu(null);
+      setPriceScaleMenu({ x: e.clientX, y: e.clientY });
+      return;
+    }
     const raw = candleSeriesRef.current?.coordinateToPrice(e.clientY - rect.top);
     const price = typeof raw === "number" && Number.isFinite(raw) ? raw : null;
+    setPriceScaleMenu(null);
     setChartMenu({ x: e.clientX, y: e.clientY, price });
   }, []);
 
@@ -1566,6 +1624,44 @@ export function ChartPanel({
     chart.priceScale("right").applyOptions({ autoScale: true });
     chart.timeScale().scrollToRealTime();
   }, []);
+
+  const handleSelectDateRange = useCallback(
+    (range: QuickDateRange) => {
+      const chart = chartRef.current;
+      if (!chart || chartData.length === 0) return;
+      if (range === "All") {
+        chart.timeScale().fitContent();
+        return;
+      }
+      const lastBar = chartData[chartData.length - 1];
+      if (!lastBar) return;
+      const to = lastBar.time as number;
+      const day = 86_400;
+      let from = to - day;
+      if (range === "1D") from = to - day;
+      else if (range === "5D") from = to - 5 * day;
+      else if (range === "1M") from = to - 30 * day;
+      else if (range === "3M") from = to - 90 * day;
+      else if (range === "6M") from = to - 180 * day;
+      else if (range === "1Y") from = to - 365 * day;
+      else if (range === "YTD") {
+        const y = new Date(to * 1000).getUTCFullYear();
+        from = Math.floor(Date.UTC(y, 0, 1) / 1000);
+      }
+      const firstTime = chartData[0]!.time as number;
+      const clampedFrom = Math.max(firstTime, from);
+      try {
+        if (clampedFrom < to) {
+          chart.timeScale().setVisibleRange({ from: clampedFrom as Time, to: to as Time });
+        } else {
+          chart.timeScale().fitContent();
+        }
+      } catch {
+        chart.timeScale().fitContent();
+      }
+    },
+    [chartData],
+  );
 
   const handleCopyPrice = useCallback(
     (price: number) => {
@@ -1598,6 +1694,70 @@ export function ChartPanel({
     [onOpenCreateAlert, onAddDrawing, effectiveDigits, timeframe, selectedSymbol],
   );
 
+  const handleDrawHorizontalLine = useCallback(
+    (price: number) => {
+      const rounded = parseFloat(price.toFixed(effectiveDigits));
+      const defaults = getStyleDefaults().horizontal;
+      onAddDrawing({
+        id: crypto.randomUUID(),
+        type: "horizontal",
+        price: rounded,
+        color: defaults?.color ?? "#2962ff",
+        opacity: defaults?.opacity,
+        width: defaults?.width ?? 2,
+        lineStyle: defaults?.lineStyle ?? "solid",
+        createdTf: timeframe,
+      });
+      toast.info("Horizontal line", `${selectedSymbol} @ ${rounded.toFixed(effectiveDigits)}`);
+    },
+    [onAddDrawing, effectiveDigits, timeframe, selectedSymbol],
+  );
+
+  const handleDrawHorizontalAlertLine = useCallback(
+    (price: number) => {
+      const rounded = parseFloat(price.toFixed(effectiveDigits));
+      onAddDrawing({
+        id: crypto.randomUUID(),
+        type: "horizontal",
+        price: rounded,
+        color: "#f0b90b",
+        lineStyle: "dashed",
+        alertEnabled: true,
+        createdTf: timeframe,
+      });
+      toast.info("Alert line set", `${selectedSymbol} @ ${rounded.toFixed(effectiveDigits)}`);
+    },
+    [onAddDrawing, effectiveDigits, timeframe, selectedSymbol],
+  );
+
+  const handleToggleIndicatorVisibility = useCallback(
+    (id: string) => {
+      if (chartPrefs.hideAllIndicators) {
+        updateChartPreferences({ hideAllIndicators: false });
+      }
+      setHiddenIndicators((prev) => {
+        const next = new Set(prev);
+        if (next.has(id)) next.delete(id);
+        else next.add(id);
+        return next;
+      });
+    },
+    [chartPrefs.hideAllIndicators],
+  );
+
+  const handleToggleFavoriteTool = useCallback(
+    (tool: DrawingTool) => {
+      const current = chartPrefs.favoriteDrawingTools;
+      const exists = current.includes(tool);
+      const next = exists ? current.filter((t) => t !== tool) : [...current, tool];
+      updateChartPreferences({
+        favoriteDrawingTools: next,
+        ...(exists ? {} : { showFavoritesToolbar: true }),
+      });
+    },
+    [chartPrefs.favoriteDrawingTools],
+  );
+
   const { activeBuiltInSubPanes, readIndicatorValues } = useIndicators(
     chartRef,
     candleSeriesRef,
@@ -1606,8 +1766,10 @@ export function ChartPanel({
     isDark,
     volumeData,
     chartEpoch,
+    hiddenIndicators,
+    chartPrefs.hideAllIndicators,
   );
-  const { activeCustomSubPanes } = useCustomIndicators({
+  const { activeCustomSubPanes, resultsByScriptId, enabledScripts } = useCustomIndicators({
     chartRef,
     candleSeriesRef,
     chartData,
@@ -1618,7 +1780,57 @@ export function ChartPanel({
     chartEpoch,
     activeBuiltInSubPanes,
     showVolume: chartPrefs.showVolume,
+    hiddenIndicators,
+    hideAllIndicators: chartPrefs.hideAllIndicators,
   });
+
+  const handleOpenIndicatorSettings = useCallback(
+    (id: string) => {
+      if (id.startsWith("custom:")) {
+        const scriptId = id.slice("custom:".length);
+        const script = enabledScripts.find((s) => s.id === scriptId);
+        if (!script) return;
+        const declaredInputs = resultsByScriptId[scriptId]?.declaredInputs ?? [];
+        setIndicatorSettingsTarget({ kind: "custom", script, declaredInputs });
+        return;
+      }
+      setIndicatorSettingsTarget({ kind: "builtin", type: id as IndicatorType });
+    },
+    [enabledScripts, resultsByScriptId],
+  );
+
+  const handleRemoveStatusIndicator = useCallback(
+    (id: string) => {
+      if (id.startsWith("custom:")) {
+        const scriptId = id.slice("custom:".length);
+        toggleCustomScript(scriptId, false);
+        return;
+      }
+      onToggleIndicator?.(id as IndicatorType);
+    },
+    [onToggleIndicator],
+  );
+
+  const handleDrawingAlert = useCallback(
+    (d: DrawingLine) => {
+      if (d.alertEnabled) {
+        onUpdateDrawing?.({ ...d, alertEnabled: false });
+        toast.info("Alert removed", `Removed line alert on ${selectedSymbol}`);
+        return;
+      }
+      onUpdateDrawing?.({ ...d, alertEnabled: true });
+      const refPrice = d.type === "horizontal" ? d.price : (d.price2 ?? d.price);
+      if (onOpenCreateAlert && Number.isFinite(refPrice) && refPrice > 0) {
+        onOpenCreateAlert(refPrice);
+      } else {
+        toast.success(
+          "Line alert enabled",
+          `${selectedSymbol} will alert when price crosses this ${d.type}`,
+        );
+      }
+    },
+    [onUpdateDrawing, onOpenCreateAlert, selectedSymbol],
+  );
   const allSubPanes = useMemo(
     () => [...activeBuiltInSubPanes, ...activeCustomSubPanes],
     [activeBuiltInSubPanes, activeCustomSubPanes],
@@ -1682,7 +1894,15 @@ export function ChartPanel({
       setStatusIndicators((prev) => (prev.length === 0 && next.length === 0 ? prev : next));
     });
     return () => cancelAnimationFrame(id);
-  }, [readIndicatorValues, chartData, activeIndicators, isDark, chartEpoch]);
+  }, [
+    readIndicatorValues,
+    chartData,
+    activeIndicators,
+    isDark,
+    chartEpoch,
+    hiddenIndicators,
+    chartPrefs.hideAllIndicators,
+  ]);
 
   // Keep colors / prefs / precision in refs so `createChart` and `makeRtCtx`
   // never tear down the chart or re-run `series.setData()` on preference tweaks.
@@ -1933,17 +2153,15 @@ export function ChartPanel({
     });
     volumeSeriesRef.current = volumeSeries;
 
-    // Subscribe to crosshair move for OHLCV legend + live indicator values + right price-axis "+" alert button
+    // Subscribe to crosshair move for OHLCV legend + live indicator values + right price-axis "+" button
     chart.subscribeCrosshairMove((param) => {
-      if (param?.point && Number.isFinite(param.point.y) && param.point.y > 10) {
-        const p = candleSeries.coordinateToPrice(param.point.y);
-        if (typeof p === "number" && Number.isFinite(p) && p > 0) {
-          setAxisQuickAdd({ y: param.point.y, price: p });
-        } else {
-          setAxisQuickAdd(null);
+      if (!axisMenuOpenRef.current && !axisHoverRef.current) {
+        if (param?.point && Number.isFinite(param.point.y) && param.point.y > 10) {
+          const p = candleSeries.coordinateToPrice(param.point.y);
+          if (typeof p === "number" && Number.isFinite(p) && p > 0) {
+            setAxisQuickAdd({ y: param.point.y, price: p });
+          }
         }
-      } else {
-        setAxisQuickAdd(null);
       }
 
       if (!param?.time) {
@@ -2130,6 +2348,8 @@ export function ChartPanel({
       wickDownColor: withOp(wickDown),
       wickVisible: chartPrefs.showWicks,
       borderVisible: isHollow ? true : chartPrefs.showCandleBorders,
+      priceLineVisible: chartPrefs.showSymbolLastPriceLine,
+      lastValueVisible: chartPrefs.showSymbolLastPriceLabel,
       priceFormat: {
         type: "price",
         precision: effectiveDigits,
@@ -2145,6 +2365,8 @@ export function ChartPanel({
     chartPrefs.candleOpacity,
     chartPrefs.showWicks,
     chartPrefs.showCandleBorders,
+    chartPrefs.showSymbolLastPriceLine,
+    chartPrefs.showSymbolLastPriceLabel,
     colors.up,
     colors.down,
     colors.background,
@@ -2193,13 +2415,16 @@ export function ChartPanel({
   useEffect(() => {
     const gridLineStyle = toLineStyle(chartPrefs.gridStyle);
     const chLineStyle = toLineStyle(chartPrefs.crosshairStyle);
-    const bgOpt = chartPrefs.colorBackgroundBottom
-      ? {
-          type: ColorType.VerticalGradient as const,
-          topColor: colors.background,
-          bottomColor: chartPrefs.colorBackgroundBottom,
-        }
-      : { type: ColorType.Solid as const, color: colors.background };
+    const bgOpt =
+      chartPrefs.backgroundType === "gradient" && chartPrefs.colorBackgroundBottom
+        ? {
+            type: ColorType.VerticalGradient as const,
+            topColor: colors.background,
+            bottomColor: chartPrefs.colorBackgroundBottom,
+          }
+        : { type: ColorType.Solid as const, color: colors.background };
+    const scaleBorder = chartPrefs.colorScaleLines || colors.grid;
+    const isLeftScale = chartPrefs.scalesPlacement === "left";
     const { timeFormatter, tickMarkFormatter } = buildTimeFormatters(
       chartPrefs.timezone,
       chartPrefs.timeFormat,
@@ -2244,26 +2469,42 @@ export function ChartPanel({
           labelVisible: chartPrefs.showCrosshairLabels,
         },
       },
-      rightPriceScale: {
-        borderColor: colors.grid,
+      leftPriceScale: {
+        visible: isLeftScale,
+        borderColor: scaleBorder,
         mode: toPriceScaleMode(chartPrefs.priceScaleMode),
         invertScale: chartPrefs.priceScaleInverted,
+        alignLabels: chartPrefs.noOverlappingLabels,
+      },
+      rightPriceScale: {
+        visible: !isLeftScale,
+        borderColor: scaleBorder,
+        mode: toPriceScaleMode(chartPrefs.priceScaleMode),
+        invertScale: chartPrefs.priceScaleInverted,
+        alignLabels: chartPrefs.noOverlappingLabels,
       },
       localization: { timeFormatter },
       timeScale: {
-        borderColor: colors.grid,
+        borderColor: scaleBorder,
         secondsVisible: timeframe === "1m",
         rightOffset,
         minBarSpacing: 0.5,
         tickMarkFormatter,
       },
     });
+    candleSeriesRef.current?.applyOptions({
+      priceScaleId: isLeftScale ? "left" : "right",
+    });
   }, [
     colors.background,
     colors.text,
     colors.grid,
     colors.crosshair,
+    chartPrefs.backgroundType,
     chartPrefs.colorBackgroundBottom,
+    chartPrefs.colorScaleLines,
+    chartPrefs.scalesPlacement,
+    chartPrefs.noOverlappingLabels,
     chartPrefs.showVertGrid,
     chartPrefs.showHorzGrid,
     chartPrefs.gridStyle,
@@ -2429,11 +2670,15 @@ export function ChartPanel({
     const nowSec = Math.floor(tick.timestamp / 1000);
     const crossed = detectCrossings(drawingsRef.current, prev, mid, nowSec, alertFiredRef.current);
     for (const d of crossed) {
-      toast.info(
-        "Price alert",
-        d.alertMessage ?? `${selectedSymbol} crossed your ${d.type} @ ${mid.toFixed(effectiveDigits)}`,
-      );
-      playAlertBeep();
+      if (chartPrefsRef.current.alertShowToast) {
+        toast.info(
+          "Price alert",
+          d.alertMessage ?? `${selectedSymbol} crossed your ${d.type} @ ${mid.toFixed(effectiveDigits)}`,
+        );
+      }
+      if (chartPrefsRef.current.alertPlaySound) {
+        playAlertBeep();
+      }
     }
   }, [tick, selectedSymbol, effectiveDigits]);
 
@@ -2514,8 +2759,10 @@ export function ChartPanel({
     for (const pos of positions) {
       addPositionOverlay(series, pos, opts, priceLineRef.current, slTpLinesRef.current);
     }
-    for (const ord of orders) {
-      addOrderOverlay(series, ord, selectedSymbol, colors.orderLine, priceLineRef.current);
+    if (chartPrefs.showPendingOrdersOnChart) {
+      for (const ord of orders) {
+        addOrderOverlay(series, ord, selectedSymbol, colors.orderLine, priceLineRef.current);
+      }
     }
   }, [
     positions,
@@ -2525,32 +2772,107 @@ export function ChartPanel({
     symbolInfo,
     colors,
     chartPrefs.overlayPositionsOnChart,
+    chartPrefs.showPendingOrdersOnChart,
     chartEpoch,
   ]);
 
   const countdownBadgeColor = legend && legend.c < legend.o ? colors.down : colors.up;
 
+  // Track hovered price smoothly even when the pointer sits directly on the
+  // right price axis (prevents mouseleave flicker), while freezing whenever
+  // the pointer is directly over the "+" button itself.
+  const handleChartWrapperMouseMove = useCallback(
+    (e: ReactMouseEvent<HTMLDivElement>) => {
+      if (
+        axisMenuOpenRef.current ||
+        axisHoverRef.current ||
+        !chartPrefsRef.current.showPlusButton
+      ) {
+        return;
+      }
+      const container = containerRef.current;
+      const series = candleSeriesRef.current;
+      if (!container || !series) return;
+      const rect = container.getBoundingClientRect();
+      const y = e.clientY - rect.top;
+      if (y <= 10 || y >= rect.height - 28) return;
+      const distFromRight = rect.right - e.clientX;
+      // When pointer enters the right price scale column, LWC's crosshairMove
+      // clears param.point — compute price directly so "+" never flickers.
+      if (distFromRight >= 0 && distFromRight <= 110) {
+        const p = series.coordinateToPrice(y);
+        if (typeof p === "number" && Number.isFinite(p) && p > 0) {
+          setAxisQuickAdd((prev) =>
+            prev && Math.abs(prev.y - y) < 0.5 ? prev : { y, price: p },
+          );
+        }
+      }
+    },
+    [],
+  );
+
+  const combinedStatusIndicators = useMemo<StatusIndicatorItem[]>(() => {
+    const customItems: StatusIndicatorItem[] = enabledScripts.map((script) => ({
+      id: `custom:${script.id}`,
+      label: script.name,
+      title: script.name,
+      args: "",
+      color: "#2962ff",
+      hidden: chartPrefs.hideAllIndicators || hiddenIndicators.has(`custom:${script.id}`),
+    }));
+    return [...statusIndicators, ...customItems];
+  }, [statusIndicators, enabledScripts, chartPrefs.hideAllIndicators, hiddenIndicators]);
+
   return (
-    <div className="relative w-full h-full">
+    <div className="flex flex-col w-full h-full">
+      <div
+        className="group/chart relative flex-1 min-h-0"
+        onMouseMove={handleChartWrapperMouseMove}
+        onMouseLeave={() => {
+          if (!axisMenuOpenRef.current) setAxisQuickAdd(null);
+        }}
+      >
       {/* TradingView-style granular top-left status line */}
       <ChartStatusLine
         selectedSymbol={selectedSymbol}
+        symbolDisplayName={symbolInfo?.displayName}
         timeframe={timeframe}
         legend={legend}
         countdown={countdownText}
         tick={tick}
         pipDigits={effectiveDigits}
         showOhlcLegend={chartPrefs.showOhlcLegend}
+        showStatusLogo={chartPrefs.showStatusLogo}
+        showStatusTitle={chartPrefs.showStatusTitle}
+        statusTitleMode={chartPrefs.statusTitleMode}
+        showOpenMarketStatus={chartPrefs.showOpenMarketStatus}
         showStatusOhlc={chartPrefs.showStatusOhlc}
         showStatusChange={chartPrefs.showStatusChange}
         showStatusVolume={chartPrefs.showStatusVolume}
         showStatusBidAsk={chartPrefs.showStatusBidAsk}
+        showBuySellButtons={chartPrefs.showBuySellButtons}
         showStatusIndicators={chartPrefs.showStatusIndicators}
+        showStatusIndicatorTitles={chartPrefs.showStatusIndicatorTitles}
+        showStatusIndicatorArgs={chartPrefs.showStatusIndicatorArgs}
+        showStatusIndicatorValues={chartPrefs.showStatusIndicatorValues}
+        statusIndicatorsCollapsed={chartPrefs.statusIndicatorsCollapsed}
+        showStatusBackground={chartPrefs.showStatusBackground}
+        statusBackgroundOpacity={chartPrefs.statusBackgroundOpacity}
+        hideAllIndicators={chartPrefs.hideAllIndicators}
         showCountdown={chartPrefs.showCountdown}
-        indicators={statusIndicators}
-        onRemoveIndicator={
-          onToggleIndicator ? (id) => onToggleIndicator(id as IndicatorType) : undefined
-        }
+        indicators={combinedStatusIndicators}
+        onToggleIndicatorVisibility={handleToggleIndicatorVisibility}
+        onIndicatorSettings={handleOpenIndicatorSettings}
+        onRemoveIndicator={handleRemoveStatusIndicator}
+        onClearIndicators={onClearIndicators}
+        onQuickOrder={onQuickOrder}
+        onOpenSettings={() => openSettingsAt("status")}
+      />
+
+      {/* TradingView-style Indicator Settings Modal (Built-in & Custom Scripts) */}
+      <IndicatorSettingsModal
+        target={indicatorSettingsTarget}
+        onClose={() => setIndicatorSettingsTarget(null)}
       />
 
       {/* Drag-to-edit tooltip */}
@@ -2577,16 +2899,19 @@ export function ChartPanel({
         </div>
       )}
 
-      {/* Selected-drawing floating toolbar / settings dialog */}
+      {/* Selected-drawing floating toolbar / settings dialog (supports 1 or many selected) */}
       <DrawingOverlays
-        drawing={selectedDrawing}
+        drawing={primarySelectedDrawing}
+        selectedCount={selectedDrawings.length}
         showSettings={showDrawingSettings}
         currentTf={timeframe}
+        onPatchAll={handleBulkPatchDrawings}
         onUpdate={(d) => onUpdateDrawing?.(d)}
         onClone={handleCloneDrawing}
-        onRemove={() => selectedDrawing && onRemoveDrawing?.(selectedDrawing.id)}
+        onRemove={handleRemoveSelectedDrawings}
         onOpenSettings={() => setShowDrawingSettings(true)}
         onCloseSettings={() => setShowDrawingSettings(false)}
+        onAddAlert={handleDrawingAlert}
       />
 
       {contextMenu && selectedDrawing && (
@@ -2601,9 +2926,7 @@ export function ChartPanel({
           onToggleLock={() =>
             onUpdateDrawing?.({ ...selectedDrawing, locked: !selectedDrawing.locked })
           }
-          onToggleAlert={() =>
-            onUpdateDrawing?.({ ...selectedDrawing, alertEnabled: !selectedDrawing.alertEnabled })
-          }
+          onToggleAlert={() => handleDrawingAlert(selectedDrawing)}
           onRemove={() => onRemoveDrawing?.(selectedDrawing.id)}
         />
       )}
@@ -2659,15 +2982,29 @@ export function ChartPanel({
           tick={tick}
           drawingsCount={visibleDrawings.length}
           indicatorsCount={activeIndicators.length}
+          prefs={chartPrefs}
           onClose={() => setChartMenu(null)}
           onResetView={handleResetView}
           onCopyPrice={handleCopyPrice}
           onAddAlert={handleAddAlert}
+          onDrawHorizontalLine={handleDrawHorizontalLine}
           onQuickOrder={onQuickOrder}
           onOpenObjectTree={() => setShowObjectTree(true)}
           onRemoveAllDrawings={onClearDrawings}
           onClearIndicators={onClearIndicators}
           onOpenSettings={() => setShowChartSettings(true)}
+        />
+      )}
+
+      {/* Price-scale right-click menu (TradingView-style) */}
+      {priceScaleMenu && (
+        <PriceScaleContextMenu
+          x={priceScaleMenu.x}
+          y={priceScaleMenu.y}
+          prefs={chartPrefs}
+          onClose={() => setPriceScaleMenu(null)}
+          onResetScale={handleResetView}
+          onOpenSettings={() => openSettingsAt("scales")}
         />
       )}
 
@@ -2680,6 +3017,7 @@ export function ChartPanel({
         onTogglePlugin={onTogglePlugin}
         onOpenNewsConfig={() => setShowNewsConfigDialog(true)}
         hasAccount={!!accountId}
+        initialTab={settingsInitialTab}
       />
 
       {/* Chart container — cursor is managed imperatively by DrawingToolsManager */}
@@ -2687,7 +3025,6 @@ export function ChartPanel({
         ref={containerRef}
         className="w-full h-full cursor-crosshair"
         onContextMenu={handleChartContextMenu}
-        onMouseLeave={() => setAxisQuickAdd(null)}
         onDoubleClick={() => {
           if (drawingTool === "none" && selectedDrawingIds.length === 0) {
             setShowChartSettings(true);
@@ -2716,41 +3053,81 @@ export function ChartPanel({
         />
       )}
 
-      {/* TradingView-style "+" quick-alert button along the right price scale */}
-      {axisQuickAdd && drawingTool === "none" && (
+      {/* TradingView-style "+" quick-action button along the right price scale */}
+      {chartPrefs.showPlusButton && axisQuickAdd && drawingTool === "none" && (
         <PriceAxisQuickAddButton
           y={axisQuickAdd.y}
           price={axisQuickAdd.price}
           pipDigits={effectiveDigits}
-          onClick={handleAddAlert}
+          symbol={selectedSymbol}
+          tick={tick}
+          menuOpen={axisMenuOpen}
+          onMenuOpenChange={setAxisMenuOpen}
+          onHoverChange={handleAxisHoverChange}
+          onAddAlert={handleAddAlert}
+          onDrawHorizontalLine={handleDrawHorizontalLine}
+          onDrawHorizontalAlertLine={handleDrawHorizontalAlertLine}
+          onQuickOrder={onQuickOrder}
+          onCopyPrice={handleCopyPrice}
+        />
+      )}
+
+      {/* Draggable Floating Favorites Drawing Toolbar (TradingView starred tools) */}
+      {chartPrefs.showFavoritesToolbar && chartPrefs.favoriteDrawingTools.length > 0 && (
+        <FavoritesDrawingToolbar
+          favoriteTools={chartPrefs.favoriteDrawingTools}
+          activeTool={drawingTool}
+          onSelectTool={(t) => onDrawingToolSelect?.(t)}
+          onToggleFavorite={handleToggleFavoriteTool}
+          posX={chartPrefs.favoritesToolbarX}
+          posY={chartPrefs.favoritesToolbarY}
+          onPositionChange={(x, y) =>
+            updateChartPreferences({ favoritesToolbarX: x, favoritesToolbarY: y })
+          }
         />
       )}
 
       {/* Left tool rail — docked to the chart edge, vertically centred, exactly
-          where TradingView puts it. Flyouts open to the right on hover. */}
-      {chartPrefs.showDrawingRail && (
-        <DrawingToolRail
-          drawingTool={drawingTool}
-          onDrawingTool={(t) => onDrawingToolSelect?.(t)}
-          magnetMode={magnetMode}
-          onCycleMagnet={onCycleMagnet}
-          stayInDrawingMode={stayInDrawingMode}
-          onToggleStayInDrawingMode={() =>
-            updateChartPreferences({ stayInDrawingMode: !stayInDrawingMode })
-          }
-          lockAllDrawings={chartPrefs.lockAllDrawings}
-          onToggleLockAllDrawings={() =>
-            updateChartPreferences({ lockAllDrawings: !chartPrefs.lockAllDrawings })
-          }
-          hideAllDrawings={chartPrefs.hideAllDrawings}
-          onToggleHideAllDrawings={() =>
-            updateChartPreferences({ hideAllDrawings: !chartPrefs.hideAllDrawings })
-          }
-          drawingCount={visibleDrawings.length}
-          onOpenObjectTree={() => setShowObjectTree((v) => !v)}
-          onClearDrawings={onClearDrawings}
-        />
-      )}
+          where TradingView puts it. Collapse state persists in chartPrefs.showDrawingRail. */}
+      <DrawingToolRail
+        drawingTool={drawingTool}
+        onDrawingTool={(t) => onDrawingToolSelect?.(t)}
+        magnetMode={magnetMode}
+        onCycleMagnet={onCycleMagnet}
+        stayInDrawingMode={stayInDrawingMode}
+        onToggleStayInDrawingMode={() =>
+          updateChartPreferences({ stayInDrawingMode: !stayInDrawingMode })
+        }
+        lockAllDrawings={chartPrefs.lockAllDrawings}
+        onToggleLockAllDrawings={() =>
+          updateChartPreferences({ lockAllDrawings: !chartPrefs.lockAllDrawings })
+        }
+        hideAllDrawings={chartPrefs.hideAllDrawings}
+        onToggleHideAllDrawings={() =>
+          updateChartPreferences({ hideAllDrawings: !chartPrefs.hideAllDrawings })
+        }
+        hideAllIndicators={chartPrefs.hideAllIndicators}
+        onToggleHideAllIndicators={() =>
+          updateChartPreferences({ hideAllIndicators: !chartPrefs.hideAllIndicators })
+        }
+        drawingCount={visibleDrawings.length}
+        indicatorCount={activeIndicators.length}
+        onOpenObjectTree={() => setShowObjectTree((v) => !v)}
+        onClearDrawings={onClearDrawings}
+        onClearIndicators={onClearIndicators}
+        favoriteTools={chartPrefs.favoriteDrawingTools}
+        onToggleFavoriteTool={handleToggleFavoriteTool}
+        showFavoritesToolbar={chartPrefs.showFavoritesToolbar}
+        onToggleFavoritesToolbar={() =>
+          updateChartPreferences({ showFavoritesToolbar: !chartPrefs.showFavoritesToolbar })
+        }
+        collapsed={!chartPrefs.showDrawingRail}
+        onToggleCollapsed={() =>
+          updateChartPreferences({ showDrawingRail: !chartPrefs.showDrawingRail })
+        }
+      />
+      </div>
+      <ChartBottomRangeBar prefs={chartPrefs} onSelectRange={handleSelectDateRange} />
     </div>
   );
 }

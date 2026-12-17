@@ -7,7 +7,10 @@ import {
   playAlertSound,
   type AlertSoundId,
 } from "../../lib/alertSounds.ts";
+import { refreshPlanState, usePlanState } from "../../lib/planLimits.ts";
+import { cn } from "../../lib/utils.ts";
 import { toast } from "../../services/toast.ts";
+import { TvCheckbox, TvSelect } from "./settings/SettingsControls.tsx";
 
 export interface CreateAlertModalProps {
   open: boolean;
@@ -15,17 +18,31 @@ export interface CreateAlertModalProps {
   symbol: string;
   symbols: Array<{ name: string }>;
   defaultPrice?: number;
+  defaultNote?: string;
   pipDigits?: number;
 }
 
-export function CreateAlertModal({
-  open,
+type AlertTab = "settings" | "notifications";
+
+export function CreateAlertModal(props: CreateAlertModalProps) {
+  if (!props.open) return null;
+  return (
+    <CreateAlertModalInner
+      key={`${props.symbol}-${props.defaultPrice ?? ""}-${props.defaultNote ?? ""}`}
+      {...props}
+    />
+  );
+}
+
+function CreateAlertModalInner({
   onClose,
   symbol,
   symbols,
   defaultPrice,
+  defaultNote,
   pipDigits = 2,
 }: CreateAlertModalProps) {
+  const [tab, setTab] = useState<AlertTab>("settings");
   const [selectedSymbol, setSelectedSymbol] = useState(symbol);
   const [condition, setCondition] = useState<"cross" | "above" | "below">("cross");
   const [targetPrice, setTargetPrice] = useState(() =>
@@ -34,21 +51,19 @@ export function CreateAlertModal({
       : "",
   );
   const [oneShot, setOneShot] = useState(true);
-  const [note, setNote] = useState("");
+  const [note, setNote] = useState(defaultNote ?? "");
   const [telegramEnabled, setTelegramEnabled] = useState(true);
   const [sound, setSound] = useState<AlertSoundId>(() => getAlertSoundPreference());
   const [busy, setBusy] = useState(false);
+  const plan = usePlanState();
 
   useEffect(() => {
-    if (!open) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
-
-  if (!open) return null;
+  }, [onClose]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -72,6 +87,7 @@ export function CreateAlertModal({
         "Alert created",
         `${selectedSymbol} ${condition.toUpperCase()} ${num.toFixed(pipDigits)}`,
       );
+      void refreshPlanState();
       onClose();
     } catch (err) {
       toast.error("Alert failed", err instanceof Error ? err.message : "Could not create alert");
@@ -80,170 +96,209 @@ export function CreateAlertModal({
     }
   };
 
+  const symbolOptions = (symbols.length > 0 ? symbols : [{ name: symbol }]).map((s) => ({
+    value: s.name,
+    label: s.name,
+  }));
+
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-[1px]"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[1px]"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-md rounded-lg border border-border bg-card shadow-2xl text-xs">
-        <div className="flex items-center justify-between border-b border-border px-4 py-3">
-          <div className="flex items-center gap-2 font-semibold text-sm text-foreground">
-            <Bell className="h-4 w-4 text-primary" />
-            Create Alert
+      <div
+        role="dialog"
+        aria-label="Create Alert"
+        className="w-full max-w-[420px] rounded-xl border border-border/90 bg-card shadow-2xl overflow-hidden"
+      >
+        {/* Clean TradingView Header */}
+        <div className="flex items-center justify-between px-5 pt-4 pb-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <Bell className="h-4 w-4 shrink-0 text-muted-foreground" />
+            <h2 className="truncate text-[15px] font-semibold tracking-tight text-foreground">
+              Create Alert on {selectedSymbol}
+            </h2>
+            <span
+              title={`${plan.limits.label}: ${plan.limits.alertsPerDay} alerts per day`}
+              className="shrink-0 rounded bg-secondary px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground"
+            >
+              {plan.alertsToday}/{plan.limits.alertsPerDay}
+            </span>
           </div>
           <button
             type="button"
             onClick={onClose}
-            className="rounded p-1 text-muted-foreground hover:bg-secondary hover:text-foreground"
+            className="rounded-md p-1 text-muted-foreground hover:bg-secondary hover:text-foreground transition-colors"
             aria-label="Close alert dialog"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <form onSubmit={(e) => void handleSubmit(e)} className="space-y-3.5 p-4">
-          <div className="grid grid-cols-2 gap-2.5">
-            <label className="space-y-1">
-              <span className="text-[11px] text-muted-foreground">Symbol</span>
-              <select
-                value={selectedSymbol}
-                onChange={(e) => setSelectedSymbol(e.target.value)}
-                className="w-full rounded border border-border bg-background px-2.5 py-1.5 text-xs font-medium"
+        {/* Minimalist Tabs: Settings | Notifications */}
+        <div className="flex gap-5 border-b border-border/80 px-5">
+          {(
+            [
+              ["settings", "Settings"],
+              ["notifications", "Notifications"],
+            ] as const
+          ).map(([id, label]) => {
+            const active = tab === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setTab(id)}
+                className={cn(
+                  "relative pb-2.5 pt-1 text-[12.5px] font-medium transition-colors",
+                  active
+                    ? "text-foreground after:absolute after:inset-x-0 after:bottom-0 after:h-[2px] after:bg-foreground"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
               >
-                {(symbols.length > 0 ? symbols : [{ name: symbol }]).map((s) => (
-                  <option key={s.name} value={s.name}>
-                    {s.name}
-                  </option>
-                ))}
-              </select>
-            </label>
+                {label}
+              </button>
+            );
+          })}
+        </div>
 
-            <label className="space-y-1">
-              <span className="text-[11px] text-muted-foreground">Condition</span>
-              <select
-                value={condition}
-                onChange={(e) => setCondition(e.target.value as "cross" | "above" | "below")}
-                className="w-full rounded border border-border bg-background px-2.5 py-1.5 text-xs"
-              >
-                <option value="cross">Crossing</option>
-                <option value="above">Crossing Up (Above)</option>
-                <option value="below">Crossing Down (Below)</option>
-              </select>
-            </label>
-          </div>
+        <form onSubmit={(e) => void handleSubmit(e)}>
+          <div className="px-5 py-4 space-y-3 min-h-[250px]">
+            {tab === "settings" ? (
+              <>
+                <div className="grid grid-cols-[100px_1fr] items-center gap-3">
+                  <span className="text-[12.5px] text-muted-foreground">Symbol</span>
+                  <TvSelect
+                    value={selectedSymbol}
+                    options={symbolOptions}
+                    onChange={setSelectedSymbol}
+                    className="w-full h-8"
+                  />
+                </div>
 
-          <div className="grid grid-cols-2 gap-2.5">
-            <label className="space-y-1">
-              <span className="text-[11px] text-muted-foreground">Price</span>
-              <input
-                type="number"
-                step="any"
-                autoFocus
-                required
-                value={targetPrice}
-                onChange={(e) => setTargetPrice(e.target.value)}
-                className="w-full rounded border border-border bg-background px-2.5 py-1.5 font-mono text-xs"
-                placeholder="Target price"
-              />
-            </label>
+                <div className="grid grid-cols-[100px_1fr] items-center gap-3">
+                  <span className="text-[12.5px] text-muted-foreground">Condition</span>
+                  <TvSelect
+                    value={condition}
+                    options={[
+                      { value: "cross", label: "Crossing" },
+                      { value: "above", label: "Crossing Up" },
+                      { value: "below", label: "Crossing Down" },
+                    ]}
+                    onChange={setCondition}
+                    className="w-full h-8"
+                  />
+                </div>
 
-            <div className="space-y-1">
-              <span className="text-[11px] text-muted-foreground">Trigger</span>
-              <div className="grid grid-cols-2 rounded border border-border bg-background p-0.5">
-                <button
-                  type="button"
-                  onClick={() => setOneShot(true)}
-                  className={`rounded py-1 text-[11px] font-medium transition-colors ${
-                    oneShot ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"
-                  }`}
-                >
-                  Only Once
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setOneShot(false)}
-                  className={`rounded py-1 text-[11px] font-medium transition-colors ${
-                    !oneShot ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"
-                  }`}
-                >
-                  Every Time
-                </button>
+                <div className="grid grid-cols-[100px_1fr] items-center gap-3">
+                  <span className="text-[12.5px] text-muted-foreground">Value</span>
+                  <input
+                    type="number"
+                    step="any"
+                    autoFocus
+                    required
+                    value={targetPrice}
+                    onChange={(e) => setTargetPrice(e.target.value)}
+                    className="h-8 w-full rounded-md border border-border/90 bg-background/80 px-2.5 font-mono text-xs text-foreground tabular-nums focus:border-primary focus:outline-none"
+                    placeholder="Target price"
+                  />
+                </div>
+
+                <div className="grid grid-cols-[100px_1fr] items-center gap-3">
+                  <span className="text-[12.5px] text-muted-foreground">Trigger</span>
+                  <div className="grid grid-cols-2 rounded-md border border-border/90 bg-background/60 p-0.5">
+                    <button
+                      type="button"
+                      onClick={() => setOneShot(true)}
+                      className={cn(
+                        "rounded-[5px] py-1 text-xs font-medium transition-colors",
+                        oneShot
+                          ? "bg-secondary text-foreground shadow-sm"
+                          : "text-muted-foreground hover:text-foreground",
+                      )}
+                    >
+                      Only once
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setOneShot(false)}
+                      className={cn(
+                        "rounded-[5px] py-1 text-xs font-medium transition-colors",
+                        !oneShot
+                          ? "bg-secondary text-foreground shadow-sm"
+                          : "text-muted-foreground hover:text-foreground",
+                      )}
+                    >
+                      Every time
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-[100px_1fr] items-start gap-3 pt-1">
+                  <span className="pt-1.5 text-[12.5px] text-muted-foreground">Message</span>
+                  <textarea
+                    rows={3}
+                    value={note}
+                    onChange={(e) => setNote(e.target.value)}
+                    placeholder={`${selectedSymbol} crossing ${targetPrice || "price"}`}
+                    className="w-full resize-none rounded-md border border-border/90 bg-background/80 px-2.5 py-2 text-xs text-foreground placeholder:text-muted-foreground/50 focus:border-primary focus:outline-none"
+                  />
+                </div>
+              </>
+            ) : (
+              <div className="space-y-3">
+                <TvCheckbox
+                  label="Telegram Bot notification"
+                  hint="24/7 server-side delivery even when browser is closed"
+                  checked={telegramEnabled}
+                  onChange={setTelegramEnabled}
+                  right={<Send className="h-3.5 w-3.5 text-sky-400" />}
+                />
+
+                <div className="border-t border-border/60 pt-3">
+                  <div className="grid grid-cols-[100px_1fr] items-center gap-3">
+                    <span className="flex items-center gap-1.5 text-[12.5px] text-muted-foreground">
+                      <Volume2 className="h-3.5 w-3.5" />
+                      Sound
+                    </span>
+                    <div className="flex items-center gap-2">
+                      <TvSelect
+                        value={sound}
+                        options={ALERT_SOUND_OPTIONS.map((o) => ({ value: o.id, label: o.label }))}
+                        onChange={(v) => setSound(v as AlertSoundId)}
+                        className="flex-1 h-8"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => playAlertSound(sound, { force: true })}
+                        className="h-8 rounded-md border border-border px-3 text-xs text-foreground hover:bg-secondary transition-colors"
+                      >
+                        Play
+                      </button>
+                    </div>
+                  </div>
+                </div>
               </div>
-            </div>
+            )}
           </div>
 
-          <label className="block space-y-1">
-            <span className="text-[11px] text-muted-foreground">Message / Note</span>
-            <input
-              type="text"
-              value={note}
-              onChange={(e) => setNote(e.target.value)}
-              placeholder="e.g. NY Killzone Liquidity Sweep"
-              className="w-full rounded border border-border bg-background px-2.5 py-1.5 text-xs"
-            />
-          </label>
-
-          {/* Notifications: Telegram + In-App Sound */}
-          <div className="space-y-2 rounded-md border border-border/70 bg-secondary/30 p-3">
-            <div className="text-[11px] font-semibold text-foreground">Notifications</div>
-
-            <label className="flex items-center justify-between gap-2 cursor-pointer">
-              <span className="flex items-center gap-1.5 text-muted-foreground">
-                <Send className="h-3.5 w-3.5 text-sky-400" />
-                Send Telegram Bot notification (24/7 server-side)
-              </span>
-              <input
-                type="checkbox"
-                checked={telegramEnabled}
-                onChange={(e) => setTelegramEnabled(e.target.checked)}
-                className="accent-primary"
-              />
-            </label>
-
-            <div className="flex items-center justify-between gap-2 pt-1">
-              <span className="flex items-center gap-1.5 text-muted-foreground shrink-0">
-                <Volume2 className="h-3.5 w-3.5 text-emerald-400" />
-                In-app sound
-              </span>
-              <div className="flex items-center gap-1.5">
-                <select
-                  value={sound}
-                  onChange={(e) => setSound(e.target.value as AlertSoundId)}
-                  className="rounded border border-border bg-background px-2 py-1 text-[11px]"
-                >
-                  {ALERT_SOUND_OPTIONS.map((opt) => (
-                    <option key={opt.id} value={opt.id}>
-                      {opt.label}
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  onClick={() => playAlertSound(sound, { force: true })}
-                  className="rounded border border-border bg-background px-2 py-1 text-[11px] hover:bg-secondary"
-                >
-                  Play
-                </button>
-              </div>
-            </div>
-          </div>
-
-          <div className="flex items-center justify-end gap-2 pt-1">
+          {/* Clean TradingView Footer */}
+          <div className="flex items-center justify-end gap-2 border-t border-border/80 px-5 py-3">
             <button
               type="button"
               onClick={onClose}
-              className="rounded border border-border px-3 py-1.5 text-xs hover:bg-secondary"
+              className="h-8 rounded-md border border-border px-4 text-xs font-medium text-foreground hover:bg-secondary transition-colors"
             >
               Cancel
             </button>
             <button
               type="submit"
               disabled={busy}
-              className="rounded bg-primary px-4 py-1.5 text-xs font-semibold text-primary-foreground hover:opacity-90 disabled:opacity-50"
+              className="h-8 rounded-md bg-foreground px-5 text-xs font-semibold text-background hover:opacity-90 disabled:opacity-50 transition-opacity"
             >
-              {busy ? "Creating…" : "Create Alert"}
+              {busy ? "Creating…" : "Create"}
             </button>
           </div>
         </form>

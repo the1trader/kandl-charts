@@ -2,6 +2,7 @@ import type { SqliteStore, StoredCandle } from "../store/sqliteStore.ts";
 
 export const TIMEFRAMES = ["1m", "5m", "15m", "30m", "1h", "4h", "1d", "1w"] as const;
 export type Timeframe = (typeof TIMEFRAMES)[number];
+export type SessionAlignment = "ny_close" | "utc";
 
 const TF_SECONDS: Record<Timeframe, number> = {
   "1m": 60,
@@ -33,19 +34,128 @@ export interface CandleUpdateEvent {
   timestamp: number; // epoch seconds (matching Lightweight Charts / OpenCharts)
 }
 
-export function bucketTimeSec(tsMs: number, tf: Timeframe): number {
+const nyOffsetFormatter = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/New_York",
+  timeZoneName: "shortOffset",
+});
+
+// Cache NY-close shift (in seconds) per UTC hour bucket so tick processing stays O(1)
+const nyShiftHourCache = new Map<number, number>();
+
+/**
+ * Returns the shift in seconds that maps 17:00 America/New_York to 00:00
+ * (+7200 / GMT+2 during US EST winter; +10800 / GMT+3 during US EDT summer).
+ * This matches OANDA, TradingView FX/Gold, and NY-close broker 4H/1D candles.
+ */
+export function getNyCloseShiftSec(utcSec: number): number {
+  const hourBucket = Math.floor(utcSec / 3600);
+  const cached = nyShiftHourCache.get(hourBucket);
+  if (cached !== undefined) return cached;
+
+  const parts = nyOffsetFormatter.formatToParts(new Date(hourBucket * 3600 * 1000));
+  const tzPart = parts.find((p) => p.type === "timeZoneName")?.value ?? "GMT-5";
+  const match = /GMT([+-])(\d+)(?::(\d+))?/i.exec(tzPart);
+  let nyUtcOffsetSec = -5 * 3600;
+  if (match) {
+    const sign = match[1] === "-" ? -1 : 1;
+    const hours = Number(match[2] || 0);
+    const mins = Number(match[3] || 0);
+    nyUtcOffsetSec = sign * (hours * 3600 + mins * 60);
+  }
+  // 17:00 NY -> 00:00 shifted time means +7h relative to NY local time:
+  // EST (-5h) -> +2h (+7200s); EDT (-4h) -> +3h (+10800s)
+  const shiftSec = 7 * 3600 + nyUtcOffsetSec;
+
+  if (nyShiftHourCache.size > 4096) {
+    nyShiftHourCache.clear();
+  }
+  nyShiftHourCache.set(hourBucket, shiftSec);
+  return shiftSec;
+}
+
+export function bucketTimeSec(
+  tsMs: number,
+  tf: Timeframe,
+  alignment: SessionAlignment = "utc",
+): number {
   const sec = Math.floor(tsMs / 1000);
+  if (alignment === "ny_close" && (tf === "4h" || tf === "1d" || tf === "1w")) {
+    const shift = getNyCloseShiftSec(sec);
+    if (tf === "1w") {
+      // Forex week opens Sunday 17:00 NY (Monday 00:00 in NY+7h shifted time).
+      // 1970-01-05 (Monday) is offset by 4 days from epoch Thursday (1970-01-01).
+      const offset = 4 * 86400;
+      const shiftedStart = Math.floor((sec + shift - offset) / 604800) * 604800 + offset;
+      const startShift = getNyCloseShiftSec(shiftedStart - shift);
+      return shiftedStart - startShift;
+    }
+    const step = TF_SECONDS[tf];
+    const shiftedStart = Math.floor((sec + shift) / step) * step;
+    const startShift = getNyCloseShiftSec(shiftedStart - shift);
+    return shiftedStart - startShift;
+  }
+
   if (tf === "1w") {
     // Align weekly candles to SUNDAY 00:00 UTC — that is how MT5 (and Exness)
     // publishes PERIOD_W1 bars. The epoch (1970-01-01) was a Thursday, so
     // Sunday-aligned buckets are offset by 3 days from a plain 604800 floor.
-    // Using Monday here made the aggregator open a second, tick-only weekly
-    // bar next to the broker's real one (a tiny 4-point candle).
     const offset = 3 * 86400;
     return Math.floor((sec - offset) / 604800) * 604800 + offset;
   }
   const step = TF_SECONDS[tf];
   return Math.floor(sec / step) * step;
+}
+
+/**
+ * Resample sorted 1h candles into higher timeframe candles (4h, 1d, 1w)
+ * using the requested session alignment (e.g. NY 5pm close / OANDA alignment).
+ */
+export function resampleHourlyBars(
+  hourlyBars: readonly StoredCandle[],
+  targetTf: "4h" | "1d" | "1w",
+  alignment: SessionAlignment,
+): StoredCandle[] {
+  if (hourlyBars.length === 0) return [];
+  const sorted = [...hourlyBars].sort((a, b) => a.time - b.time);
+  const buckets = new Map<number, StoredCandle>();
+
+  for (const bar of sorted) {
+    const t = bucketTimeSec(bar.time * 1000, targetTf, alignment);
+    const cur = buckets.get(t);
+    if (!cur) {
+      buckets.set(t, {
+        time: t,
+        open: bar.open,
+        high: bar.high,
+        low: bar.low,
+        close: bar.close,
+        volume: bar.volume,
+      });
+    } else {
+      if (bar.high > cur.high) cur.high = bar.high;
+      if (bar.low < cur.low) cur.low = bar.low;
+      cur.close = bar.close;
+      cur.volume += bar.volume;
+    }
+  }
+
+  return Array.from(buckets.values()).sort((a, b) => a.time - b.time);
+}
+
+/**
+ * Check whether an incoming batch of higher-timeframe candles matches NY-close
+ * boundaries (vs UTC+0 boundaries like Exness MT5).
+ */
+export function isNyCloseAlignedBatch(bars: readonly StoredCandle[], tf: "4h" | "1d" | "1w"): boolean {
+  if (bars.length === 0) return false;
+  const sample = bars.slice(-Math.min(bars.length, 20));
+  let matched = 0;
+  for (const b of sample) {
+    if (bucketTimeSec(b.time * 1000, tf, "ny_close") === b.time) {
+      matched++;
+    }
+  }
+  return matched >= Math.ceil(sample.length * 0.8);
 }
 
 export class BarAggregator {
@@ -54,14 +164,35 @@ export class BarAggregator {
   private dirtyBars = new Map<string, { symbol: string; tf: Timeframe; bar: StoredCandle }>();
   private readonly flushTimer: NodeJS.Timeout;
 
-  constructor(private readonly store: SqliteStore) {
+  constructor(
+    private readonly store: SqliteStore,
+    private readonly alignment: SessionAlignment = "utc",
+  ) {
     // Flush active bars every 2 seconds so SQLite stays durable without hammering disk on every tick
     this.flushTimer = setInterval(() => this.flush(), 2000);
     this.flushTimer.unref();
   }
 
+  getAlignment(): SessionAlignment {
+    return this.alignment;
+  }
+
   seedFromStore(symbols: readonly string[]): void {
     for (const sym of symbols) {
+      if (this.alignment === "ny_close") {
+        // Ensure 4h/1d bars are seeded from 1h bars if 4h/1d were cleared on alignment switch
+        const hourly = this.store.getCandles(sym, "1h", { limit: 2000 });
+        if (hourly.length > 0) {
+          for (const targetTf of ["4h", "1d"] as const) {
+            if (!this.store.getLatestCandle(sym, targetTf)) {
+              const resampled = resampleHourlyBars(hourly, targetTf, "ny_close");
+              if (resampled.length > 0) {
+                this.store.upsertCandles(sym, targetTf, resampled);
+              }
+            }
+          }
+        }
+      }
       for (const tf of TIMEFRAMES) {
         const latest = this.store.getLatestCandle(sym, tf);
         if (latest) {
@@ -74,6 +205,50 @@ export class BarAggregator {
   ingestHistory(symbol: string, tf: Timeframe, bars: readonly StoredCandle[]): CandleUpdateEvent | null {
     if (bars.length === 0) return null;
     const sym = symbol.toUpperCase();
+
+    // In ny_close mode, ignore UTC-aligned broker 4h/1d history (e.g. Exness MT5)
+    // so it never pollutes NY 5pm aligned candles resampled from 1h.
+    // For 1w, Sunday 00:00 UTC covers the same Mon–Fri trading week as Sunday 17:00 NY,
+    // so re-anchor each weekly bar's timestamp to Sunday 17:00 NY to preserve full multi-year history.
+    let effectiveBars = bars;
+    if (this.alignment === "ny_close") {
+      if ((tf === "4h" || tf === "1d") && !isNyCloseAlignedBatch(bars, tf)) {
+        return null;
+      }
+      if (tf === "1w" && !isNyCloseAlignedBatch(bars, "1w")) {
+        effectiveBars = bars.map((b) => ({
+          ...b,
+          time: bucketTimeSec((b.time + 86400) * 1000, "1w", "ny_close"),
+        }));
+      }
+    }
+
+    const result = this.upsertAndMergeActive(sym, tf, effectiveBars);
+
+    // When 1h history arrives in ny_close mode, derive authoritative NY-5pm 4h & 1d candles
+    // from stored 1h bars so every feed (Exness, Deriv, cTrader, OANDA) renders identical 4H/1D open/close.
+    if (this.alignment === "ny_close" && tf === "1h") {
+      const allHourly = this.store.getCandles(sym, "1h", { limit: 2000 });
+      if (allHourly.length > 0) {
+        const h4 = resampleHourlyBars(allHourly, "4h", "ny_close");
+        if (h4.length > 0) {
+          this.upsertAndMergeActive(sym, "4h", h4);
+        }
+        const d1 = resampleHourlyBars(allHourly, "1d", "ny_close");
+        if (d1.length > 0) {
+          this.upsertAndMergeActive(sym, "1d", d1);
+        }
+      }
+    }
+
+    return result;
+  }
+
+  private upsertAndMergeActive(
+    sym: string,
+    tf: Timeframe,
+    bars: readonly StoredCandle[],
+  ): CandleUpdateEvent | null {
     this.store.upsertCandles(sym, tf, bars);
     const newest = bars[bars.length - 1];
     if (!newest) return null;
@@ -106,7 +281,7 @@ export class BarAggregator {
         nextLow !== cur.low ||
         nextVolume !== cur.volume;
 
-      // Always trust MT5's authoritative open while preserving the latest live tick close
+      // Always trust authoritative history open while preserving the latest live tick close
       cur.open = newest.open;
       cur.high = nextHigh;
       cur.low = nextLow;
@@ -135,12 +310,12 @@ export class BarAggregator {
     const sym = tick.symbol.toUpperCase();
     this.latestQuotes.set(sym, { ...tick, symbol: sym });
 
-    // MT5 charts build OHLC bars from Bid price
+    // Forex/MT5/cTrader charts build OHLC bars from Bid price
     const price = tick.bid;
     const updates: CandleUpdateEvent[] = [];
 
     for (const tf of TIMEFRAMES) {
-      const barTime = bucketTimeSec(tick.timestamp, tf);
+      const barTime = bucketTimeSec(tick.timestamp, tf, this.alignment);
       const key = `${sym}:${tf}`;
       let bar = this.active.get(key);
 
