@@ -4,7 +4,20 @@ import { createKandlHubAdapter, getHubBaseUrl } from "./adapter/kandl-hub.ts";
 import { OpenChartsProvider } from "./adapter/provider.tsx";
 import type { OpenChartsAdapter } from "./adapter/types.ts";
 import { chooseAdapter } from "./adapterChoice.ts";
+import { LandingPage } from "./landing/LandingPage.tsx";
+import {
+  CHART_DESCRIPTION,
+  CHART_TITLE,
+  LANDING_DESCRIPTION,
+  LANDING_TITLE,
+  isUnknownPath,
+  openChartHref,
+  resolveRoute,
+  signupHref,
+  type AppRoute,
+} from "./landing/route.ts";
 import { Terminal } from "./terminal/Terminal.tsx";
+import { AuthGateProvider } from "./auth/index.ts";
 
 const choice = chooseAdapter(import.meta.env);
 
@@ -21,6 +34,9 @@ function Loading() {
 function StandardTerminal() {
   const wantsBinance = choice === "binance";
   const hasExplicitHub = choice === "kandl" && Boolean(getHubBaseUrl());
+  // Sign-up gating only where accounts exist (hub). Explicit hub (production
+  // VITE_HUB_URL / ?hub=) gates immediately; same-origin probe decides below.
+  const [gatingEnabled, setGatingEnabled] = useState(hasExplicitHub);
   const [adapter, setAdapter] = useState<OpenChartsAdapter | null>(() => {
     if (wantsBinance) return null;
     if (choice === "demo") return createDemoAdapter();
@@ -40,6 +56,9 @@ function StandardTerminal() {
     fetch(`/api/health`, { signal: ctrl.signal })
       .then((r) => {
         if (cancelled) return;
+        // Sign-up gating only where accounts exist (hub). Demo fallback is
+        // a free local playground — no hub means sign-up is impossible.
+        setGatingEnabled(r.ok);
         setAdapter(r.ok ? createKandlHubAdapter() : createDemoAdapter());
       })
       .catch(() => {
@@ -67,12 +86,14 @@ function StandardTerminal() {
   if (!adapter) return null;
   return (
     <OpenChartsProvider adapter={adapter}>
-      <Terminal />
+      <AuthGateProvider enabled={gatingEnabled}>
+        <Terminal />
+      </AuthGateProvider>
     </OpenChartsProvider>
   );
 }
 
-export function Root() {
+function TerminalRoute() {
   if (choice === "hyperliquid") {
     return (
       <Suspense fallback={<Loading />}>
@@ -81,4 +102,68 @@ export function Root() {
     );
   }
   return <StandardTerminal />;
+}
+
+/**
+ * "/" is the public landing page, "/chart" is the terminal (unchanged).
+ * Unknown paths show the landing page and normalize to "/" (query and hash
+ * preserved). Query params (?hub=, ?token=, ?auth=signup) are forwarded into
+ * the chart through the landing CTAs — see landing/route.ts.
+ */
+export function Root() {
+  const [route, setRoute] = useState<AppRoute>(() =>
+    resolveRoute(window.location.pathname),
+  );
+  const [search, setSearch] = useState(window.location.search);
+
+  useEffect(() => {
+    const sync = () => {
+      if (isUnknownPath(window.location.pathname)) {
+        window.history.replaceState(
+          null,
+          "",
+          `/${window.location.search}${window.location.hash}`,
+        );
+      }
+      setRoute(resolveRoute(window.location.pathname));
+      setSearch(window.location.search);
+    };
+    sync();
+    window.addEventListener("popstate", sync);
+    return () => window.removeEventListener("popstate", sync);
+  }, []);
+
+  useEffect(() => {
+    document.title = route === "chart" ? CHART_TITLE : LANDING_TITLE;
+    let meta = document.querySelector<HTMLMetaElement>('meta[name="description"]');
+    if (!meta) {
+      meta = document.createElement("meta");
+      meta.name = "description";
+      document.head.appendChild(meta);
+    }
+    meta.content = route === "chart" ? CHART_DESCRIPTION : LANDING_DESCRIPTION;
+  }, [route]);
+
+  const navigate = (href: string) => {
+    window.history.pushState(null, "", href);
+    setRoute(resolveRoute(window.location.pathname));
+    setSearch(window.location.search);
+  };
+
+  if (route === "chart") return <TerminalRoute />;
+
+  // Every stylesheet rule is scoped under `.opencharts` at build time
+  // (postcss.config.js), and the page shell is overflow:hidden — so the
+  // landing renders inside the scope with its own scroll container. The
+  // `light` class pins the light theme variables regardless of terminal
+  // theme state.
+  return (
+    <div className="opencharts light" style={{ height: "100%", width: "100%" }}>
+      <LandingPage
+        chartHref={openChartHref(search)}
+        signupHref={signupHref(search)}
+        onNavigate={navigate}
+      />
+    </div>
+  );
 }

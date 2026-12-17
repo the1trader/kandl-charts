@@ -49,7 +49,9 @@ export function detectCrossings(
   return out;
 }
 
-/** Play the user's configured in-app alert sound (respects mute/volume). */
-export function playAlertBeep(): void {
-  playAlertSound();
+/** Play the user's configured in-app alert sound (respects mute/volume).
+ *  Pass the Chart Settings sound type so that setting is the source of
+ *  truth; without it, falls back to the stored alert-sound preference. */
+export function playAlertBeep(soundType?: string): void {
+  playAlertSound(soundType);
 }

@@ -397,7 +397,7 @@ export function TelegramAlertsPanel({
               setAlertSoundMuted(next);
             }}
             title={muted ? "Unmute in-app alert sounds" : "Mute in-app alert sounds"}
-            className="p-1 rounded border border-border bg-background text-muted-foreground hover:text-foreground"
+            className="p-1 rounded text-muted-foreground hover:text-foreground"
           >
             {muted ? <VolumeX className="h-3.5 w-3.5 text-rose-400" /> : <Volume2 className="h-3.5 w-3.5 text-emerald-400" />}
           </button>
@@ -409,7 +409,7 @@ export function TelegramAlertsPanel({
               setAlertSoundPreference(next);
               playAlertSound(next, { force: true });
             }}
-            className="flex-1 min-w-0 rounded border border-border bg-background px-1.5 py-1 text-[11px]"
+            className="flex-1 min-w-0 rounded bg-transparent px-1 py-1 text-[11px] text-foreground outline-none hover:bg-secondary/60"
           >
             {ALERT_SOUND_OPTIONS.map((opt) => (
               <option key={opt.id} value={opt.id}>
@@ -434,7 +434,7 @@ export function TelegramAlertsPanel({
           <button
             type="button"
             onClick={() => playAlertSound(soundId, { force: true })}
-            className="px-1.5 py-1 rounded border border-border bg-background text-[10px] hover:bg-secondary"
+            className="p-1 rounded text-muted-foreground hover:text-foreground"
             title="Preview sound"
           >
             <Play className="h-3 w-3" />

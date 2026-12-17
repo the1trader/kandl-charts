@@ -82,8 +82,18 @@ function bindWindowFocusListeners(): void {
       void refreshTelegramAccount({ silent: true });
     }
   };
+  const onAuthChanged = () => {
+    waitingForChallengeCode = null;
+    stopPolling();
+    initialized = false;
+    setState({ status: null, challenge: null, error: null, loading: subscribers.size > 0 });
+    if (subscribers.size > 0) {
+      void refreshTelegramAccount();
+    }
+  };
   window.addEventListener("focus", onReturn);
   document.addEventListener("visibilitychange", onReturn);
+  window.addEventListener("kandl-auth-changed", onAuthChanged);
 }
 
 export async function refreshTelegramAccount(opts?: { silent?: boolean }): Promise<TelegramUserStatus | null> {

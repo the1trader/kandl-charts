@@ -1,0 +1,161 @@
+import { create } from "zustand";
+import { safeStorage } from "../lib/safe-storage.ts";
+import {
+  AuthApiError,
+  authClient,
+  getStoredAccessToken,
+  type AuthUser,
+} from "./authClient.ts";
+
+/**
+ * Account state for sign-up gating.
+ *
+ * - `authenticated`: signed-up account session (hub-issued token).
+ * - `owner`: existing ACCESS_TOKENS / loopback-owner path — never gated.
+ * - `anonymous`: free watching only; gated actions open the dialog.
+ * - `unknown`: restore probe still in flight (only before first settle).
+ *
+ * The session token persists in localStorage (`kandl_session_token`),
+ * separate from the owner access token (`kandl_access_token`) so logging
+ * out of an account can never clobber the owner's device link.
+ */
+
+export const SESSION_TOKEN_KEY = "kandl_session_token";
+export const SESSION_USER_KEY = "kandl_session_user";
+export const AUTH_CHANGED_EVENT = "kandl-auth-changed";
+
+export type AuthStatus = "unknown" | "anonymous" | "authenticated" | "owner";
+
+export interface AuthStoreState {
+  status: AuthStatus;
+  user: AuthUser | null;
+  /** Hub identity for owner/access-token sessions (e.g. "owner"). */
+  identity: string | null;
+  /** null = not probed yet; false = no hub reachable (demo fallback). */
+  hubAvailable: boolean | null;
+  restore: () => Promise<void>;
+  register: (input: { email: string; password: string; name?: string }) => Promise<AuthUser>;
+  login: (input: { email: string; password: string }) => Promise<AuthUser>;
+  logout: () => Promise<void>;
+}
+
+export function getSessionToken(): string {
+  return safeStorage.getItem(SESSION_TOKEN_KEY)?.trim() ?? "";
+}
+
+export function isAuthedStatus(status: AuthStatus): boolean {
+  return status === "authenticated" || status === "owner";
+}
+
+function emitAuthChanged(status: AuthStatus, user: AuthUser | null): void {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent(AUTH_CHANGED_EVENT, { detail: { status, user } }));
+  }
+}
+
+function initialState(): Pick<AuthStoreState, "status" | "user" | "identity" | "hubAvailable"> {
+  const token = getSessionToken();
+  const cachedUser = safeStorage.getJSON<AuthUser | null>(SESSION_USER_KEY, null);
+  if (token && cachedUser) {
+    // Optimistic: restore() verifies with the hub and downgrades on 401.
+    return { status: "authenticated", user: cachedUser, identity: cachedUser.id, hubAvailable: null };
+  }
+  if (getStoredAccessToken()) {
+    return { status: "owner", user: null, identity: null, hubAvailable: null };
+  }
+  return { status: "unknown", user: null, identity: null, hubAvailable: null };
+}
+
+let restoreInFlight: Promise<void> | null = null;
+
+export const useKandlAuthStore = create<AuthStoreState>((set, get) => {
+  const applyAnonymous = (hubAvailable: boolean) => {
+    // An owner access token on this device still passes the gate even
+    // with no account session.
+    if (getStoredAccessToken()) {
+      set({ status: "owner", user: null, hubAvailable });
+      emitAuthChanged("owner", null);
+    } else {
+      set({ status: "anonymous", user: null, identity: null, hubAvailable });
+      emitAuthChanged("anonymous", null);
+    }
+  };
+
+  const applySession = (token: string, user: AuthUser) => {
+    safeStorage.setItem(SESSION_TOKEN_KEY, token);
+    safeStorage.setJSON(SESSION_USER_KEY, user);
+    set({ status: "authenticated", user, identity: user.id, hubAvailable: true });
+    emitAuthChanged("authenticated", user);
+  };
+
+  return {
+    ...initialState(),
+
+    restore: () => {
+      if (restoreInFlight) return restoreInFlight;
+      restoreInFlight = (async () => {
+        const token = getSessionToken();
+        try {
+          const me = await authClient.me(token || undefined);
+          if (me.user) {
+            safeStorage.setJSON(SESSION_USER_KEY, me.user);
+            set({ status: "authenticated", user: me.user, identity: me.identity, hubAvailable: true });
+            emitAuthChanged("authenticated", me.user);
+          } else {
+            // Access-token / loopback owner: full access, no account.
+            set({ status: "owner", user: null, identity: me.identity, hubAvailable: true });
+            emitAuthChanged("owner", null);
+          }
+        } catch (err) {
+          if (err instanceof AuthApiError && err.hubUnavailable) {
+            // No hub (demo fallback): keep an optimistic cached session
+            // visible, but record that accounts can't be created/verified.
+            if (get().status === "authenticated" && get().user) {
+              set({ hubAvailable: false });
+            } else {
+              applyAnonymous(false);
+            }
+          } else {
+            // 401: session expired/revoked or plain anonymous visitor.
+            if (token) {
+              safeStorage.removeItem(SESSION_TOKEN_KEY);
+              safeStorage.removeItem(SESSION_USER_KEY);
+            }
+            applyAnonymous(true);
+          }
+        } finally {
+          restoreInFlight = null;
+        }
+      })();
+      return restoreInFlight;
+    },
+
+    register: async (input) => {
+      const session = await authClient.register(input);
+      applySession(session.token, session.user);
+      return session.user;
+    },
+
+    login: async (input) => {
+      const session = await authClient.login(input);
+      applySession(session.token, session.user);
+      return session.user;
+    },
+
+    logout: async () => {
+      const token = getSessionToken();
+      safeStorage.removeItem(SESSION_TOKEN_KEY);
+      safeStorage.removeItem(SESSION_USER_KEY);
+      if (token) {
+        // Best effort: local sign-out must not hang on a dead hub.
+        await authClient.logout(token).catch(() => undefined);
+      }
+      applyAnonymous(get().hubAvailable ?? true);
+    },
+  };
+});
+
+/** Non-hook accessor for event handlers outside React. */
+export function getAuthState(): AuthStoreState {
+  return useKandlAuthStore.getState();
+}

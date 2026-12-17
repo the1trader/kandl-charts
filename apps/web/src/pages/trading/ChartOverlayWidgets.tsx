@@ -1,6 +1,10 @@
 import {
   ArrowDownToLine,
   ArrowRight,
+  ChevronsLeft,
+  ChevronsRight,
+  ChevronLeft,
+  ChevronRight,
   ArrowUpFromLine,
   ArrowUpDown,
   Bell,
@@ -605,6 +609,60 @@ function formatClock(tz: string): string {
   } catch {
     return new Date().toTimeString().slice(0, 8);
   }
+}
+
+/**
+ * TradingView navigation buttons (Canvas > Navigation): bottom-center
+ * scroll / zoom / jump-to-realtime cluster. Visibility follows
+ * navButtonsVisibility: hover (chart hover), always, or never.
+ */
+export function ChartNavButtons({
+  prefs,
+  onScrollBars,
+  onZoom,
+  onJumpToLive,
+}: {
+  prefs: ChartPreferences;
+  onScrollBars: (bars: number) => void;
+  onZoom: (factor: number) => void;
+  onJumpToLive: () => void;
+}) {
+  if (prefs.navButtonsVisibility === "never") return null;
+  const btn =
+    "inline-flex h-6 w-6 items-center justify-center rounded text-muted-foreground hover:bg-secondary hover:text-foreground transition-colors";
+  return (
+    <div
+      aria-label="Chart navigation"
+      className={cn(
+        "absolute bottom-7 left-1/2 z-10 flex -translate-x-1/2 items-center gap-0.5 rounded-md border border-border/80 bg-card/85 px-1 py-0.5 shadow-sm backdrop-blur-sm transition-opacity",
+        prefs.navButtonsVisibility === "always"
+          ? "opacity-100"
+          : "opacity-0 group-hover/chart:opacity-90 hover:!opacity-100",
+      )}
+    >
+      <button type="button" title="Scroll left" aria-label="Scroll left" className={btn} onClick={() => onScrollBars(-20)}>
+        <ChevronsLeft className="h-3.5 w-3.5" />
+      </button>
+      <button type="button" title="Scroll left a little" aria-label="Scroll left a little" className={btn} onClick={() => onScrollBars(-5)}>
+        <ChevronLeft className="h-3.5 w-3.5" />
+      </button>
+      <button type="button" title="Zoom out" aria-label="Zoom out" className={btn} onClick={() => onZoom(0.8)}>
+        <Minus className="h-3.5 w-3.5" />
+      </button>
+      <button type="button" title="Zoom in" aria-label="Zoom in" className={btn} onClick={() => onZoom(1.25)}>
+        <Plus className="h-3.5 w-3.5" />
+      </button>
+      <button type="button" title="Scroll right a little" aria-label="Scroll right a little" className={btn} onClick={() => onScrollBars(5)}>
+        <ChevronRight className="h-3.5 w-3.5" />
+      </button>
+      <button type="button" title="Scroll right" aria-label="Scroll right" className={btn} onClick={() => onScrollBars(20)}>
+        <ChevronsRight className="h-3.5 w-3.5" />
+      </button>
+      <button type="button" title="Go to realtime" aria-label="Go to realtime" className={btn} onClick={onJumpToLive}>
+        <ArrowRight className="h-3.5 w-3.5" />
+      </button>
+    </div>
+  );
 }
 
 /**

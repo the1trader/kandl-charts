@@ -15,7 +15,7 @@ import {
   updateChartPreferences,
 } from "../../hooks/useChartPreferences.ts";
 import { cn } from "../../lib/utils.ts";
-import { formatSpreadPips } from "./utils.ts";
+import { formatSpreadPips, usesPipSpread } from "./utils.ts";
 import type { Timeframe } from "./constants.ts";
 
 export interface StatusOhlcvData {
@@ -59,8 +59,10 @@ export interface ChartStatusLineProps {
   showOpenMarketStatus?: boolean;
   showStatusOhlc?: boolean;
   showStatusChange?: boolean;
-  showStatusVolume?: boolean;
+  /** Status line > Last day change values: % vs previous day close. */
   showLastDayChange?: boolean;
+  lastDayChange?: number | null;
+  showStatusVolume?: boolean;
   showStatusBidAsk?: boolean;
   showToolbarQuote?: boolean;
   showBuySellButtons?: boolean;
@@ -180,7 +182,10 @@ function BidAskRow({
       <span className="text-muted-foreground/50">Ask</span>
       <span className="text-[#f23645]/80">{tick.ask.toFixed(pipDigits)}</span>
       <span className="text-muted-foreground/50">Spread</span>
-      <span className="text-foreground/50">{spread} pips</span>
+      <span className="text-foreground/50">
+        {spread}
+        {usesPipSpread(symbol) ? " pips" : ""}
+      </span>
     </div>
   );
 }
@@ -245,6 +250,7 @@ export function ChartStatusLine({
   showStatusChange = true,
   showStatusVolume = false,
   showLastDayChange = false,
+  lastDayChange = null,
   showStatusBidAsk = false,
   showToolbarQuote = false,
   showBuySellButtons = false,
@@ -358,6 +364,18 @@ export function ChartStatusLine({
             showChange={showStatusChange}
             showVolume={showStatusVolume}
           />
+        )}
+        {showLastDayChange && lastDayChange != null && Number.isFinite(lastDayChange) && (
+          <span
+            title="Change vs previous day close"
+            className={cn(
+              "font-semibold",
+              lastDayChange >= 0 ? "text-[#089981]" : "text-[#f23645]",
+            )}
+          >
+            1D {lastDayChange >= 0 ? "+" : ""}
+            {lastDayChange.toFixed(2)}%
+          </span>
         )}
         {countdown && showCountdown && (
           <span className="text-muted-foreground/60 flex items-center gap-0.5">

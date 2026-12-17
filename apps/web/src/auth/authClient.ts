@@ -1,0 +1,127 @@
+import { getHubBaseUrl } from "../adapter/kandl-hub.ts";
+import { safeStorage } from "../lib/safe-storage.ts";
+
+/**
+ * Client for the hub account API (apps/hub/src/services/auth.ts).
+ *
+ * Accounts live on the Kandl hub. When no hub is reachable (e.g. the
+ * static Vercel preview running on demo data) every call fails with
+ * `hubUnavailable: true` so the UI can say so plainly — the client never
+ * fabricates a local-only account.
+ */
+
+export interface AuthUser {
+  id: string;
+  email: string;
+  name: string;
+  firstName: string | null;
+  lastName: string | null;
+  roles: string[];
+  status: string;
+  createdAt: string;
+}
+
+export interface AuthSession {
+  token: string;
+  expiresAt: number;
+  user: AuthUser;
+}
+
+export interface MeResponse {
+  user: AuthUser | null;
+  identity: string;
+  via: "access-token" | "session" | "loopback" | "open-access";
+  expiresAt?: number;
+}
+
+export const HUB_UNAVAILABLE_MESSAGE =
+  "Accounts need a connection to the Kandl hub, which isn't reachable right now. " +
+  "You can keep watching the chart for free — sign-up will work once the hub is connected.";
+
+export class AuthApiError extends Error {
+  constructor(
+    public status: number,
+    public code: string,
+    message: string,
+    public hubUnavailable = false,
+  ) {
+    super(message);
+    this.name = "AuthApiError";
+  }
+}
+
+const REQUEST_TIMEOUT_MS = 10_000;
+
+async function authFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  const base = getHubBaseUrl();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+  let res: Response;
+  try {
+    res = await fetch(`${base}${path}`, { ...init, signal: controller.signal });
+  } catch {
+    // Network failure / timeout / CORS: no hub answered at all.
+    throw new AuthApiError(0, "HUB_UNAVAILABLE", HUB_UNAVAILABLE_MESSAGE, true);
+  } finally {
+    clearTimeout(timer);
+  }
+
+  const body: unknown = await res.json().catch(() => null);
+  if (!res.ok) {
+    const err = (body ?? {}) as { error?: string; code?: string };
+    // Static hosting (Vercel preview) answers /api/auth/* with an HTML
+    // 404/405 — that is "no hub here", not a credentials problem.
+    if (!err.code && (res.status === 404 || res.status === 405 || res.status === 501)) {
+      throw new AuthApiError(res.status, "HUB_UNAVAILABLE", HUB_UNAVAILABLE_MESSAGE, true);
+    }
+    throw new AuthApiError(
+      res.status,
+      err.code || "AUTH_FAILED",
+      err.error || "Something went wrong. Please try again.",
+    );
+  }
+  if (body == null || typeof body !== "object") {
+    throw new AuthApiError(res.status, "HUB_UNAVAILABLE", HUB_UNAVAILABLE_MESSAGE, true);
+  }
+  return body as T;
+}
+
+function jsonPost(body: unknown, token?: string): RequestInit {
+  return {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    body: JSON.stringify(body),
+  };
+}
+
+/** Stored owner access token (`?token=` link), if this device has one.
+ *  Read-only peek: the adapter owns writing/stripping it. */
+export function getStoredAccessToken(): string {
+  return safeStorage.getItem("kandl_access_token")?.trim() ?? "";
+}
+
+export const authClient = {
+  register(input: { email: string; password: string; name?: string }): Promise<AuthSession> {
+    return authFetch<AuthSession>("/api/auth/register", jsonPost(input));
+  },
+
+  login(input: { email: string; password: string }): Promise<AuthSession> {
+    return authFetch<AuthSession>("/api/auth/login", jsonPost(input));
+  },
+
+  /** Who am I? Works with a session token, an owner access token, or
+   *  loopback-owner trust (no token). 401 = anonymous. */
+  me(token?: string): Promise<MeResponse> {
+    const bearer = token || getStoredAccessToken();
+    return authFetch<MeResponse>("/api/auth/me", {
+      headers: bearer ? { Authorization: `Bearer ${bearer}` } : {},
+    });
+  },
+
+  async logout(token: string): Promise<void> {
+    await authFetch<{ ok: boolean }>("/api/auth/logout", jsonPost({}, token));
+  },
+};

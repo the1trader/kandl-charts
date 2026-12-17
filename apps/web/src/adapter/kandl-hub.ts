@@ -209,6 +209,11 @@ function getAccessToken(): string {
   return safeStorage.getItem("kandl_access_token") ?? "";
 }
 
+/** Owner token first, else signed-up account session (auth/authStore.ts). */
+function getHubCredential(): string {
+  return getAccessToken() || (safeStorage.getItem("kandl_session_token")?.trim() ?? "");
+}
+
 function persistentId(storage: typeof safeStorage, key: string): string {
   const existing = storage.getItem(key);
   if (existing) return existing;
@@ -222,7 +227,7 @@ function persistentId(storage: typeof safeStorage, key: string): string {
 
 function buildHeaders(extra?: Record<string, string>): Record<string, string> {
   const headers: Record<string, string> = { ...extra };
-  const token = getAccessToken();
+  const token = getHubCredential();
   if (token) headers.Authorization = `Bearer ${token}`;
   return headers;
 }
@@ -235,7 +240,7 @@ const TAB_ID = persistentId(safeSession, "kandl_tab_id");
 
 function buildWsUrl(): string {
   const base = getHubBaseUrl();
-  const token = getAccessToken();
+  const token = getHubCredential();
   const params = new URLSearchParams();
   if (token) params.set("token", token);
   params.set("tabId", TAB_ID);
@@ -487,6 +492,20 @@ export function createKandlHubAdapter(): OpenChartsAdapter {
       }
     }
   };
+
+  // Login/logout changes identity: drop the socket so it reconnects with
+  // the new credential (storage/plan refetch via their own queries).
+  if (typeof window !== "undefined") {
+    window.addEventListener("kandl-auth-changed", () => {
+      if (socket) {
+        const ws = socket;
+        socket = null;
+        try { ws.close(); } catch { /* ignore */ }
+        reconnectAttempt = 0;
+        open();
+      }
+    });
+  }
 
   const open = () => {
     if (socket) return;

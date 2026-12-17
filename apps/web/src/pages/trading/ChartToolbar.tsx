@@ -21,6 +21,7 @@ import {
   Download,
   Equal,
   HelpCircle,
+  History,
   Info,
   Layers,
   Layers3,
@@ -64,6 +65,7 @@ import {
 } from "../../adapter/kandl-hub.ts";
 import { getAdapter, hasAdapter } from "../../adapter/registry.ts";
 import { KandlMark } from "../../components/KandlLogo.tsx";
+import { useAuthGate } from "../../auth/index.ts";
 import { useTelegramAccount } from "../../hooks/useTelegramAccount.ts";
 import {
   type ChartStyle,
@@ -130,6 +132,9 @@ export interface ChartToolbarProps {
     commission?: number;
   };
   isReplaying?: boolean;
+  /** Bar Replay (client-side, account-free): idle / armed / active. */
+  barReplayStatus?: "idle" | "armed" | "active";
+  onToggleBarReplay?: () => void;
   /** Account whose sessions can be replayed — mounts the replay HUD when set. */
   replayAccountId?: string | null;
   activePlugins?: string[];
@@ -172,6 +177,8 @@ export function ChartToolbar({
   tick,
   symbolInfo,
   isReplaying = false,
+  barReplayStatus = "idle",
+  onToggleBarReplay,
   replayAccountId,
   activePlugins = [],
   onTogglePlugin,
@@ -697,8 +704,12 @@ export function ChartToolbar({
         </span>
       )}
 
-      {/* Live Price — optional bid / ask badges (off by default for clean TradingView top bar) */}
-      {chartPrefs.showToolbarQuote && tick && (
+      {/* Live Price — optional bid / ask badges (off by default for clean
+          top bar). Also hidden with the bid/ask lines (Scales and lines >
+          Bid and ask > Hidden) so hiding actually hides prices everywhere. */}
+      {chartPrefs.showToolbarQuote &&
+        tick &&
+        (chartPrefs.showBidLine || chartPrefs.showAskLine) && (
         <div className="flex items-center gap-1 md:gap-1.5 px-1.5 md:px-2 border-l border-r border-border shrink-0">
           <span className="inline-flex items-center gap-1 px-1 md:px-1.5 py-0.5 rounded bg-[#089981]/15 text-[#089981] font-mono font-bold text-[12px] md:text-[13px] tabular-nums tracking-tight">
             {formatNumber(tick.bid, pipDigits)}
@@ -742,6 +753,29 @@ export function ChartToolbar({
         style={chartPrefs.chartStyle}
         onChange={(chartStyle) => updateChartPreferences({ chartStyle })}
       />
+
+      {/* Bar Replay — TradingView-style, works for everyone (no account) */}
+      {onToggleBarReplay && (
+        <button
+          type="button"
+          onClick={onToggleBarReplay}
+          title={
+            barReplayStatus === "idle"
+              ? "Bar Replay — click a bar and replay forward"
+              : "Exit Bar Replay"
+          }
+          aria-pressed={barReplayStatus !== "idle"}
+          className={cn(
+            "inline-flex shrink-0 items-center gap-1 rounded-md px-1.5 py-1 text-xs font-medium transition-colors",
+            barReplayStatus !== "idle"
+              ? "bg-orange-500/15 text-orange-500"
+              : "text-muted-foreground hover:bg-secondary/80 hover:text-foreground",
+          )}
+        >
+          <History className="h-3.5 w-3.5" />
+          <span className="hidden lg:inline">Bar Replay</span>
+        </button>
+      )}
 
       {/* Session replay controls — trading mode only */}
       {REPLAY_ENABLED && hasTrading && replayAccountId != null && (
@@ -975,6 +1009,8 @@ export function ChartToolbar({
 
         <div className="hidden md:block h-4 border-l border-border mx-0.5" />
 
+        <AccountCluster />
+
         <button
           type="button"
           onClick={onToggleRightPanel}
@@ -993,6 +1029,49 @@ export function ChartToolbar({
           <PanelRight className="h-3.5 w-3.5" />
         </button>
       </div>
+    </div>
+  );
+}
+
+/** Anonymous: Log in / Sign up. Signed in: name + log out. Owner: nothing. */
+function AccountCluster() {
+  const { status, user, openAuth, logout } = useAuthGate();
+  if (status === "owner" || status === "unknown") return null;
+  if (status === "authenticated" && user) {
+    return (
+      <div className="flex items-center gap-1">
+        <span
+          className="hidden max-w-[120px] truncate text-xs font-medium text-foreground xl:inline"
+          title={user.email}
+        >
+          {user.name || user.email}
+        </span>
+        <button
+          type="button"
+          onClick={() => void logout()}
+          className="rounded-md px-1.5 py-1 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+        >
+          Log out
+        </button>
+      </div>
+    );
+  }
+  return (
+    <div className="flex items-center gap-1">
+      <button
+        type="button"
+        onClick={() => openAuth("login")}
+        className="rounded-md px-1.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+      >
+        Log in
+      </button>
+      <button
+        type="button"
+        onClick={() => openAuth("signup")}
+        className="rounded-md bg-[#089981] px-2 py-1 text-xs font-semibold text-white transition-colors hover:bg-[#067a68]"
+      >
+        Sign up
+      </button>
     </div>
   );
 }

@@ -1,0 +1,57 @@
+/**
+ * Route decision for the hosted app: "/" is the public landing page,
+ * "/chart" is the terminal. Everything else falls back to the landing page
+ * (Root normalizes the URL to "/" so unknown paths never render blank).
+ *
+ * Query params are never dropped on the way into the chart: personal links
+ * carry ?hub= / ?token= (consumed and stripped by the hub adapter once the
+ * terminal mounts) and the sign-up CTA carries ?auth=signup (consumed by the
+ * auth dialog in the terminal). The landing CTAs therefore forward whatever
+ * query string the visitor arrived with.
+ */
+
+export type AppRoute = "landing" | "chart";
+
+export const LANDING_TITLE = "Kandl Charts — Live Forex & Metals Charting, Free to Watch";
+export const LANDING_DESCRIPTION =
+  "Kandl Charts is a professional charting terminal for forex and metals: live prices, a full drawing toolset, Sessions by ONE club session boxes, alerts and bar replay. Watch free — sign up to draw, favorite and customize.";
+
+export const CHART_TITLE = "Kandl Charts — Live Chart";
+export const CHART_DESCRIPTION =
+  "Live Kandl Charts terminal: forex and metals prices with drawing tools, session boxes, alerts and bar replay.";
+
+export function resolveRoute(pathname: string): AppRoute {
+  const path = pathname.replace(/\/+$/, "") || "/";
+  if (path === "/chart") return "chart";
+  return "landing";
+}
+
+/** True when the path is neither "/" nor "/chart" and should normalize to "/". */
+export function isUnknownPath(pathname: string): boolean {
+  const path = pathname.replace(/\/+$/, "") || "/";
+  return path !== "/" && path !== "/chart";
+}
+
+/**
+ * Href into the terminal, forwarding the query string the visitor arrived
+ * with (e.g. "?hub=…&token=…") so personal links keep working through the
+ * landing page. `extra` params win over forwarded ones (auth=signup).
+ */
+export function chartHref(search: string, extra?: Record<string, string>): string {
+  const params = new URLSearchParams(search.startsWith("?") ? search.slice(1) : search);
+  if (extra) {
+    for (const [key, value] of Object.entries(extra)) params.set(key, value);
+  }
+  const qs = params.toString();
+  return qs ? `/chart?${qs}` : "/chart";
+}
+
+/** Primary CTA: open the terminal (free to watch, no account). */
+export function openChartHref(search: string): string {
+  return chartHref(search);
+}
+
+/** Secondary CTA: open the terminal with the sign-up dialog requested. */
+export function signupHref(search: string): string {
+  return chartHref(search, { auth: "signup" });
+}

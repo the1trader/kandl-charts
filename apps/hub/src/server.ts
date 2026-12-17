@@ -11,6 +11,7 @@ import {
   type InstrumentRegistry,
 } from "./instruments.ts";
 import type { AlertEngine } from "./services/alertEngine.ts";
+import { AuthError, AuthService, isSessionToken, type PublicUser } from "./services/auth.ts";
 import { BarAggregator, TIMEFRAMES, type Timeframe } from "./services/barAggregator.ts";
 import {
   getPlanLimits,
@@ -98,6 +99,14 @@ function safeTokenEqual(provided: string, expected: string): boolean {
   return crypto.timingSafeEqual(a, b);
 }
 
+export interface ResolvedIdentity {
+  userId: string;
+  via: "access-token" | "session" | "loopback" | "open-access";
+  /** Set only for session identities (signed-up accounts). */
+  user?: PublicUser;
+  sessionExpiresAt?: number;
+}
+
 /**
  * Check whether an Origin header matches the configured allowlist.
  * Supports exact origins AND safe single-label host wildcards such as
@@ -119,20 +128,39 @@ export function isOriginAllowed(origin: string, allowedOrigins: readonly string[
 
 export function createHubServer(deps: HubServerDeps) {
   const { config, registry, store, aggregator, bus, alerts, bridge, getFeedSource, onRemoteIngest } = deps;
+  const auth = new AuthService(store);
   const telegramBot = deps.telegramBot ?? new TelegramBotService(store, config);
 
-  const resolveUserId = (req: http.IncomingMessage, url: URL): string | null => {
+  const resolveIdentity = (req: http.IncomingMessage, url: URL): ResolvedIdentity | null => {
     const authHeader = req.headers.authorization;
     const bearer = authHeader?.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
     const queryToken = url.searchParams.get("token")?.trim() || "";
     const token = bearer || queryToken;
 
-    if (config.accessTokens.size > 0) {
-      if (!token || !config.accessTokens.has(token)) return null;
+    // Named access tokens (owner / fan-out hardening) resolve first, so the
+    // existing owner path can never be shadowed by an account session.
+    if (token && config.accessTokens.has(token)) {
       const named = config.accessTokens.get(token);
-      if (named) return named;
-      return `tok_${crypto.createHash("sha256").update(token).digest("hex").slice(0, 12)}`;
+      const userId =
+        named || `tok_${crypto.createHash("sha256").update(token).digest("hex").slice(0, 12)}`;
+      return { userId, via: "access-token" };
     }
+
+    // Signed-up account session token. A session-shaped token that does
+    // not resolve (expired/revoked/forged) fails closed — it must never
+    // fall through to the loopback-owner trust below.
+    if (token && isSessionToken(token)) {
+      const session = auth.resolveSession(token);
+      if (!session) return null;
+      return {
+        userId: session.user.id,
+        via: "session",
+        user: session.user,
+        sessionExpiresAt: session.expiresAt,
+      };
+    }
+
+    if (config.accessTokens.size > 0) return null;
     // No tokens configured: fail closed. Only a direct loopback request
     // (no proxy/tunnel forwarding headers) is trusted as the owner, unless
     // open access was explicitly opted into for local development.
@@ -142,11 +170,24 @@ export function createHubServer(deps: HubServerDeps) {
     if (config.allowOpenAccess || (isLoopback && !forwarded)) {
       const reqUser = req.headers["x-kandl-user"];
       if (config.allowOpenAccess && typeof reqUser === "string" && reqUser.trim()) {
-        return reqUser.trim().slice(0, 64);
+        return { userId: reqUser.trim().slice(0, 64), via: "open-access" };
       }
-      return "owner";
+      return { userId: "owner", via: config.allowOpenAccess ? "open-access" : "loopback" };
     }
     return null;
+  };
+
+  const resolveUserId = (req: http.IncomingMessage, url: URL): string | null =>
+    resolveIdentity(req, url)?.userId ?? null;
+
+  const clientIp = (req: http.IncomingMessage): string => {
+    const forwarded = req.headers["x-forwarded-for"];
+    if (typeof forwarded === "string" && forwarded.trim()) {
+      return forwarded.split(",")[0]!.trim().slice(0, 64);
+    }
+    const cf = req.headers["cf-connecting-ip"];
+    if (typeof cf === "string" && cf.trim()) return cf.trim().slice(0, 64);
+    return req.socket.remoteAddress || "unknown";
   };
 
   // History backfill single-flight: many devices scrolling back over the
@@ -244,6 +285,66 @@ export function createHubServer(deps: HubServerDeps) {
         return;
       }
       onRemoteIngest?.(body);
+      sendJson(res, 200, { ok: true });
+      return;
+    }
+
+    // Account auth (sign-up gating). Register/login are public — a visitor
+    // must be able to create an account without an ACCESS_TOKEN — while
+    // every other /api/* route below keeps its existing gating. Watching
+    // is free at the product level; market-data fan-out still requires an
+    // access token, a session, or loopback-owner trust exactly as before.
+    if (pathname === "/api/auth/register" && req.method === "POST") {
+      const body = await readBodyJson<Record<string, unknown>>(req);
+      if (!body) {
+        sendJson(res, 400, { error: "Invalid JSON payload", code: "INVALID_JSON" });
+        return;
+      }
+      try {
+        const result = await auth.register({ ...body, ip: clientIp(req) });
+        sendJson(res, 201, authSuccessBody(result));
+      } catch (err) {
+        sendAuthError(res, err);
+      }
+      return;
+    }
+
+    if (pathname === "/api/auth/login" && req.method === "POST") {
+      const body = await readBodyJson<Record<string, unknown>>(req);
+      if (!body) {
+        sendJson(res, 400, { error: "Invalid JSON payload", code: "INVALID_JSON" });
+        return;
+      }
+      try {
+        const result = await auth.login({ ...body, ip: clientIp(req) });
+        sendJson(res, 200, authSuccessBody(result));
+      } catch (err) {
+        sendAuthError(res, err);
+      }
+      return;
+    }
+
+    if (pathname === "/api/auth/me" && req.method === "GET") {
+      const identity = resolveIdentity(req, reqUrl);
+      if (!identity) {
+        sendJson(res, 401, { error: "Unauthorized", code: "UNAUTHORIZED" });
+        return;
+      }
+      sendJson(res, 200, {
+        user: identity.user ?? null,
+        identity: identity.userId,
+        via: identity.via,
+        ...(identity.sessionExpiresAt ? { expiresAt: identity.sessionExpiresAt } : {}),
+      });
+      return;
+    }
+
+    if (pathname === "/api/auth/logout" && req.method === "POST") {
+      const authHeader = req.headers.authorization;
+      const bearer = authHeader?.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+      const body = await readBodyJson<{ token?: unknown }>(req).catch(() => null);
+      const token = bearer || (typeof body?.token === "string" ? body.token : "");
+      auth.logout(token);
       sendJson(res, 200, { ok: true });
       return;
     }
@@ -781,6 +882,33 @@ export function createHubServer(deps: HubServerDeps) {
         });
       }),
   };
+}
+
+function authSuccessBody(result: { token: string; expiresAt: number; user: PublicUser }) {
+  return {
+    // `token` is the canonical field; `accessToken` mirrors it for the
+    // pre-existing web client shape. There is no refresh token — the
+    // session token itself is long-lived and revocable via logout.
+    token: result.token,
+    accessToken: result.token,
+    tokenType: "Bearer",
+    expiresAt: result.expiresAt,
+    user: result.user,
+  };
+}
+
+function sendAuthError(res: http.ServerResponse, err: unknown): void {
+  if (err instanceof AuthError) {
+    if (err.retryAfterSec) res.setHeader("Retry-After", String(err.retryAfterSec));
+    sendJson(res, err.status, {
+      error: err.message,
+      code: err.code,
+      ...(err.retryAfterSec ? { retryAfterSec: err.retryAfterSec } : {}),
+    });
+    return;
+  }
+  console.error("[KandlHub] auth error", err);
+  sendJson(res, 500, { error: "Something went wrong. Please try again.", code: "INTERNAL" });
 }
 
 function sendJson(res: http.ServerResponse, status: number, body: unknown): void {

@@ -52,7 +52,16 @@ function _symbolNameDecimals(symbolName?: string): number {
   return 5;
 }
 
-/** Format spread in standard trader pips (e.g. 0.020 on 3-digit XAUUSD = "2.0", 0.00012 on 5-digit EURUSD = "1.2"). */
+/** Instruments quoted in pips (forex + metals). Crypto/indices spread is
+ *  shown in price points — "638.2 pips" for a 6.38 BTC spread is nonsense. */
+export function usesPipSpread(symbolName?: string): boolean {
+  if (!symbolName) return true;
+  const n = symbolName.toUpperCase();
+  return !/(BTC|ETH|SOL|XRP|DOGE|US30|US500|SPX|NAS|DAX|GER|UK100|JP225)/.test(n);
+}
+
+/** Format spread in standard trader pips (e.g. 0.020 on 3-digit XAUUSD = "2.0", 0.00012 on 5-digit EURUSD = "1.2").
+ *  Crypto/index symbols return the raw price difference instead. */
 export function formatSpreadPips(
   bid: number,
   ask: number,
@@ -61,6 +70,9 @@ export function formatSpreadPips(
 ): string {
   const diff = Math.max(0, ask - bid);
   const digits = getPipDigits(symbolInfo, symbolName);
+  if (!symbolInfo?.pipSize && !usesPipSpread(symbolName)) {
+    return diff.toFixed(Math.min(digits, 2));
+  }
   const pipSize =
     symbolInfo?.pipSize && symbolInfo.pipSize > 0
       ? symbolInfo.pipSize

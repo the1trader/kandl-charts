@@ -50,6 +50,7 @@ import { SessionHighlighting } from "../../lib/chart-plugins/session-highlightin
 import { TooltipPrimitive } from "../../lib/chart-plugins/tooltip/tooltip.ts";
 import type { IndicatorType } from "../../lib/indicators.ts";
 import { cn } from "../../lib/utils.ts";
+import { useAuthGate } from "../../auth/index.ts";
 import { api } from "../../services/api.ts";
 import { queryKeys } from "../../services/queries.ts";
 import type { Candle, Order, Position, Symbol } from "../../services/schemas.ts";
@@ -83,6 +84,7 @@ import { ObjectTreePanel } from "./ObjectTreePanel.tsx";
 import { useChallengeLevels } from "./useChallengeLevels.ts";
 import {
   ChartBottomRangeBar,
+  ChartNavButtons,
   ChartQuickScaleBar,
   type HiddenAlertMarkerItem,
   PriceAxisAlertMarkers,
@@ -97,6 +99,7 @@ import {
   transformCandlesForStyle,
 } from "./chartFormatters.ts";
 import {
+  findPrevDayClose,
   toLineStyle,
   toPriceScaleMode,
   useAlternateChartSeries,
@@ -106,6 +109,7 @@ import {
 import { useCustomIndicators } from "./useCustomIndicators.ts";
 import { type IndicatorReadout, useIndicators } from "./useIndicators.ts";
 import { useNewsOverlay } from "./useNewsOverlay.ts";
+import { formatPositionPnlLabel } from "./positionPnlLabel.ts";
 import { useSlTpDrag } from "./useSlTpDrag.ts";
 import { getHubFeedStatus, type PriceAlertItem } from "../../adapter/kandl-hub.ts";
 import {
@@ -313,6 +317,9 @@ export interface ChartPanelProps {
    * staleness watchdog must not treat the old last-bar as a data gap.
    */
   isReplaying?: boolean;
+  /** Bar Replay armed: next chart click picks the replay start bar. */
+  barReplayArmed?: boolean;
+  onBarReplayPick?: (timeSec: number) => void;
   /** False in self-hosted charting + alerts mode (hides mock news overlay). */
   hasTrading?: boolean;
   onToggleIndicator?: (type: IndicatorType) => void;
@@ -840,6 +847,8 @@ interface OverlayOpts {
   symbol: string;
   colors: ChartColors;
   contractSize: number;
+  pnlMode: ChartPreferences["positionPnlMode"];
+  pipDigits: number;
 }
 
 function clearPriceLines(series: ISeriesApi<"Candlestick">, list: IPriceLine[]): void {
@@ -858,19 +867,27 @@ function addSlTpLine(
   pos: Position,
   field: SlTpField,
   price: number,
-  pnl: number,
   out: IPriceLine[],
   map: SlTpMap,
-  colors: ChartColors,
+  opts: OverlayOpts,
 ): void {
   const isTp = field === "takeProfit";
+  const pnlLabel = formatPositionPnlLabel({
+    mode: opts.pnlMode,
+    side: pos.side,
+    entryPrice: pos.entryPrice,
+    targetPrice: price,
+    quantity: pos.quantity,
+    contractSize: opts.contractSize,
+    pipDigits: opts.pipDigits,
+  });
   const line = series.createPriceLine({
     price,
-    color: isTp ? colors.tpLine : colors.slLine,
+    color: isTp ? opts.colors.tpLine : opts.colors.slLine,
     lineWidth: 2,
     lineStyle: LineStyle.Dashed,
     axisLabelVisible: true,
-    title: `${isTp ? "TP" : "SL"}  ${pnl >= 0 ? "+" : ""}$${pnl.toFixed(2)}`,
+    title: `${isTp ? "TP" : "SL"}  ${pnlLabel}`,
   });
   out.push(line);
   map.set(`${pos.id}:${isTp ? "tp" : "sl"}`, {
@@ -902,25 +919,11 @@ function addPositionOverlay(
       title: `${pos.side === "LONG" ? "buy" : "sell"} ${pos.quantity.toFixed(2)}`,
     }),
   );
-  const direction = pos.side === "LONG" ? 1 : -1;
-  const pnlAt = (target: number) =>
-    parseFloat(
-      ((target - pos.entryPrice) * direction * pos.quantity * opts.contractSize).toFixed(2),
-    );
   if (typeof pos.takeProfit === "number" && Number.isFinite(pos.takeProfit)) {
-    addSlTpLine(
-      series,
-      pos,
-      "takeProfit",
-      pos.takeProfit,
-      pnlAt(pos.takeProfit),
-      out,
-      map,
-      opts.colors,
-    );
+    addSlTpLine(series, pos, "takeProfit", pos.takeProfit, out, map, opts);
   }
   if (typeof pos.stopLoss === "number" && Number.isFinite(pos.stopLoss)) {
-    addSlTpLine(series, pos, "stopLoss", pos.stopLoss, pnlAt(pos.stopLoss), out, map, opts.colors);
+    addSlTpLine(series, pos, "stopLoss", pos.stopLoss, out, map, opts);
   }
 }
 
@@ -1365,6 +1368,8 @@ export function ChartPanel({
   onClearDrawings,
   onClearIndicators,
   isReplaying = false,
+  barReplayArmed = false,
+  onBarReplayPick,
   hasTrading = true,
   onToggleIndicator,
   onOpenCreateAlert,
@@ -1449,6 +1454,7 @@ export function ChartPanel({
   const legendRestoredRef = useRef(true);
 
   const chartPrefs = useChartPreferences();
+  const { requireAuth } = useAuthGate();
   // Theme palette with the user's Chart Settings color overrides applied.
   // Everything downstream (chart options, bid/ask lines, position overlays,
   // volume bars) reads from this merged object.
@@ -1502,10 +1508,16 @@ export function ChartPanel({
   const [priceScaleMenu, setPriceScaleMenu] = useState<{ x: number; y: number } | null>(null);
   const [showChartSettings, setShowChartSettings] = useState(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTabId | undefined>(undefined);
-  const openSettingsAt = useCallback((tab?: SettingsTabId) => {
-    setSettingsInitialTab(tab);
-    setShowChartSettings(true);
-  }, []);
+  const openSettingsAt = useCallback(
+    (tab?: SettingsTabId) => {
+      requireAuth("Sign up to customize your chart", () => {
+        setSettingsInitialTab(tab);
+        setShowChartSettings(true);
+      });
+    },
+    [requireAuth],
+  );
+  const openChartSettings = useCallback(() => openSettingsAt(undefined), [openSettingsAt]);
   const [hiddenIndicators, setHiddenIndicators] = useState<Set<string>>(() => new Set());
   const [indicatorSettingsTarget, setIndicatorSettingsTarget] =
     useState<IndicatorSettingsTarget | null>(null);
@@ -1725,6 +1737,7 @@ export function ChartPanel({
     effectiveDigits,
     symbolInfo,
     chartEpoch,
+    chartPrefs.enableSlTpDrag,
   );
 
   // ── Challenge-aware rule levels (daily loss / max DD / profit target) ──
@@ -1782,6 +1795,24 @@ export function ChartPanel({
     chart.timeScale().resetTimeScale();
     chart.priceScale("right").applyOptions({ autoScale: true });
     chart.timeScale().scrollToRealTime();
+  }, []);
+
+  // Navigation buttons (Canvas > Navigation): scroll by bars / zoom bar spacing.
+  const handleNavScrollBars = useCallback((bars: number) => {
+    const ts = chartRef.current?.timeScale();
+    if (!ts) return;
+    const range = ts.getVisibleLogicalRange();
+    if (!range) return;
+    ts.setVisibleLogicalRange({ from: range.from + bars, to: range.to + bars });
+  }, []);
+  const handleNavZoom = useCallback((factor: number) => {
+    const ts = chartRef.current?.timeScale();
+    if (!ts) return;
+    const range = ts.getVisibleLogicalRange();
+    if (!range) return;
+    const center = (range.from + range.to) / 2;
+    const half = Math.max(5, ((range.to - range.from) / 2) * (1 / factor));
+    ts.setVisibleLogicalRange({ from: center - half, to: center + half });
   }, []);
 
   const handleSelectDateRange = useCallback(
@@ -1906,6 +1937,7 @@ export function ChartPanel({
 
   const handleToggleFavoriteTool = useCallback(
     (tool: DrawingTool) => {
+      requireAuth("Sign up to save favorite tools", () => {
       const current = chartPrefs.favoriteDrawingTools;
       const exists = current.includes(tool);
       const next = exists ? current.filter((t) => t !== tool) : [...current, tool];
@@ -1913,8 +1945,9 @@ export function ChartPanel({
         favoriteDrawingTools: next,
         ...(exists ? {} : { showFavoritesToolbar: true }),
       });
+      });
     },
-    [chartPrefs.favoriteDrawingTools],
+    [chartPrefs.favoriteDrawingTools, requireAuth],
   );
 
   const { activeBuiltInSubPanes, readIndicatorValues } = useIndicators(
@@ -1927,6 +1960,7 @@ export function ChartPanel({
     chartEpoch,
     hiddenIndicators,
     chartPrefs.hideAllIndicators,
+    chartPrefs.showIndicatorPriceLabels,
   );
   const { activeCustomSubPanes, resultsByScriptId, enabledScripts } = useCustomIndicators({
     chartRef,
@@ -1941,6 +1975,7 @@ export function ChartPanel({
     showVolume: chartPrefs.showVolume,
     hiddenIndicators,
     hideAllIndicators: chartPrefs.hideAllIndicators,
+    showPriceLabels: chartPrefs.showIndicatorPriceLabels,
   });
 
   const handleOpenIndicatorSettings = useCallback(
@@ -2000,8 +2035,14 @@ export function ChartPanel({
       visible: chartPrefs.showAlertLines,
       color: chartPrefs.colorAlertLine,
       style: chartPrefs.alertLineStyle,
+      onlyActive: chartPrefs.alertOnlyActiveLines,
     }),
-    [chartPrefs.showAlertLines, chartPrefs.colorAlertLine, chartPrefs.alertLineStyle],
+    [
+      chartPrefs.showAlertLines,
+      chartPrefs.colorAlertLine,
+      chartPrefs.alertLineStyle,
+      chartPrefs.alertOnlyActiveLines,
+    ],
   );
   const activeSymbolAlerts = useChartAlertsOverlay(
     candleSeriesRef,
@@ -2143,7 +2184,7 @@ export function ChartPanel({
         toast.error("Download failed", "Chart canvas unavailable");
       }
     };
-    const onOpenSettings = () => setShowChartSettings(true);
+    const onOpenSettings = () => openChartSettings();
     const onReset = () => handleResetView();
     const onOpenObjTree = () => setShowObjectTree((v) => !v);
 
@@ -2159,13 +2200,17 @@ export function ChartPanel({
       window.removeEventListener("kandl:reset-view", onReset);
       window.removeEventListener("kandl:open-object-tree", onOpenObjTree);
     };
-  }, [selectedSymbol, timeframe, tick, effectiveDigits, isDark, handleResetView]);
+  }, [selectedSymbol, timeframe, tick, effectiveDigits, isDark, handleResetView, openChartSettings]);
 
   // ── Replay trade event markers ─────────────────────────────
   useEffect(() => {
     const series = candleSeriesRef.current;
     if (!series) return;
-    if (!replayTradeEvents || replayTradeEvents.length === 0) {
+    if (
+      !chartPrefs.showExecutionsOnChart ||
+      !replayTradeEvents ||
+      replayTradeEvents.length === 0
+    ) {
       series.setMarkers([]);
       return;
     }
@@ -2180,7 +2225,13 @@ export function ChartPanel({
     return () => {
       series.setMarkers([]);
     };
-  }, [replayTradeEvents, timeframe, sessionAlignment]);
+  }, [
+    replayTradeEvents,
+    timeframe,
+    chartPrefs.showExecutionsOnChart,
+    chartEpoch,
+    sessionAlignment,
+  ]);
 
   // ── Candle close countdown timer ───────────────────────────
   // Aligns 4H and 1D countdowns to the active series session alignment (NY 5pm
@@ -2297,8 +2348,10 @@ export function ChartPanel({
       handleScale: {
         mouseWheel: true,
         pinch: true,
-        axisPressedMouseMove: { time: true, price: true },
-        axisDoubleClickReset: { time: true, price: true },
+        // Lock price to bar ratio: price axis can no longer be drag-scaled
+        // independently of bar spacing.
+        axisPressedMouseMove: { time: true, price: !initPrefs.lockPriceToBarRatio },
+        axisDoubleClickReset: { time: true, price: !initPrefs.lockPriceToBarRatio },
       },
     });
 
@@ -2562,6 +2615,16 @@ export function ChartPanel({
   useEffect(() => {
     volumeSeriesRef.current?.applyOptions({ visible: chartPrefs.showVolume });
   }, [chartPrefs.showVolume, chartEpoch]);
+
+  // Lock price to bar ratio (Scales and lines): live-toggle price-axis scaling.
+  useEffect(() => {
+    chartRef.current?.applyOptions({
+      handleScale: {
+        axisPressedMouseMove: { time: true, price: !chartPrefs.lockPriceToBarRatio },
+        axisDoubleClickReset: { time: true, price: !chartPrefs.lockPriceToBarRatio },
+      },
+    });
+  }, [chartPrefs.lockPriceToBarRatio, chartEpoch]);
 
   // ── Live pane margins (non-overlapping oscillators + custom sub-panes vs user scale margins) ──
   useEffect(() => {
@@ -2872,7 +2935,7 @@ export function ChartPanel({
         );
       }
       if (chartPrefsRef.current.alertPlaySound) {
-        playAlertBeep();
+        playAlertBeep(chartPrefsRef.current.alertSoundType);
       }
     }
   }, [tick, selectedSymbol, effectiveDigits]);
@@ -2950,6 +3013,8 @@ export function ChartPanel({
       symbol: selectedSymbol,
       colors,
       contractSize: symbolInfo?.contractSize || 100000,
+      pnlMode: chartPrefs.positionPnlMode,
+      pipDigits: effectiveDigits,
     };
     for (const pos of positions) {
       addPositionOverlay(series, pos, opts, priceLineRef.current, slTpLinesRef.current);
@@ -2968,10 +3033,21 @@ export function ChartPanel({
     colors,
     chartPrefs.overlayPositionsOnChart,
     chartPrefs.showPendingOrdersOnChart,
+    chartPrefs.positionPnlMode,
+    effectiveDigits,
     chartEpoch,
   ]);
 
   const countdownBadgeColor = legend && legend.c < legend.o ? colors.down : colors.up;
+
+  // Last day change (status line): latest close vs previous day close.
+  const lastDayChange = useMemo(() => {
+    if (!chartPrefs.showLastDayChange || chartData.length === 0) return null;
+    const pdc = findPrevDayClose(chartData);
+    const last = chartData[chartData.length - 1];
+    if (pdc == null || !pdc || !last) return null;
+    return ((last.close - pdc) / pdc) * 100;
+  }, [chartPrefs.showLastDayChange, chartData]);
 
   // Track hovered price smoothly even when the pointer sits directly on the
   // right price axis (prevents mouseleave flicker), while freezing whenever
@@ -3049,9 +3125,12 @@ export function ChartPanel({
         showOpenMarketStatus={chartPrefs.showOpenMarketStatus}
         showStatusOhlc={chartPrefs.showStatusOhlc}
         showStatusChange={chartPrefs.showStatusChange}
-        showStatusVolume={chartPrefs.showStatusVolume}
         showLastDayChange={chartPrefs.showLastDayChange}
-        showStatusBidAsk={chartPrefs.showStatusBidAsk}
+        lastDayChange={lastDayChange}
+        showStatusVolume={chartPrefs.showStatusVolume}
+        showStatusBidAsk={
+          chartPrefs.showStatusBidAsk && (chartPrefs.showBidLine || chartPrefs.showAskLine)
+        }
         showToolbarQuote={chartPrefs.showToolbarQuote}
         showBuySellButtons={chartPrefs.showBuySellButtons}
         showStatusIndicators={chartPrefs.showStatusIndicators}
@@ -3195,7 +3274,7 @@ export function ChartPanel({
           onOpenObjectTree={() => setShowObjectTree(true)}
           onRemoveAllDrawings={onClearDrawings}
           onClearIndicators={onClearIndicators}
-          onOpenSettings={() => setShowChartSettings(true)}
+          onOpenSettings={openChartSettings}
         />
       )}
 
@@ -3223,6 +3302,26 @@ export function ChartPanel({
         initialTab={settingsInitialTab}
       />
 
+      {/* Bar Replay pick layer: captures the click that chooses the start
+          bar, above the drawing layer so no drawing is placed by accident. */}
+      {barReplayArmed && (
+        <div
+          role="button"
+          aria-label="Click a bar to start bar replay"
+          className="absolute inset-0 z-20 cursor-crosshair"
+          onClick={(e) => {
+            const chart = chartRef.current;
+            const container = containerRef.current;
+            if (!chart || !container) return;
+            const rect = container.getBoundingClientRect();
+            const time = chart.timeScale().coordinateToTime(e.clientX - rect.left);
+            if (typeof time === "number" && Number.isFinite(time)) {
+              onBarReplayPick?.(time);
+            }
+          }}
+        />
+      )}
+
       {/* Chart container — cursor is managed imperatively by DrawingToolsManager */}
       <div
         ref={containerRef}
@@ -3230,7 +3329,7 @@ export function ChartPanel({
         onContextMenu={handleChartContextMenu}
         onDoubleClick={() => {
           if (drawingTool === "none" && selectedDrawingIds.length === 0) {
-            setShowChartSettings(true);
+            openChartSettings();
           }
         }}
       />
@@ -3244,6 +3343,14 @@ export function ChartPanel({
       <ChartQuickScaleBar
         prefs={chartPrefs}
         onResetView={handleResetView}
+        onJumpToLive={() => chartRef.current?.timeScale().scrollToRealTime()}
+      />
+
+      {/* TradingView navigation buttons (Canvas > Navigation visibility) */}
+      <ChartNavButtons
+        prefs={chartPrefs}
+        onScrollBars={handleNavScrollBars}
+        onZoom={handleNavZoom}
         onJumpToLive={() => chartRef.current?.timeScale().scrollToRealTime()}
       />
 

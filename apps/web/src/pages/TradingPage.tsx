@@ -14,7 +14,7 @@ import {
   Star,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   getSessionTerminated,
   subscribeSessionTerminated,
@@ -34,6 +34,20 @@ import { type ChartStyle, updateChartPreferences } from "../hooks/useChartPrefer
 import { useTradingStore } from "../services/store.tsx";
 import { toast } from "../services/toast.ts";
 import { useTerminal } from "../terminal/use-terminal.ts";
+import { useAuthGate } from "../auth/index.ts";
+import {
+  BAR_REPLAY_IDLE,
+  candleTimeSec,
+  replayIntervalMs,
+  seekBarReplay,
+  sliceReplayCandles,
+  startBarReplay,
+  stepBarReplay,
+  type BarReplayState,
+} from "./trading/barReplay.ts";
+import { BarReplayBar } from "./trading/BarReplayBar.tsx";
+import { formatTabTitle } from "./trading/tabTitle.ts";
+import { findPrevDayClose } from "./trading/useChartEnhancements.ts";
 import { BottomPanel } from "./trading/BottomPanel.tsx";
 import { ChartPanel } from "./trading/ChartPanel.tsx";
 import { ChartToolbar } from "./trading/ChartToolbar.tsx";
@@ -230,6 +244,38 @@ export function TradingPage() {
     deleteJournal,
   } = useTerminal();
 
+  // Sign-up gating: watching is free; drawing/favorites/customization need
+  // an account (hub mode only — demo fallback runs ungated, see Root.tsx).
+  const { requireAuth } = useAuthGate();
+  const gatedSetDrawingTool = useCallback(
+    (tool: typeof drawingTool) => {
+      if (tool === "none") setDrawingTool(tool);
+      else requireAuth("Sign up to draw on the chart", () => setDrawingTool(tool));
+    },
+    [requireAuth, setDrawingTool],
+  );
+
+  // Browser tab title, TradingView-style: "XAUUSD 3,671.31 ▲ +0.36% Kandl
+  // Charts", live with price (throttled ~1s), pair-driven. Landing keeps
+  // its static title (Root). Restore static chart title on unmount.
+  const tabTitleRef = useRef<{ text: string; at: number }>({ text: "", at: 0 });
+  useEffect(() => {
+    const price = tick?.bid ?? candles?.[candles.length - 1]?.close;
+    const prevDayClose = candles && candles.length > 0 ? findPrevDayClose(candles) : null;
+    const text = formatTabTitle({ symbol: selectedSymbol, price, prevDayClose, pipDigits });
+    const now = Date.now();
+    if (text !== tabTitleRef.current.text && now - tabTitleRef.current.at >= 1000) {
+      tabTitleRef.current = { text, at: now };
+      document.title = text;
+    }
+  }, [selectedSymbol, tick?.bid, candles, pipDigits]);
+  useEffect(
+    () => () => {
+      document.title = "Kandl Charts — Live Chart";
+    },
+    [],
+  );
+
   // ── Layout state (persisted across reloads) ──
   const effectiveAccountId = activeAccountId ?? (hasTrading ? null : "kandl-owner");
   const planState = usePlanState();
@@ -332,6 +378,90 @@ export function TradingPage() {
   const quickTfHadInputKeyRef = useRef(false);
   const quickTfOpen = quickTfInput.length > 0;
 
+  // ── Bar Replay (TradingView-style, client-side, account-free) ──
+  // Armed: next chart click picks the start bar. Active: candles slice to
+  // the cursor and live tick/candle are suppressed until exit.
+  const [barReplay, setBarReplay] = useState<BarReplayState>(BAR_REPLAY_IDLE);
+  const sourceCandles = useMemo(() => replayCandles ?? candles ?? [], [replayCandles, candles]);
+  const displayedCandles = useMemo(
+    () => sliceReplayCandles(sourceCandles, barReplay),
+    [sourceCandles, barReplay],
+  );
+  const barReplayActive = barReplay.status === "active";
+
+  const exitBarReplay = useCallback(() => setBarReplay(BAR_REPLAY_IDLE), []);
+  const toggleBarReplay = useCallback(() => {
+    if (barReplay.status === "idle") {
+      requireAuth("Sign up to use bar replay", () =>
+        setBarReplay((s) => ({ ...s, status: "armed", playing: false })),
+      );
+    } else {
+      setBarReplay(BAR_REPLAY_IDLE);
+    }
+  }, [barReplay.status, requireAuth]);
+  const pickBarReplayStart = useCallback(
+    (timeSec: number) => {
+      setBarReplay((s) => startBarReplay(s, sourceCandles, timeSec));
+    },
+    [sourceCandles],
+  );
+
+  // Playback timer: advance one bar per interval at the chosen speed.
+  useEffect(() => {
+    if (!barReplayActive || !barReplay.playing) return;
+    const id = window.setInterval(() => {
+      setBarReplay((s) => stepBarReplay(s, sourceCandles.length, 1));
+    }, replayIntervalMs(barReplay.speed));
+    return () => window.clearInterval(id);
+  }, [barReplayActive, barReplay.playing, barReplay.speed, sourceCandles.length]);
+
+  // Symbol/timeframe change exits replay (cursor belongs to the old series).
+  const replayViewRef = useRef(`${selectedSymbol}:${timeframe}`);
+  useEffect(() => {
+    const view = `${selectedSymbol}:${timeframe}`;
+    if (replayViewRef.current !== view) {
+      replayViewRef.current = view;
+      setBarReplay((s) => (s.status === "idle" ? s : BAR_REPLAY_IDLE));
+    }
+  }, [selectedSymbol, timeframe]);
+
+  // Replay keyboard: Esc exits/cancels, Space play/pause, arrows step.
+  useEffect(() => {
+    if (barReplay.status === "idle") return;
+    const onKey = (e: KeyboardEvent) => {
+      if (isEditableTarget(e.target) || document.querySelector('[role="dialog"]')) return;
+      if (e.key === "Escape") {
+        e.preventDefault();
+        exitBarReplay();
+      } else if (barReplayActive && e.key === " ") {
+        e.preventDefault();
+        setBarReplay((s) => ({ ...s, playing: !s.playing }));
+      } else if (barReplayActive && e.key === "ArrowRight") {
+        e.preventDefault();
+        setBarReplay((s) => stepBarReplay(s, sourceCandles.length, 1));
+      } else if (barReplayActive && e.key === "ArrowLeft") {
+        e.preventDefault();
+        setBarReplay((s) => stepBarReplay(s, sourceCandles.length, -1));
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [barReplay.status, barReplayActive, exitBarReplay, sourceCandles.length]);
+
+  const barReplayLabel = useMemo(() => {
+    const bar = sourceCandles[barReplay.index];
+    if (!bar) return "";
+    const sec = candleTimeSec(bar.time);
+    if (!Number.isFinite(sec)) return "";
+    return new Date(sec * 1000).toLocaleString([], {
+      month: "short",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    });
+  }, [sourceCandles, barReplay.index]);
+
   useEffect(() => {
     if (!quickTfOpen) return;
     const el = quickTfInputRef.current;
@@ -384,10 +514,12 @@ export function TradingPage() {
 
   const openCreateAlert = useCallback(
     (price?: number) => {
-      setAlertModalPrice(price ?? tick?.bid);
-      setShowAlertModal(true);
+      requireAuth("Sign up to create alerts", () => {
+        setAlertModalPrice(price ?? tick?.bid);
+        setShowAlertModal(true);
+      });
     },
-    [tick?.bid],
+    [tick?.bid, requireAuth],
   );
 
   // ── Horizontal resize: right panel width ──
@@ -633,10 +765,12 @@ export function TradingPage() {
           toast.warning("Indicator limit reached", check.reason);
           return;
         }
+        requireAuth("Sign up to add indicators", () => toggleIndicator(type));
+        return;
       }
       toggleIndicator(type);
     },
-    [activeIndicators, enabledCustomCount, planState.limits, toggleIndicator],
+    [activeIndicators, enabledCustomCount, planState.limits, toggleIndicator, requireAuth],
   );
 
   // Loading a chart template swaps the whole indicator list; the toolbar's
@@ -679,16 +813,18 @@ export function TradingPage() {
         showIndicatorMenu={showIndicatorMenu}
         onToggleIndicatorMenu={() => setShowIndicatorMenu((v) => !v)}
         drawingTool={drawingTool}
-        onDrawingTool={setDrawingTool}
+        onDrawingTool={gatedSetDrawingTool}
         drawings={drawings}
         onClearDrawings={clearDrawings}
         rightPanel={rightPanel}
         onRightPanel={handleSelectRightPanel}
         showRightPanel={showRightPanel}
         onToggleRightPanel={() => setShowRightPanel((v) => !v)}
-        tick={tick}
+        tick={barReplayActive ? undefined : tick}
         symbolInfo={symbolInfo}
         isReplaying={isReplaying}
+        barReplayStatus={barReplay.status}
+        onToggleBarReplay={toggleBarReplay}
         replayAccountId={effectiveAccountId}
         hasTrading={hasTrading}
         activePlugins={activePlugins}
@@ -718,7 +854,7 @@ export function TradingPage() {
           {/* Chart Area */}
           <div className="flex-1 min-h-[200px] relative">
             <ChartPanel
-              candles={replayCandles ?? candles ?? []}
+              candles={displayedCandles}
               selectedSymbol={selectedSymbol}
               timeframe={replayCandles ? "1m" : timeframe}
               isDark={isDark}
@@ -729,20 +865,22 @@ export function TradingPage() {
               onUpdateDrawing={updateDrawing}
               onRemoveDrawing={removeDrawing}
               onDrawingComplete={() => setDrawingTool("none")}
-              onDrawingToolSelect={setDrawingTool}
+              onDrawingToolSelect={gatedSetDrawingTool}
               onUndoDrawing={undoDrawing}
               onRedoDrawing={redoDrawing}
               magnetMode={chartPrefs.magnetMode}
               stayInDrawingMode={chartPrefs.stayInDrawingMode}
               positions={chartPositions}
               orders={chartOrders}
-              tick={replayCandles ? undefined : tick}
-              liveCandle={replayCandles ? undefined : liveCandle}
+              tick={replayCandles || barReplayActive ? undefined : tick}
+              liveCandle={replayCandles || barReplayActive ? undefined : liveCandle}
               pipDigits={pipDigits}
               symbolInfo={symbolInfo}
               onModifyPosition={handleChartModifyPosition}
               replayTradeEvents={replayTradeEvents}
-              isReplaying={isReplaying}
+              isReplaying={isReplaying || barReplayActive}
+              barReplayArmed={barReplay.status === "armed"}
+              onBarReplayPick={pickBarReplayStart}
               activePlugins={activePlugins}
               onTogglePlugin={handleTogglePlugin}
               accountEquity={account?.equity ?? account?.balance ?? 0}
@@ -753,6 +891,31 @@ export function TradingPage() {
               hasTrading={hasTrading}
               onToggleIndicator={handleToggleIndicator}
               onOpenCreateAlert={openCreateAlert}
+            />
+
+            <BarReplayBar
+              state={barReplay}
+              totalBars={sourceCandles.length}
+              currentBarLabel={barReplayLabel}
+              onTogglePlay={() =>
+                setBarReplay((s) => ({ ...s, playing: !s.playing }))
+              }
+              onStep={(delta) =>
+                setBarReplay((s) => stepBarReplay(s, sourceCandles.length, delta))
+              }
+              onSeek={(index) =>
+                setBarReplay((s) => seekBarReplay(s, sourceCandles.length, index))
+              }
+              onSpeed={(speed) => setBarReplay((s) => ({ ...s, speed }))}
+              onExit={exitBarReplay}
+              onPickIndex={(index) =>
+                setBarReplay((s) => ({
+                  ...s,
+                  status: "active",
+                  index: Math.max(0, Math.min(index, sourceCandles.length - 1)),
+                  playing: false,
+                }))
+              }
             />
 
             {/* TradingView-style Change Interval quick-typing modal */}
@@ -862,7 +1025,7 @@ export function TradingPage() {
             onCreateJournal={createJournal}
             onUpdateJournal={updateJournal}
             onDeleteJournal={deleteJournal}
-            candles={replayCandles ?? candles ?? []}
+            candles={displayedCandles}
             selectedSymbol={selectedSymbol}
             timeframe={replayCandles ? "1m" : timeframe}
           />
