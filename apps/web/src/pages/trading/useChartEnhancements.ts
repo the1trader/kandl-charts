@@ -404,7 +404,9 @@ function findVisibleHighLow(
   return { high, low };
 }
 
-export function findPrevDayClose(data: readonly CandlestickData<Time>[]): number | null {
+export function findPrevDayClose(
+  data: readonly { time: number | Time; close: number }[],
+): number | null {
   if (data.length === 0) return null;
   const todayUtcStartSec = Math.floor(Date.now() / 86_400_000) * 86_400;
   const lastSec = data[data.length - 1]!.time as number;

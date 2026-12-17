@@ -136,3 +136,35 @@ describe("position PnL label modes (Trading settings)", () => {
     expect(formatPositionPnlLabel({ ...short, mode: "percent" })).toBe("-0.50%");
   });
 });
+
+import { formatTabTitle, tabPriceDigits } from "@/pages/trading/tabTitle";
+
+describe("browser tab title (TradingView-style)", () => {
+  it("symbol, price, arrow, signed day change, brand", () => {
+    expect(
+      formatTabTitle({ symbol: "XAUUSD", price: 3671.31, prevDayClose: 3658.14, pipDigits: 3 }),
+    ).toBe("XAUUSD 3,671.31 ▲ +0.36% Kandl Charts");
+    expect(
+      formatTabTitle({ symbol: "EURUSD", price: 1.07022, prevDayClose: 1.06649, pipDigits: 5 }),
+    ).toBe("EURUSD 1.07022 ▲ +0.35% Kandl Charts");
+  });
+  it("down move and trailing-zero trim", () => {
+    expect(
+      formatTabTitle({ symbol: "US500", price: 7138.5, prevDayClose: 7306.9, pipDigits: 2 }),
+    ).toBe("US500 7,138.5 ▼ -2.3% Kandl Charts");
+  });
+  it("no price / no prev close fallbacks", () => {
+    expect(formatTabTitle({ symbol: "BTCUSD", price: null, prevDayClose: null, pipDigits: 2 })).toBe(
+      "BTCUSD · Kandl Charts",
+    );
+    expect(
+      formatTabTitle({ symbol: "BTCUSD", price: 63700.81, prevDayClose: null, pipDigits: 2 }),
+    ).toBe("BTCUSD 63,700.81 Kandl Charts");
+  });
+  it("display digits per instrument", () => {
+    expect(tabPriceDigits("XAUUSD", 3)).toBe(2);
+    expect(tabPriceDigits("EURUSD", 5)).toBe(5);
+    expect(tabPriceDigits("USDJPY", 3)).toBe(3);
+    expect(tabPriceDigits("US500", 2)).toBe(1);
+  });
+});

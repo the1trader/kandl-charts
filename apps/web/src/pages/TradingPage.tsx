@@ -45,6 +45,8 @@ import {
   type BarReplayState,
 } from "./trading/barReplay.ts";
 import { BarReplayBar } from "./trading/BarReplayBar.tsx";
+import { formatTabTitle } from "./trading/tabTitle.ts";
+import { findPrevDayClose } from "./trading/useChartEnhancements.ts";
 import { BottomPanel } from "./trading/BottomPanel.tsx";
 import { ChartPanel } from "./trading/ChartPanel.tsx";
 import { ChartToolbar } from "./trading/ChartToolbar.tsx";
@@ -239,6 +241,27 @@ export function TradingPage() {
       else requireAuth("Sign up to draw on the chart", () => setDrawingTool(tool));
     },
     [requireAuth, setDrawingTool],
+  );
+
+  // Browser tab title, TradingView-style: "XAUUSD 3,671.31 ▲ +0.36% Kandl
+  // Charts", live with price (throttled ~1s), pair-driven. Landing keeps
+  // its static title (Root). Restore static chart title on unmount.
+  const tabTitleRef = useRef<{ text: string; at: number }>({ text: "", at: 0 });
+  useEffect(() => {
+    const price = tick?.bid ?? candles?.[candles.length - 1]?.close;
+    const prevDayClose = candles && candles.length > 0 ? findPrevDayClose(candles) : null;
+    const text = formatTabTitle({ symbol: selectedSymbol, price, prevDayClose, pipDigits });
+    const now = Date.now();
+    if (text !== tabTitleRef.current.text && now - tabTitleRef.current.at >= 1000) {
+      tabTitleRef.current = { text, at: now };
+      document.title = text;
+    }
+  }, [selectedSymbol, tick?.bid, candles, pipDigits]);
+  useEffect(
+    () => () => {
+      document.title = "Kandl Charts — Live Chart";
+    },
+    [],
   );
 
   // ── Layout state (persisted across reloads) ──
