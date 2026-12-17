@@ -4,14 +4,16 @@ export interface SubscriberClient {
   ws: WebSocket;
   userId: string;
   tabId: string;
+  deviceId: string;
   connectedAt: number;
-  symbols: Set<string> | null; // null = all symbols
+  lastSeenAt: number;
+  symbols: Set<string> | null;
+  pending: Map<string, string>;
 }
 
 export type FeedSource = "exness-mt5" | "ctrader" | "simulated" | "disconnected";
 export type PublicFeedStatus = "live" | "simulated" | "disconnected";
 
-/** Strip upstream broker/vendor identity before sending status to browsers. */
 export function toPublicFeedStatus(source: FeedSource): PublicFeedStatus {
   if (source === "disconnected") return "disconnected";
   if (source === "simulated") return "simulated";
@@ -20,9 +22,11 @@ export function toPublicFeedStatus(source: FeedSource): PublicFeedStatus {
 
 export const MAX_TABS_CLOSE_CODE = 4003;
 export const MAX_TABS_CLOSE_REASON = "MAX_TABS_EXCEEDED";
+export const REPLACED_CLOSE_CODE = 4004;
+export const REPLACED_CLOSE_REASON = "SESSION_REPLACED";
 
 export type FanoutPayload =
-  | { type: "tick"; symbol: string; bid: number; ask: number; timestamp: number }
+  | { type: "tick"; symbol: string; bid: number; ask: number; timestamp: number; seq?: number }
   | {
       type: "candle";
       symbol: string;
@@ -33,12 +37,9 @@ export type FanoutPayload =
       close: number;
       volume: number;
       timestamp: number;
+      seq?: number;
     }
-  | {
-      type: "status";
-      bridgeConnected: boolean;
-      feedSource: PublicFeedStatus;
-    }
+  | { type: "status"; bridgeConnected: boolean; feedSource: PublicFeedStatus; seq?: number }
   | {
       type: "alert";
       symbol: string;
@@ -48,6 +49,7 @@ export type FanoutPayload =
       label: string;
       sound?: string;
       timestamp: number;
+      seq?: number;
     }
   | {
       type: "session_terminated";
@@ -56,76 +58,124 @@ export type FanoutPayload =
       message: string;
     };
 
+export interface FanoutBusOptions {
+  coalesceMs?: number;
+  maxBufferedBytes?: number;
+}
+
+const DEFAULT_COALESCE_MS = 100;
+const DEFAULT_MAX_BUFFERED_BYTES = 256 * 1024;
+
 /**
- * Single-stream fan-out bus: one upstream market data stream fans out ticks,
- * bars, and alerts to every connected device/client over WebSockets, while
- * enforcing the per-user concurrent active tab ceiling (max 3 tabs; >3 cuts
- * off ALL active sessions for that user).
+ * Single-stream fan-out: one upstream feeds every connected device.
+ * Tick/candle updates coalesce latest-only per client; slow clients are
+ * held at a buffered-bytes ceiling (bounded memory); a reconnecting tab
+ * replaces its stale socket; exceeding the session limit rejects only
+ * the new connection; every broadcast carries a monotonic seq.
+ * Alerts/status are never coalesced. Alert evaluation upstream still
+ * runs on every raw tick.
  */
 export class FanoutBus {
   private readonly clients = new Set<SubscriberClient>();
+  private readonly coalesceMs: number;
+  private readonly maxBufferedBytes: number;
+  private flushTimer: NodeJS.Timeout | null = null;
+  private seq = 0;
 
-  add(ws: WebSocket, userId: string, tabId = ""): SubscriberClient {
+  constructor(options: FanoutBusOptions = {}) {
+    this.coalesceMs = options.coalesceMs ?? DEFAULT_COALESCE_MS;
+    this.maxBufferedBytes = options.maxBufferedBytes ?? DEFAULT_MAX_BUFFERED_BYTES;
+  }
+
+  currentSeq(): number {
+    return this.seq;
+  }
+
+  add(ws: WebSocket, userId: string, tabId = "", deviceId = ""): SubscriberClient {
+    if (tabId) {
+      for (const existing of [...this.clients]) {
+        if (existing.userId === userId && existing.tabId === tabId && existing.ws !== ws) {
+          this.clients.delete(existing);
+          try {
+            existing.ws.close(REPLACED_CLOSE_CODE, REPLACED_CLOSE_REASON);
+          } catch {
+            try {
+              existing.ws.terminate();
+            } catch {
+              /* already closed */
+            }
+          }
+        }
+      }
+    }
     const client: SubscriberClient = {
       ws,
       userId,
       tabId,
+      deviceId,
       connectedAt: Date.now(),
+      lastSeenAt: Date.now(),
       symbols: null,
+      pending: new Map(),
     };
     this.clients.add(client);
     return client;
   }
 
   remove(client: SubscriberClient): void {
+    client.pending.clear();
     this.clients.delete(client);
   }
 
-  getUserClients(userId: string): SubscriberClient[] {
-    const out: SubscriberClient[] = [];
-    for (const c of this.clients) {
-      if (c.userId === userId) out.push(c);
+  touch(client: SubscriberClient): void {
+    client.lastSeenAt = Date.now();
+  }
+
+  sweepStale(maxSilentMs: number, now = Date.now()): number {
+    let reaped = 0;
+    for (const client of [...this.clients]) {
+      if (now - client.lastSeenAt <= maxSilentMs) continue;
+      this.remove(client);
+      reaped += 1;
+      try {
+        client.ws.terminate();
+      } catch {
+        /* already closed */
+      }
     }
-    return out;
+    return reaped;
+  }
+
+  getUserClients(userId: string): SubscriberClient[] {
+    return [...this.clients].filter((c) => c.userId === userId);
   }
 
   getUserConnectionCount(userId: string): number {
-    let n = 0;
-    for (const c of this.clients) {
-      if (c.userId === userId) n += 1;
-    }
-    return n;
+    return this.getUserClients(userId).length;
   }
 
-  /**
-   * Enforce per-user concurrent tab limit: if a user exceeds `maxTabs`,
-   * terminate ALL active connections for that user immediately.
-   * Returns true if the user was cut off.
-   */
-  enforceMaxTabs(userId: string, maxTabs: number): boolean {
+  enforceMaxTabs(userId: string, maxTabs: number, newClient?: SubscriberClient): boolean {
     const userClients = this.getUserClients(userId);
     if (userClients.length <= maxTabs) return false;
-
+    const target =
+      newClient && userClients.includes(newClient)
+        ? newClient
+        : userClients.reduce((a, b) => (a.connectedAt >= b.connectedAt ? a : b));
     const payload = JSON.stringify({
       type: "session_terminated",
       code: MAX_TABS_CLOSE_REASON,
       maxTabs,
-      message: `Maximum ${maxTabs} active tabs exceeded. All active sessions have been disconnected.`,
+      message: `Maximum ${maxTabs} active sessions reached. Close a session on another device, then reconnect.`,
     });
-
-    for (const client of userClients) {
-      this.clients.delete(client);
+    this.remove(target);
+    try {
+      if (target.ws.readyState === WebSocket.OPEN) target.ws.send(payload);
+      target.ws.close(MAX_TABS_CLOSE_CODE, MAX_TABS_CLOSE_REASON);
+    } catch {
       try {
-        if (client.ws.readyState === WebSocket.OPEN) {
-          client.ws.send(payload);
-        }
-        client.ws.close(MAX_TABS_CLOSE_CODE, MAX_TABS_CLOSE_REASON);
+        target.ws.terminate();
       } catch {
-        try {
-          client.ws.terminate();
-        } catch {
-          /* already closed */
-        }
+        /* already closed */
       }
     }
     return true;
@@ -137,18 +187,39 @@ export class FanoutBus {
       return;
     }
     client.symbols = new Set(symbols.map((s) => s.toUpperCase()));
+    for (const key of [...client.pending.keys()]) {
+      const symbol = key.split(":")[1];
+      if (symbol && !client.symbols.has(symbol)) client.pending.delete(key);
+    }
+  }
+
+  private coalesceKey(payload: FanoutPayload): string | null {
+    if (payload.type === "tick") return `tick:${payload.symbol.toUpperCase()}`;
+    if (payload.type === "candle") return `candle:${payload.symbol.toUpperCase()}:${payload.timeframe}`;
+    return null;
+  }
+
+  private sendRaw(client: SubscriberClient, raw: string): void {
+    try {
+      client.ws.send(raw);
+    } catch {
+      this.remove(client);
+    }
   }
 
   broadcast(payload: FanoutPayload): void {
     if (this.clients.size === 0) return;
-    const raw = JSON.stringify(payload);
+    this.seq += 1;
+    const raw = JSON.stringify({ ...payload, seq: this.seq });
     const symbol = "symbol" in payload ? payload.symbol.toUpperCase() : null;
-
+    const key = this.coalesceMs > 0 ? this.coalesceKey(payload) : null;
     for (const client of this.clients) {
       if (client.ws.readyState !== WebSocket.OPEN) continue;
       if (symbol && client.symbols && !client.symbols.has(symbol)) continue;
-      client.ws.send(raw);
+      if (key) client.pending.set(key, raw);
+      else this.sendRaw(client, raw);
     }
+    if (key) this.scheduleFlush();
   }
 
   broadcastCandle(candle: Extract<FanoutPayload, { type: "candle" }>): void {
@@ -157,11 +228,47 @@ export class FanoutBus {
 
   sendToUser(userId: string, payload: FanoutPayload): void {
     if (this.clients.size === 0) return;
-    const raw = JSON.stringify(payload);
+    this.seq += 1;
+    const raw = JSON.stringify({ ...payload, seq: this.seq });
     for (const client of this.clients) {
       if (client.ws.readyState !== WebSocket.OPEN) continue;
       if (client.userId !== userId) continue;
-      client.ws.send(raw);
+      this.sendRaw(client, raw);
+    }
+  }
+
+  private scheduleFlush(): void {
+    if (this.flushTimer) return;
+    this.flushTimer = setTimeout(() => {
+      this.flushTimer = null;
+      this.flushPending();
+    }, this.coalesceMs);
+    this.flushTimer.unref?.();
+  }
+
+  flushPending(): void {
+    let held = false;
+    for (const client of this.clients) {
+      if (client.pending.size === 0) continue;
+      if (client.ws.readyState !== WebSocket.OPEN) {
+        client.pending.clear();
+        continue;
+      }
+      if ((client.ws.bufferedAmount ?? 0) > this.maxBufferedBytes) {
+        held = true;
+        continue;
+      }
+      const queued = [...client.pending.values()];
+      client.pending.clear();
+      for (const raw of queued) this.sendRaw(client, raw);
+    }
+    if (held) this.scheduleFlush();
+  }
+
+  dispose(): void {
+    if (this.flushTimer) {
+      clearTimeout(this.flushTimer);
+      this.flushTimer = null;
     }
   }
 

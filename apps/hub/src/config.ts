@@ -34,7 +34,15 @@ export interface HubConfig {
   remoteHubUrl: string;
   /** Comma-separated allowed CORS origins (empty = `*` for local dev). */
   allowedOrigins: string[];
-  accessTokens: Set<string>;
+  /** token -> userId. Named entries (`alice:secret`) give each person their
+   * own identity/session limit; a bare token maps to "" and the server
+   * derives a stable id from the token hash (legacy single-token mode). */
+  accessTokens: Map<string, string>;
+  /** Explicit opt-in to unauthenticated access (local dev only). Without
+   * tokens and without this, only direct loopback requests are trusted. */
+  allowOpenAccess: boolean;
+  /** Browser tick/candle coalescing window in ms (0 = every tick). */
+  fanoutCoalesceMs: number;
   telegramBotToken: string;
   telegramChatId: string;
   telegramCooldownSec: number;
@@ -42,8 +50,21 @@ export interface HubConfig {
   defaultPlanTier?: PlanTier;
   /** Optional per-user tier map parsed from `USER_TIERS=user1:pro,user2:premium`. */
   userTiers?: Record<string, PlanTier>;
-  /** Maximum concurrent active tabs per signed-up user (default 3; >3 cuts off all). */
+  /** Maximum concurrent sessions per user (default 3; extra sessions are rejected, existing ones stay). */
   maxActiveTabsPerUser?: number;
+}
+
+/** Parse `ACCESS_TOKENS=alice:secret1,bob:secret2` or legacy bare tokens. */
+export function parseAccessTokens(raw: string | undefined): Map<string, string> {
+  const map = new Map<string, string>();
+  for (const entry of (raw || "").split(",")) {
+    const clean = entry.trim();
+    if (!clean) continue;
+    const named = clean.match(/^([A-Za-z0-9_-]{1,64}):(.+)$/);
+    if (named) map.set(named[2]!.trim(), named[1]!);
+    else map.set(clean, "");
+  }
+  return map;
 }
 
 function parseList(raw: string | undefined, fallback: string[]): string[] {
@@ -83,13 +104,7 @@ export function loadConfig(): HubConfig {
   const dataDirRaw = process.env.DATA_DIR?.trim() || "./data";
   const dataDir = path.isAbsolute(dataDirRaw) ? dataDirRaw : path.resolve(repoRoot, dataDirRaw);
 
-  const tokensRaw = process.env.ACCESS_TOKENS?.trim() || "";
-  const accessTokens = new Set(
-    tokensRaw
-      .split(",")
-      .map((s) => s.trim())
-      .filter(Boolean),
-  );
+  const accessTokens = parseAccessTokens(process.env.ACCESS_TOKENS);
 
   return {
     brandName: process.env.BRAND_NAME?.trim() || "Kandl",
@@ -139,6 +154,8 @@ export function loadConfig(): HubConfig {
       .map((s) => s.trim())
       .filter(Boolean),
     accessTokens,
+    allowOpenAccess: process.env.ALLOW_OPEN_ACCESS === "1",
+    fanoutCoalesceMs: Math.max(0, Number(process.env.FANOUT_COALESCE_MS ?? 100) || 0),
     telegramBotToken: process.env.TELEGRAM_BOT_TOKEN?.trim() || "",
     telegramChatId: process.env.TELEGRAM_CHAT_ID?.trim() || "",
     telegramCooldownSec: Math.max(5, Number(process.env.TELEGRAM_COOLDOWN_SEC || 60)),

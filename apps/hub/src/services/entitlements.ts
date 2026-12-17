@@ -3,7 +3,7 @@ export type PlanTier = "free" | "pro" | "premium";
 export interface PlanLimits {
   tier: PlanTier;
   label: string;
-  /** Maximum concurrent active tabs/connections per signed-up user (> max cuts off ALL). */
+  /** Maximum concurrent sessions per user (extra sessions are rejected; existing devices stay connected). */
   maxActiveTabs: number;
   /** Maximum alerts created per UTC day. */
   alertsPerDay: number;

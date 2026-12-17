@@ -65,6 +65,32 @@ The Hub locates `MQL5/Files` automatically inside the macOS Wine bottle; set
     ```
   - If your VPS is **x86_64 Ubuntu** (`VM.Standard.E2.1.Micro` or any KVM x86 VPS), you can run both Wine+Xvfb+MT5 and the Hub on the same box (`BRIDGE_TRANSPORT=file`).
 
+## Multi-device fan-out
+
+One upstream feed connection fans out to every device over `/ws/market` -
+the provider only ever sees the single bridge connection and its fixed
+symbol set, no matter how many phones/desktops are watching.
+
+- **Per-person tokens:** `ACCESS_TOKENS=thomas:secret,student1:secret2`.
+  Each person opens `/?token=secret` once per device; the token is stored
+  locally and stripped from the URL. Session limits apply per person, and
+  opening one session too many rejects only the new one.
+- **Fail closed:** with no tokens set, only direct loopback requests are
+  trusted. Behind a tunnel/proxy you must set tokens (or explicitly
+  `ALLOW_OPEN_ACCESS=1` for local dev).
+- **Coalescing + backpressure:** browsers receive the latest tick/candle
+  per symbol at most once per `FANOUT_COALESCE_MS` (default 100ms); slow
+  devices catch up to current price instead of replaying a backlog.
+  Server-side alerts still evaluate on every raw tick.
+- **Reconnect resync:** every connect gets one `snapshot` frame (quotes,
+  active candles, broadcast `seq`); dead sockets are reaped by heartbeat.
+- **History single-flight:** many devices scrolling back over the same
+  range collapse into one upstream history request (30s cooldown).
+
+Note: fan-out controls what the provider *sees*; it is not a data
+redistribution licence. For students, the clean model is each student
+connecting their own read-only broker account.
+
 ## Attribution
 
 Charting canvas is powered by TradingView Lightweight Charts™ (Apache 2.0). Keep `attributionLogo: true` and the `NOTICE` file intact if redistributing or hosting for community members.

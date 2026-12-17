@@ -18,6 +18,15 @@ async function main() {
   if (config.bridgeToken === "change-me-local-bridge-token" && config.host === "0.0.0.0") {
     console.warn("[KandlHub] WARNING: BRIDGE_TOKEN is still default; set a strong secret in .env before exposing publicly.");
   }
+  if (config.accessTokens.size === 0 && !config.allowOpenAccess) {
+    console.warn(
+      "[KandlHub] No ACCESS_TOKENS set: only direct loopback requests are trusted. " +
+        "Set ACCESS_TOKENS=name:secret per person before sharing the hub with other devices.",
+    );
+  }
+  if (config.allowOpenAccess) {
+    console.warn("[KandlHub] WARNING: ALLOW_OPEN_ACCESS=1 — anyone who can reach the hub is the owner.");
+  }
 
   const registry = new InstrumentRegistry(config.symbols);
   const store = new SqliteStore(config.dataDir);
@@ -36,7 +45,7 @@ async function main() {
   const aggregator = new BarAggregator(store, config.candleSessionAlignment);
   aggregator.seedFromStore(config.symbols);
 
-  const bus = new FanoutBus();
+  const bus = new FanoutBus({ coalesceMs: config.fanoutCoalesceMs });
   const alerts = new AlertEngine(store, config);
 
   let usingSim = false;

@@ -3,7 +3,7 @@ import net from "node:net";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { WebSocketServer } from "ws";
+import { WebSocket, WebSocketServer } from "ws";
 import {
   CTRADER_PAYLOAD,
   CTraderBridgeSource,
@@ -45,7 +45,9 @@ function makeConfig(dataDir: string, overrides?: Partial<HubConfig>): HubConfig 
     bridgeTransport: "tcp",
     remoteHubUrl: "",
     allowedOrigins: [],
-    accessTokens: new Set(),
+    accessTokens: new Map(),
+    allowOpenAccess: false,
+    fanoutCoalesceMs: 0,
     telegramBotToken: "",
     telegramChatId: "",
     telegramCooldownSec: 60,
@@ -527,6 +529,98 @@ describe("BarAggregator history merge + FileBridgeSource + Remote Ingest", () =>
     await srv.stop();
     agg.close();
     store.close();
+  });
+
+  it("named tokens give per-person identity, open access fails closed, snapshot + history single-flight", async () => {
+    const dir = tmpDir();
+    const requestHistory = vi.fn(() => true);
+    const cfg = makeConfig(dir, {
+      accessTokens: new Map([["secret-a", "alice"]]),
+    });
+    const store = new SqliteStore(dir);
+    const agg = new BarAggregator(store);
+    const reg = new InstrumentRegistry(cfg.symbols);
+    const bus = new FanoutBus({ coalesceMs: 0 });
+    const alerts = new AlertEngine(store, cfg);
+    const srv = createHubServer({
+      config: cfg,
+      registry: reg,
+      store,
+      aggregator: agg,
+      bus,
+      alerts,
+      bridge: {
+        getStatus: () => ({ connected: true, lastTickAt: Date.now(), lastHeartbeatAt: Date.now() }),
+        requestHistory,
+      },
+      getFeedSource: () => "exness-mt5",
+    });
+    await srv.start();
+    const addr = srv.server.address() as net.AddressInfo;
+    const base = `http://127.0.0.1:${addr.port}`;
+
+    expect((await fetch(`${base}/api/plan`)).status).toBe(401);
+    const plan = (await fetch(`${base}/api/plan`, {
+      headers: { Authorization: "Bearer secret-a" },
+    }).then((r) => r.json())) as { userId: string };
+    expect(plan.userId).toBe("alice");
+
+    // Many devices scrolling back over the same range = one upstream call.
+    const candlesUrl = `${base}/api/candles?symbol=XAUUSD&timeframe=15m&limit=500&toMs=${Date.now()}`;
+    const auth = { headers: { Authorization: "Bearer secret-a" } };
+    await fetch(candlesUrl, auth);
+    await fetch(candlesUrl, auth);
+    await fetch(candlesUrl, auth);
+    expect(requestHistory).toHaveBeenCalledTimes(1);
+
+    // WS connect gets one snapshot frame with seq + quotes + active candles.
+    const snapshot = await new Promise<Record<string, unknown>>((resolve, reject) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${addr.port}/ws/market?token=secret-a&tabId=t1&deviceId=phone`);
+      ws.on("message", (raw) => {
+        const msg = JSON.parse(String(raw)) as Record<string, unknown>;
+        ws.close();
+        resolve(msg);
+      });
+      ws.on("error", reject);
+    });
+    expect(snapshot.type).toBe("snapshot");
+    expect(typeof snapshot.seq).toBe("number");
+    expect(Array.isArray(snapshot.quotes)).toBe(true);
+    expect(Array.isArray(snapshot.candles)).toBe(true);
+    expect(snapshot.feedSource).toBe("live");
+
+    await srv.stop();
+    agg.close();
+    store.close();
+
+    // No tokens: direct loopback is owner, forwarded (tunnel/proxy) is not.
+    const dir2 = tmpDir();
+    const cfg2 = makeConfig(dir2);
+    const store2 = new SqliteStore(dir2);
+    const agg2 = new BarAggregator(store2);
+    const srv2 = createHubServer({
+      config: cfg2,
+      registry: new InstrumentRegistry(cfg2.symbols),
+      store: store2,
+      aggregator: agg2,
+      bus: new FanoutBus({ coalesceMs: 0 }),
+      alerts: new AlertEngine(store2, cfg2),
+      bridge: {
+        getStatus: () => ({ connected: true, lastTickAt: Date.now(), lastHeartbeatAt: Date.now() }),
+        requestHistory: () => false,
+      },
+      getFeedSource: () => "exness-mt5",
+    });
+    await srv2.start();
+    const addr2 = srv2.server.address() as net.AddressInfo;
+    const base2 = `http://127.0.0.1:${addr2.port}`;
+    expect((await fetch(`${base2}/api/plan`)).status).toBe(200);
+    expect(
+      (await fetch(`${base2}/api/plan`, { headers: { "X-Forwarded-For": "203.0.113.9" } })).status,
+    ).toBe(401);
+    await srv2.stop();
+    agg2.close();
+    store2.close();
   });
 
   it("supports creating, patching, firing, and listing history for price alerts", async () => {

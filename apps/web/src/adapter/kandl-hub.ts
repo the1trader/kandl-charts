@@ -9,7 +9,7 @@ import type {
   Unsubscribe,
 } from "./types.ts";
 import { playAlertSound } from "../lib/alertSounds.ts";
-import { safeStorage } from "../lib/safe-storage.ts";
+import { safeSession, safeStorage } from "../lib/safe-storage.ts";
 import type { Candle, Symbol } from "../services/schemas.ts";
 import { toast } from "../services/toast.ts";
 
@@ -146,17 +146,37 @@ function getHubBaseUrl(): string {
 }
 
 function getAccessToken(): string {
-  const fromEnv = import.meta.env.VITE_ACCESS_TOKEN?.trim();
-  if (fromEnv) return fromEnv;
+  // Per-person token only. Never bake a token into the bundle (VITE_* env
+  // ships to every visitor): each device opens its personal link once
+  // (?token=...), the token is stored, and stripped from the URL so it
+  // does not leak through screenshots, history, or shared links.
   if (typeof window !== "undefined") {
     const params = new URLSearchParams(window.location.search);
     const qTok = params.get("token")?.trim();
     if (qTok) {
       safeStorage.setItem("kandl_access_token", qTok);
+      params.delete("token");
+      const qs = params.toString();
+      window.history.replaceState(
+        null,
+        "",
+        `${window.location.pathname}${qs ? `?${qs}` : ""}${window.location.hash}`,
+      );
       return qTok;
     }
   }
   return safeStorage.getItem("kandl_access_token") ?? "";
+}
+
+function persistentId(storage: typeof safeStorage, key: string): string {
+  const existing = storage.getItem(key);
+  if (existing) return existing;
+  const id =
+    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID()
+      : `id_${Math.random().toString(36).slice(2)}`;
+  storage.setItem(key, id);
+  return id;
 }
 
 function buildHeaders(extra?: Record<string, string>): Record<string, string> {
@@ -166,10 +186,11 @@ function buildHeaders(extra?: Record<string, string>): Record<string, string> {
   return headers;
 }
 
-const TAB_ID =
-  typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
-    ? crypto.randomUUID()
-    : `tab_${Math.random().toString(36).slice(2)}`;
+// Device id survives reloads (localStorage); tab id survives a reload of
+// the same tab (sessionStorage) so the hub replaces the stale socket
+// instead of counting one physical tab as two sessions.
+const DEVICE_ID = persistentId(safeStorage, "kandl_device_id");
+const TAB_ID = persistentId(safeSession, "kandl_tab_id");
 
 function buildWsUrl(): string {
   const base = getHubBaseUrl();
@@ -177,6 +198,7 @@ function buildWsUrl(): string {
   const params = new URLSearchParams();
   if (token) params.set("token", token);
   params.set("tabId", TAB_ID);
+  params.set("deviceId", DEVICE_ID);
   const qs = `?${params.toString()}`;
   if (base) {
     const u = new URL(base);
@@ -330,7 +352,36 @@ export function createKandlHubAdapter(): OpenChartsAdapter {
       try {
         const data = JSON.parse(String(msg.data)) as Record<string, unknown>;
         const type = String(data.type || "");
-        if (type === "tick") {
+        if (type === "snapshot") {
+          setFeedStatus({
+            bridgeConnected: Boolean(data.bridgeConnected),
+            feedSource: (data.feedSource as HubFeedStatus["feedSource"]) ?? "disconnected",
+          });
+          const quotes = Array.isArray(data.quotes) ? data.quotes : [];
+          for (const q of quotes as Array<Record<string, unknown>>) {
+            emit({
+              type: "tick",
+              symbol: String(q.symbol),
+              bid: Number(q.bid),
+              ask: Number(q.ask),
+              timestamp: Number(q.timestamp || Date.now()),
+            });
+          }
+          const candles = Array.isArray(data.candles) ? data.candles : [];
+          for (const c of candles as Array<Record<string, unknown>>) {
+            emit({
+              type: "candle",
+              symbol: String(c.symbol),
+              timeframe: String(c.timeframe),
+              open: Number(c.open),
+              high: Number(c.high),
+              low: Number(c.low),
+              close: Number(c.close),
+              volume: Number(c.volume ?? 0),
+              timestamp: Number(c.time), // epoch seconds, like live candle events
+            });
+          }
+        } else if (type === "tick") {
           emit({
             type: "tick",
             symbol: String(data.symbol),
@@ -362,7 +413,7 @@ export function createKandlHubAdapter(): OpenChartsAdapter {
             maxTabs: Number(data.maxTabs || 3),
             message: String(
               data.message ||
-                "Maximum 3 active tabs exceeded. All active sessions have been disconnected.",
+                "Maximum active sessions reached. Close a session on another device, then reconnect.",
             ),
           };
           setSessionTerminated(info);
@@ -387,6 +438,11 @@ export function createKandlHubAdapter(): OpenChartsAdapter {
         pingTimer = null;
       }
       socket = null;
+      if (ev.code === 4004) {
+        // A newer socket for this same tab took over; stay disconnected.
+        setState("disconnected");
+        return;
+      }
       if (ev.code === 4003 || cutOffForMaxTabs) {
         cutOffForMaxTabs = true;
         if (!lastSessionTerminated) {

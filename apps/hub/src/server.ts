@@ -98,13 +98,43 @@ export function createHubServer(deps: HubServerDeps) {
 
     if (config.accessTokens.size > 0) {
       if (!token || !config.accessTokens.has(token)) return null;
+      const named = config.accessTokens.get(token);
+      if (named) return named;
       return `tok_${crypto.createHash("sha256").update(token).digest("hex").slice(0, 12)}`;
     }
-    const reqUser = req.headers["x-kandl-user"];
-    if (typeof reqUser === "string" && reqUser.trim()) {
-      return reqUser.trim().slice(0, 64);
+    // No tokens configured: fail closed. Only a direct loopback request
+    // (no proxy/tunnel forwarding headers) is trusted as the owner, unless
+    // open access was explicitly opted into for local development.
+    const remote = req.socket.remoteAddress || "";
+    const isLoopback = remote === "127.0.0.1" || remote === "::1" || remote === "::ffff:127.0.0.1";
+    const forwarded = req.headers["x-forwarded-for"] || req.headers["cf-connecting-ip"];
+    if (config.allowOpenAccess || (isLoopback && !forwarded)) {
+      const reqUser = req.headers["x-kandl-user"];
+      if (config.allowOpenAccess && typeof reqUser === "string" && reqUser.trim()) {
+        return reqUser.trim().slice(0, 64);
+      }
+      return "owner";
     }
-    return "owner";
+    return null;
+  };
+
+  // History backfill single-flight: many devices scrolling back over the
+  // same range must collapse into ONE upstream request, with a cooldown,
+  // so the provider never sees a burst of identical history calls.
+  const HISTORY_COOLDOWN_MS = 30_000;
+  const historyRequestedAt = new Map<string, number>();
+  const requestHistoryOnce = (sym: string, tf: Timeframe, count: number, toSec: number): void => {
+    const key = `${sym}:${tf}:${toSec > 0 ? Math.floor(toSec / 3600) : 0}`;
+    const now = Date.now();
+    const last = historyRequestedAt.get(key) || 0;
+    if (now - last < HISTORY_COOLDOWN_MS) return;
+    historyRequestedAt.set(key, now);
+    if (historyRequestedAt.size > 512) {
+      for (const [k, at] of historyRequestedAt) {
+        if (now - at >= HISTORY_COOLDOWN_MS) historyRequestedAt.delete(k);
+      }
+    }
+    bridge.requestHistory(sym, tf, count, toSec);
   };
 
   const resolveUserTier = (userId: string): PlanTier => {
@@ -242,7 +272,7 @@ export function createHubServer(deps: HubServerDeps) {
         const fromRaw = reqUrl.searchParams.get("fromMs");
         const toRaw = reqUrl.searchParams.get("toMs");
 
-        const limit = limitRaw ? Number(limitRaw) : 500;
+        const limit = Math.min(1000, Math.max(1, Math.floor(Number(limitRaw)) || 500));
         const fromMs = fromRaw != null && fromRaw !== "" ? Number(fromRaw) : undefined;
         const toMs = toRaw != null && toRaw !== "" ? Number(toRaw) : undefined;
 
@@ -262,9 +292,9 @@ export function createHubServer(deps: HubServerDeps) {
         }
         // Trigger background backfill if client scrolls past stored bars
         if (candles.length < Math.min(limit, 50) && toMs != null) {
-          bridge.requestHistory(sym, tf as Timeframe, Math.min(1000, limit), Math.floor(toMs / 1000));
+          requestHistoryOnce(sym, tf as Timeframe, Math.min(1000, limit), Math.floor(toMs / 1000));
         } else if (candles.length === 0) {
-          bridge.requestHistory(sym, tf as Timeframe, 500, 0);
+          requestHistoryOnce(sym, tf as Timeframe, 500, 0);
         }
 
         sendJson(res, 200, candles);
@@ -441,6 +471,23 @@ export function createHubServer(deps: HubServerDeps) {
 
   const wss = new WebSocketServer({ noServer: true });
 
+  // Heartbeat: ping every 30s; reap sockets silent for >70s (dead phone /
+  // dropped network never sends a close frame, and a zombie session would
+  // otherwise hold a slot against the user's session limit forever).
+  const heartbeatTimer = setInterval(() => {
+    bus.sweepStale(70_000);
+    for (const ws of wss.clients) {
+      if (ws.readyState === 1) {
+        try {
+          ws.ping();
+        } catch {
+          /* swept next round */
+        }
+      }
+    }
+  }, 30_000);
+  heartbeatTimer.unref();
+
   server.on("upgrade", (req, socket, head) => {
     const reqUrl = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
     if (reqUrl.pathname !== "/ws/market") {
@@ -454,27 +501,40 @@ export function createHubServer(deps: HubServerDeps) {
       return;
     }
     const tabId = reqUrl.searchParams.get("tabId")?.trim().slice(0, 64) || crypto.randomUUID();
+    const deviceId = reqUrl.searchParams.get("deviceId")?.trim().slice(0, 64) || "";
     wss.handleUpgrade(req, socket, head, (ws) => {
-      const client = bus.add(ws, userId, tabId);
+      const client = bus.add(ws, userId, tabId, deviceId);
       const limits = getLimitsForUser(userId);
-      // Enforce max active tabs per user: >3 tabs cuts off ALL active tabs for this user.
-      if (bus.enforceMaxTabs(userId, limits.maxActiveTabs)) {
+      // Over the session limit: reject only this new connection.
+      if (bus.enforceMaxTabs(userId, limits.maxActiveTabs, client)) {
         return;
       }
 
+      // Connect snapshot: current quotes + active candle per symbol/timeframe
+      // + broadcast seq, so a (re)connecting device resyncs in one frame
+      // instead of waiting for the next tick or missing closed bars.
       const bridgeStatus = bridge.getStatus();
+      const activeCandles = [];
+      for (const sym of registry.list().map((entry) => entry.name)) {
+        for (const tf of TIMEFRAMES) {
+          const active = aggregator.getActiveCandle(sym, tf);
+          if (active) activeCandles.push({ symbol: sym, timeframe: tf, ...active });
+        }
+      }
       ws.send(
         JSON.stringify({
-          type: "status",
+          type: "snapshot",
+          seq: bus.currentSeq(),
           bridgeConnected: bridgeStatus.connected,
           feedSource: toPublicFeedStatus(getFeedSource()),
+          quotes: aggregator.getAllQuotes(),
+          candles: activeCandles,
         }),
       );
-      for (const q of aggregator.getAllQuotes()) {
-        ws.send(JSON.stringify({ type: "tick", ...q }));
-      }
 
+      ws.on("pong", () => bus.touch(client));
       ws.on("message", (raw) => {
+        bus.touch(client);
         try {
           const msg = JSON.parse(String(raw)) as { type?: string; symbols?: string[] };
           if (msg.type === "subscribe") {
@@ -504,6 +564,15 @@ export function createHubServer(deps: HubServerDeps) {
       }),
     stop: () =>
       new Promise<void>((resolve) => {
+        clearInterval(heartbeatTimer);
+        bus.dispose();
+        for (const ws of wss.clients) {
+          try {
+            ws.terminate();
+          } catch {
+            /* already closed */
+          }
+        }
         wss.close(() => {
           server.close(() => resolve());
         });
