@@ -1,12 +1,15 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { useEffect, useState, type CSSProperties, type ReactNode } from "react";
+import { Eye, EyeOff, KeyRound, Lock } from "lucide-react";
+import { useEffect, useState, type CSSProperties, type FormEvent, type ReactNode } from "react";
 import { ErrorBoundary } from "../components/ErrorBoundary.tsx";
+import { KandlMark } from "../components/KandlLogo.tsx";
 import { MarketDataBridge } from "../components/MarketDataBridge.tsx";
 import { ToastViewport } from "../components/ToastViewport.tsx";
 import { TooltipProvider } from "../components/ui/tooltip.tsx";
 import { cn } from "../lib/utils.ts";
 import { useAuthStore, useTradingStore } from "../services/store.tsx";
 import { wsClient } from "../services/ws.ts";
+import { getHubAccessToken, HubAuthError, setHubAccessToken } from "./kandl-hub.ts";
 import { setAdapter } from "./registry.ts";
 import type { OpenChartsAdapter } from "./types.ts";
 
@@ -75,11 +78,15 @@ type BootState = { status: "loading" } | { status: "ready" } | { status: "error"
  * Re-runs when the adapter changes.
  */
 function useBoot(adapter: OpenChartsAdapter, attempt: number): BootState {
-  const [state, setState] = useState<{ key: unknown; boot: BootState }>({
-    key: null,
+  const [state, setState] = useState<{
+    adapter: OpenChartsAdapter | null;
+    attempt: number;
+    boot: BootState;
+  }>({
+    adapter: null,
+    attempt: -1,
     boot: { status: "loading" },
   });
-  const key = `${attempt}`;
 
   useEffect(() => {
     let cancelled = false;
@@ -92,8 +99,6 @@ function useBoot(adapter: OpenChartsAdapter, attempt: number): BootState {
       accessToken: "local",
     });
 
-    wsClient.connect();
-
     const load = async () => {
       const { loadSymbols, loadAccounts } = useTradingStore.getState();
       await loadSymbols();
@@ -102,34 +107,147 @@ function useBoot(adapter: OpenChartsAdapter, attempt: number): BootState {
 
     load()
       .then(() => {
-        if (!cancelled) setState({ key: adapter, boot: { status: "ready" } });
+        if (cancelled) return;
+        wsClient.connect();
+        setState({ adapter, attempt, boot: { status: "ready" } });
       })
       .catch((err: unknown) => {
         if (cancelled) return;
+        wsClient.disconnect();
         const error = err instanceof Error ? err : new Error(String(err));
         console.error("[opencharts] adapter failed to load", error);
-        setState({ key: adapter, boot: { status: "error", error } });
+        setState({ adapter, attempt, boot: { status: "error", error } });
       });
 
     return () => {
       cancelled = true;
       wsClient.disconnect();
     };
-  }, [adapter, key]);
+  }, [adapter, attempt]);
 
-  // A boot result belongs to the adapter that produced it.
-  return state.key === adapter ? state.boot : { status: "loading" };
+  // A boot result belongs to the adapter + attempt that produced it.
+  return state.adapter === adapter && state.attempt === attempt
+    ? state.boot
+    : { status: "loading" };
 }
 
 function DefaultFallback() {
   return (
     <div className="flex h-full w-full items-center justify-center text-xs text-muted-foreground">
-      Loading OpenCharts…
+      Loading Kandl Charts…
+    </div>
+  );
+}
+
+function isAuthError(error: Error): boolean {
+  return error instanceof HubAuthError || /\bunauthorized\b/i.test(error.message);
+}
+
+function AccessKeyLogin({
+  hadStoredToken,
+  onSubmit,
+}: {
+  hadStoredToken: boolean;
+  onSubmit: (token: string) => void;
+}) {
+  const [tokenInput, setTokenInput] = useState("");
+  const [showKey, setShowKey] = useState(false);
+
+  const handleSubmit = (e: FormEvent) => {
+    e.preventDefault();
+    const trimmed = tokenInput.trim();
+    if (!trimmed) return;
+    setHubAccessToken(trimmed);
+    onSubmit(trimmed);
+  };
+
+  return (
+    <div
+      role="region"
+      aria-label="Kandl access key sign in"
+      className="flex h-full w-full items-center justify-center bg-background p-6"
+    >
+      <form
+        onSubmit={handleSubmit}
+        className="w-full max-w-sm rounded-xl border border-border bg-card p-6 shadow-2xl space-y-4"
+      >
+        <div className="flex items-center gap-2.5">
+          <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-primary/15 text-primary">
+            <KandlMark className="h-5 w-5" />
+          </div>
+          <div>
+            <h1 className="text-sm font-semibold text-foreground tracking-tight">
+              Sign in to Kandl Charts
+            </h1>
+            <p className="text-[11px] text-muted-foreground">
+              Enter your access key to stream live FX, metals &amp; markets
+            </p>
+          </div>
+        </div>
+
+        {hadStoredToken && (
+          <div
+            role="alert"
+            className="flex items-center gap-2 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-400"
+          >
+            <Lock className="h-3.5 w-3.5 shrink-0" />
+            <span>Access key was rejected. Please enter a valid key.</span>
+          </div>
+        )}
+
+        <div className="space-y-1.5">
+          <label
+            htmlFor="kandl-access-key-input"
+            className="block text-[11px] font-medium text-muted-foreground"
+          >
+            Personal Access Key
+          </label>
+          <div className="relative flex items-center">
+            <KeyRound className="pointer-events-none absolute left-3 h-3.5 w-3.5 text-muted-foreground" />
+            <input
+              id="kandl-access-key-input"
+              type={showKey ? "text" : "password"}
+              autoFocus
+              autoComplete="current-password"
+              placeholder="Paste your access key…"
+              value={tokenInput}
+              onChange={(e) => setTokenInput(e.target.value)}
+              className="w-full rounded-lg border border-border bg-background pl-9 pr-9 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
+            />
+            <button
+              type="button"
+              onClick={() => setShowKey((v) => !v)}
+              aria-label={showKey ? "Hide access key" : "Show access key"}
+              className="absolute right-2.5 p-1 text-muted-foreground hover:text-foreground"
+            >
+              {showKey ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
+            </button>
+          </div>
+        </div>
+
+        <button
+          type="submit"
+          disabled={!tokenInput.trim()}
+          className="w-full rounded-lg bg-primary px-3 py-2 text-xs font-semibold text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-50"
+        >
+          Connect to Live Feed
+        </button>
+
+        <p className="text-[11px] leading-relaxed text-muted-foreground text-center">
+          Saved locally on this device. You can also open your personal{" "}
+          <span className="font-mono text-foreground/80">?token=…</span> link directly.
+        </p>
+      </form>
     </div>
   );
 }
 
 function BootError({ error, onRetry }: { error: Error; onRetry: () => void }) {
+  if (isAuthError(error)) {
+    const hadStoredToken = Boolean(getHubAccessToken());
+    return <AccessKeyLogin hadStoredToken={hadStoredToken} onSubmit={() => onRetry()} />;
+  }
+
   return (
     <div
       role="alert"

@@ -12,6 +12,7 @@ import {
   RefreshCw,
   Settings,
   Star,
+  X,
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -29,7 +30,7 @@ import { checkIndicatorQuota, usePlanState } from "../lib/planLimits.ts";
 import { safeStorage } from "../lib/safe-storage.ts";
 import { cn } from "../lib/utils.ts";
 import type { PlaceOrderInput } from "../services/schemas.ts";
-import { updateChartPreferences } from "../hooks/useChartPreferences.ts";
+import { type ChartStyle, updateChartPreferences } from "../hooks/useChartPreferences.ts";
 import { useTradingStore } from "../services/store.tsx";
 import { toast } from "../services/toast.ts";
 import { useTerminal } from "../terminal/use-terminal.ts";
@@ -87,6 +88,17 @@ const QUICK_TF_MAP: Record<string, Timeframe> = {
   "1d": "1d",
   w: "1w",
   "1w": "1w",
+};
+
+const ALT_CHART_STYLE_MAP: Record<string, ChartStyle> = {
+  Digit1: "bars",
+  Digit2: "candles",
+  Digit3: "hollow",
+  Digit4: "line",
+  Digit5: "area",
+  Digit6: "baseline",
+  Digit7: "heikin-ashi",
+  Digit8: "step-line",
 };
 
 const QUICK_TF_LABELS: Record<Timeframe, string> = {
@@ -357,11 +369,14 @@ export function TradingPage() {
     return Number.isFinite(parsed) && parsed >= 220 && parsed <= 480 ? parsed : 300;
   });
   const [mobilePanelOpen, setMobilePanelOpen] = useState(false);
+  const [mobileAlertsOpen, setMobileAlertsOpen] = useState(false);
   const [showAlertModal, setShowAlertModal] = useState(false);
   const [alertModalPrice, setAlertModalPrice] = useState<number | undefined>(undefined);
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [quickTfInput, setQuickTfInput] = useState("");
   const quickTfInputRef = useRef<HTMLInputElement>(null);
+  const quickTfHadInputKeyRef = useRef(false);
+  const quickTfOpen = quickTfInput.length > 0;
 
   // ── Bar Replay (TradingView-style, client-side, account-free) ──
   // Armed: next chart click picks the start bar. Active: candles slice to
@@ -448,14 +463,14 @@ export function TradingPage() {
   }, [sourceCandles, barReplay.index]);
 
   useEffect(() => {
-    if (!quickTfInput) return;
+    if (!quickTfOpen) return;
     const el = quickTfInputRef.current;
     if (el) {
       el.focus();
       const len = el.value.length;
       el.setSelectionRange(len, len);
     }
-  }, [quickTfInput]);
+  }, [quickTfOpen]);
 
   const toggleBottomCollapsed = useCallback(() => {
     setBottomCollapsed((prev) => {
@@ -488,6 +503,14 @@ export function TradingPage() {
     },
     [showRightPanel, rightPanel, setRightPanel, setShowRightPanel],
   );
+
+  const openTelegramAlerts = useCallback(() => {
+    if (typeof window !== "undefined" && window.innerWidth < 768) {
+      setMobileAlertsOpen((v) => !v);
+      return;
+    }
+    handleSelectRightPanel("alerts");
+  }, [handleSelectRightPanel]);
 
   const openCreateAlert = useCallback(
     (price?: number) => {
@@ -547,6 +570,12 @@ export function TradingPage() {
       }
       if (e.altKey && !mod) {
         const code = e.code;
+        const chartStyleShortcut = ALT_CHART_STYLE_MAP[code];
+        if (chartStyleShortcut) {
+          e.preventDefault();
+          updateChartPreferences({ chartStyle: chartStyleShortcut });
+          return;
+        }
         if (code === "KeyA") {
           e.preventDefault();
           openCreateAlert();
@@ -579,13 +608,35 @@ export function TradingPage() {
 
       if (mod || e.altKey) return;
 
+      // If Change Interval just opened (before the deferred focus tick), handle rapid follow-up keys.
+      if (quickTfInput) {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          setQuickTfInput("");
+          return;
+        }
+        if (e.key === "Enter") {
+          e.preventDefault();
+          const matched = QUICK_TF_MAP[quickTfInput.trim().toLowerCase()];
+          if (matched && !isReplaying) handleTimeframeChange(matched);
+          setQuickTfInput("");
+          return;
+        }
+        if (e.key === "Backspace") {
+          e.preventDefault();
+          setQuickTfInput((prev) => prev.slice(0, -1));
+          return;
+        }
+        if (/^[0-9mhdwMHDW]$/.test(e.key)) {
+          e.preventDefault();
+          setQuickTfInput((prev) => (prev + e.key).slice(0, 5));
+          return;
+        }
+        return;
+      }
+
       // Never intercept navigation or typing shortcuts while a modal dialog is open.
-      if (
-        showAlertModal ||
-        showShortcuts ||
-        quickTfInput ||
-        document.querySelector('[role="dialog"]')
-      ) {
+      if (showAlertModal || showShortcuts || document.querySelector('[role="dialog"]')) {
         return;
       }
 
@@ -622,6 +673,7 @@ export function TradingPage() {
       // TradingView instant typing: digits open Change Interval; letters open Symbol Search
       if (/^[0-9]$/.test(e.key) && !isReplaying) {
         e.preventDefault();
+        quickTfHadInputKeyRef.current = false;
         setQuickTfInput(e.key);
         return;
       }
@@ -643,6 +695,7 @@ export function TradingPage() {
     chartPrefs.priceScaleMode,
     chartPrefs.priceScaleInverted,
     chartPrefs.showDrawingRail,
+    handleTimeframeChange,
     isReplaying,
     openCreateAlert,
     quickTfInput,
@@ -787,6 +840,7 @@ export function TradingPage() {
         onUndoDrawing={undoDrawing}
         onRedoDrawing={redoDrawing}
         onOpenCreateAlert={() => openCreateAlert()}
+        onOpenTelegramAlerts={openTelegramAlerts}
         onOpenShortcuts={() => setShowShortcuts(true)}
         isDark={isDark}
       />
@@ -890,11 +944,20 @@ export function TradingPage() {
                       ref={quickTfInputRef}
                       type="text"
                       value={quickTfInput}
+                      onPaste={() => {
+                        quickTfHadInputKeyRef.current = true;
+                      }}
                       onChange={(e) => {
+                        // Swallow a stray char/input event left over from the opening global keydown.
+                        if (!quickTfHadInputKeyRef.current) {
+                          quickTfHadInputKeyRef.current = true;
+                          return;
+                        }
                         const clean = e.target.value.replace(/[^0-9mhdwMHDW]/g, "").slice(0, 5);
                         setQuickTfInput(clean);
                       }}
                       onKeyDown={(e) => {
+                        quickTfHadInputKeyRef.current = true;
                         if (e.key === "Escape") {
                           e.preventDefault();
                           setQuickTfInput("");
@@ -1171,6 +1234,44 @@ export function TradingPage() {
                 <RefreshCw className="h-3.5 w-3.5" />
                 Reconnect this tab
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── Mobile Alerts & Telegram Bot Drawer (small screens) ──── */}
+      {mobileAlertsOpen && (
+        <div
+          className="md:hidden fixed inset-0 z-50 flex flex-col justify-end bg-black/60 backdrop-blur-[1px]"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setMobileAlertsOpen(false);
+          }}
+        >
+          <div className="flex flex-col max-h-[85vh] bg-card border-t border-border rounded-t-2xl shadow-2xl overflow-hidden safe-area-bottom">
+            <div className="flex items-center justify-between px-4 py-2 border-b border-border/70 shrink-0">
+              <span className="text-xs font-semibold text-foreground">
+                Alerts &amp; Telegram Bot
+              </span>
+              <button
+                type="button"
+                onClick={() => setMobileAlertsOpen(false)}
+                aria-label="Close alerts panel"
+                className="p-1 rounded-md text-muted-foreground hover:bg-secondary hover:text-foreground"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="flex-1 min-h-0 overflow-y-auto">
+              <TelegramAlertsPanel
+                symbol={selectedSymbol}
+                currentPrice={tick?.bid}
+                pipDigits={pipDigits}
+                drawings={drawings}
+                onOpenCreateModal={() => {
+                  setMobileAlertsOpen(false);
+                  openCreateAlert();
+                }}
+              />
             </div>
           </div>
         </div>

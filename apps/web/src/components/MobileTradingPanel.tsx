@@ -7,6 +7,7 @@
 import { useState, useRef, useCallback } from "react";
 import { cn } from "@/lib/utils";
 import { useInstrumentLabels } from "../hooks/useInstrumentLabels.ts";
+import { TelegramBotSetup } from "../pages/trading/TelegramBotSetup.tsx";
 
 interface MobilePosition {
   id: string;
@@ -382,12 +383,7 @@ export function MobileTradingPanel({
       {/* ALERTS TAB */}
       {activeTab === "alerts" && (
         <div className="p-3 space-y-3">
-          <div className="text-center py-8">
-            <p className="text-slate-500 text-sm">Price alerts coming soon</p>
-            <p className="text-xs text-slate-600 mt-1">
-              Set alerts for price levels and get push notifications
-            </p>
-          </div>
+          <TelegramBotSetup variant="compact" />
         </div>
       )}
     </div>

@@ -49,7 +49,7 @@ export function setAlertSoundMuted(muted: boolean): void {
 export function getAlertSoundVolume(): number {
   const raw = Number(safeStorage.getItem(VOLUME_KEY));
   if (Number.isFinite(raw) && raw >= 0 && raw <= 1) return raw;
-  return 0.55;
+  return 0.85;
 }
 
 export function setAlertSoundVolume(vol: number): void {
@@ -69,8 +69,23 @@ function getAudioContext(): AudioContext | null {
   }
 }
 
+function createMasterOutput(ctx: AudioContext): AudioNode {
+  if (typeof ctx.createDynamicsCompressor === "function") {
+    const comp = ctx.createDynamicsCompressor();
+    comp.threshold.setValueAtTime(-6, ctx.currentTime);
+    comp.knee.setValueAtTime(6, ctx.currentTime);
+    comp.ratio.setValueAtTime(8, ctx.currentTime);
+    comp.attack.setValueAtTime(0.003, ctx.currentTime);
+    comp.release.setValueAtTime(0.12, ctx.currentTime);
+    comp.connect(ctx.destination);
+    return comp;
+  }
+  return ctx.destination;
+}
+
 function scheduleTone(
   ctx: AudioContext,
+  dest: AudioNode,
   freq: number,
   startSec: number,
   durSec: number,
@@ -86,17 +101,18 @@ function scheduleTone(
     osc.frequency.exponentialRampToValueAtTime(endFreq, startSec + durSec);
   }
   gain.gain.setValueAtTime(0.0001, startSec);
-  gain.gain.exponentialRampToValueAtTime(Math.max(0.001, gainPeak), startSec + 0.012);
+  gain.gain.exponentialRampToValueAtTime(Math.max(0.001, gainPeak), startSec + 0.01);
   gain.gain.exponentialRampToValueAtTime(0.0001, startSec + durSec);
   osc.connect(gain);
-  gain.connect(ctx.destination);
+  gain.connect(dest);
   osc.start(startSec);
   osc.stop(startSec + durSec + 0.02);
 }
 
 /**
  * Play one of the built-in alert sounds via Web Audio API.
- * Each sound has a distinct timbre, pitch, and rhythmic envelope.
+ * Each sound has a distinct timbre, pitch, and rhythmic envelope, routed through
+ * a soft dynamics limiter for strong, crisp, distortion-free alert volume.
  * Respects mute/volume unless `force = true` (used for preview button).
  */
 export function playAlertSound(soundId?: string, opts?: { force?: boolean }): void {
@@ -107,45 +123,55 @@ export function playAlertSound(soundId?: string, opts?: { force?: boolean }): vo
   const ctx = getAudioContext();
   if (!ctx) return;
 
-  const vol = Math.max(0.08, getAlertSoundVolume()) * 0.28;
+  if (ctx.state === "suspended" && typeof ctx.resume === "function") {
+    void ctx.resume().catch(() => {});
+  }
+
+  // Strong, clear trading-desk loudness (boosted ~3.3x over previous whisper gain)
+  const vol = Math.max(0.18, getAlertSoundVolume()) * 0.92;
+  const master = createMasterOutput(ctx);
   const now = ctx.currentTime;
-  let totalDur = 0.65;
+  let totalDur = 0.72;
 
   try {
     if (chosen === "chime") {
-      // Warm ascending major-fifth harp chime (E5 -> B5)
-      scheduleTone(ctx, 659.25, now, 0.26, vol, "triangle");
-      scheduleTone(ctx, 987.77, now + 0.14, 0.42, vol * 0.95, "sine");
-      totalDur = 0.65;
+      // Warm ascending major-fifth TradingView chime (E5 -> B5 + octave shimmer)
+      scheduleTone(ctx, master, 659.25, now, 0.28, vol, "triangle");
+      scheduleTone(ctx, master, 1318.5, now, 0.2, vol * 0.35, "sine");
+      scheduleTone(ctx, master, 987.77, now + 0.14, 0.46, vol * 0.98, "triangle");
+      scheduleTone(ctx, master, 1975.53, now + 0.14, 0.3, vol * 0.3, "sine");
+      totalDur = 0.7;
     } else if (chosen === "ping") {
-      // High glassy crystal ping (C7 + C8 shimmer)
-      scheduleTone(ctx, 2093.0, now, 0.55, vol * 0.85, "sine");
-      scheduleTone(ctx, 4186.0, now, 0.22, vol * 0.25, "sine");
-      totalDur = 0.65;
+      // Bright glassy crystal ping (C7 + C6 body + C8 shimmer)
+      scheduleTone(ctx, master, 2093.0, now, 0.58, vol * 0.9, "sine");
+      scheduleTone(ctx, master, 1046.5, now, 0.42, vol * 0.55, "triangle");
+      scheduleTone(ctx, master, 4186.0, now, 0.24, vol * 0.32, "sine");
+      totalDur = 0.68;
     } else if (chosen === "bell") {
       // Classic 3-note metallic trading desk bell (C6 -> E6 -> G6)
-      scheduleTone(ctx, 1046.5, now, 0.16, vol * 0.85, "triangle");
-      scheduleTone(ctx, 1318.5, now + 0.09, 0.18, vol * 0.9, "triangle");
-      scheduleTone(ctx, 1567.98, now + 0.18, 0.42, vol, "sine");
-      scheduleTone(ctx, 3135.96, now + 0.18, 0.16, vol * 0.22, "sine");
-      totalDur = 0.7;
+      scheduleTone(ctx, master, 1046.5, now, 0.18, vol * 0.9, "triangle");
+      scheduleTone(ctx, master, 1318.5, now + 0.09, 0.2, vol * 0.95, "triangle");
+      scheduleTone(ctx, master, 1567.98, now + 0.18, 0.46, vol, "triangle");
+      scheduleTone(ctx, master, 3135.96, now + 0.18, 0.2, vol * 0.32, "sine");
+      totalDur = 0.74;
     } else if (chosen === "digital") {
       // Crisp 3-pulse retro-tech square beep (D6 staccato)
-      scheduleTone(ctx, 1174.66, now, 0.08, vol * 0.65, "square");
-      scheduleTone(ctx, 1174.66, now + 0.12, 0.08, vol * 0.65, "square");
-      scheduleTone(ctx, 1567.98, now + 0.24, 0.14, vol * 0.7, "square");
-      totalDur = 0.5;
+      scheduleTone(ctx, master, 1174.66, now, 0.09, vol * 0.72, "square");
+      scheduleTone(ctx, master, 1174.66, now + 0.12, 0.09, vol * 0.72, "square");
+      scheduleTone(ctx, master, 1567.98, now + 0.24, 0.16, vol * 0.78, "square");
+      totalDur = 0.52;
     } else if (chosen === "radar") {
-      // Deep low-pitched submarine sonar sweep + soft echo
-      scheduleTone(ctx, 329.63, now, 0.34, vol * 1.05, "sine", 440.0);
-      scheduleTone(ctx, 329.63, now + 0.36, 0.32, vol * 0.5, "sine", 440.0);
-      totalDur = 0.8;
+      // Punchy sonar sweep + echo
+      scheduleTone(ctx, master, 329.63, now, 0.36, vol, "triangle", 440.0);
+      scheduleTone(ctx, master, 659.25, now, 0.32, vol * 0.45, "sine", 880.0);
+      scheduleTone(ctx, master, 329.63, now + 0.38, 0.34, vol * 0.6, "triangle", 440.0);
+      totalDur = 0.82;
     } else if (chosen === "siren") {
       // Urgent alternating two-tone alert sweep (F#5 <-> C#6)
-      scheduleTone(ctx, 739.99, now, 0.18, vol * 0.72, "sawtooth", 1108.73);
-      scheduleTone(ctx, 1108.73, now + 0.19, 0.18, vol * 0.72, "sawtooth", 739.99);
-      scheduleTone(ctx, 739.99, now + 0.38, 0.22, vol * 0.72, "sawtooth", 1108.73);
-      totalDur = 0.72;
+      scheduleTone(ctx, master, 739.99, now, 0.19, vol * 0.78, "sawtooth", 1108.73);
+      scheduleTone(ctx, master, 1108.73, now + 0.2, 0.19, vol * 0.78, "sawtooth", 739.99);
+      scheduleTone(ctx, master, 739.99, now + 0.4, 0.24, vol * 0.78, "sawtooth", 1108.73);
+      totalDur = 0.74;
     }
 
     window.setTimeout(() => {

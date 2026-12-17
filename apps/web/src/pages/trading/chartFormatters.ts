@@ -5,6 +5,7 @@ import type {
   TimeFormatPref,
 } from "../../hooks/useChartPreferences.ts";
 import { toHeikinAshi } from "../../lib/heikinAshi.ts";
+import { getNyCloseShiftSec } from "./utils.ts";
 
 const SHORT_MONTHS = [
   "Jan",
@@ -198,6 +199,16 @@ export interface ChartTimeFormatters {
   tickMarkFormatter: (time: Time | number, tickMarkType: TickMarkType, locale?: string) => string;
 }
 
+export interface ChartTimeFormatterOptions {
+  /** Omit HH:mm on crosshair and time-axis labels (used on 1D and 1W charts). */
+  hideTime?: boolean;
+  /**
+   * Shift NY-close daily/weekly timestamps (22:00 UTC winter / 21:00 UTC summer)
+   * to their canonical Forex trading session date (Mon–Fri) before formatting.
+   */
+  nyCloseDateShift?: boolean;
+}
+
 /**
  * Builds deterministic crosshair (`timeFormatter`) and time-axis (`tickMarkFormatter`)
  * formatters honoring timezone (including `"local"`), 12h/24h clock, and date format.
@@ -206,8 +217,11 @@ export function buildTimeFormatters(
   timezone: string,
   timeFormat: TimeFormatPref,
   dateFormat: DateFormatPref,
+  opts?: ChartTimeFormatterOptions,
 ): ChartTimeFormatters {
-  const tz = resolveTimeZone(timezone);
+  const hideTime = Boolean(opts?.hideTime);
+  const nyCloseDateShift = Boolean(opts?.nyCloseDateShift);
+  const tz = nyCloseDateShift ? "UTC" : resolveTimeZone(timezone);
   const intl = new Intl.DateTimeFormat("en-US", {
     ...(tz ? { timeZone: tz } : {}),
     year: "numeric",
@@ -219,12 +233,23 @@ export function buildTimeFormatters(
     hourCycle: timeFormat === "12h" ? "h12" : "h23",
   });
 
-  const timeFormatter = (time: Time | number): string => {
+  const resolveDisplayDate = (time: Time | number): { date: Date; dateOnly: boolean } | null => {
     const resolved = toDateFromTime(time);
+    if (!resolved) return null;
+    if (nyCloseDateShift && !resolved.dateOnly) {
+      const sec = Math.floor(resolved.date.getTime() / 1000);
+      const shiftedSec = sec + getNyCloseShiftSec(sec);
+      return { date: new Date(shiftedSec * 1000), dateOnly: true };
+    }
+    return resolved;
+  };
+
+  const timeFormatter = (time: Time | number): string => {
+    const resolved = resolveDisplayDate(time);
     if (!resolved) return "";
     const parts = extractParts(intl, resolved.date);
     const dateStr = formatDatePart(parts, dateFormat);
-    if (resolved.dateOnly) return dateStr;
+    if (resolved.dateOnly || hideTime) return dateStr;
     return `${dateStr} ${formatClockPart(parts, timeFormat, false)}`;
   };
 
@@ -233,7 +258,7 @@ export function buildTimeFormatters(
     tickMarkType: TickMarkType,
     _locale?: string,
   ): string => {
-    const resolved = toDateFromTime(time);
+    const resolved = resolveDisplayDate(time);
     if (!resolved) return "";
     const parts = extractParts(intl, resolved.date);
 
@@ -246,10 +271,10 @@ export function buildTimeFormatters(
       case 2:
         return formatDayTickPart(parts, dateFormat);
       case 4:
-        return formatClockPart(parts, timeFormat, true);
+        return hideTime ? formatDayTickPart(parts, dateFormat) : formatClockPart(parts, timeFormat, true);
       case 3:
       default:
-        return formatClockPart(parts, timeFormat, false);
+        return hideTime ? formatDayTickPart(parts, dateFormat) : formatClockPart(parts, timeFormat, false);
     }
   };
 

@@ -30,6 +30,8 @@ export type StylePatch = Partial<
 
 export interface DrawingTemplate {
   name: string;
+  /** Optional drawing type scope (e.g. "trendline", "rectangle"). Undefined = applies to any tool. */
+  toolType?: string;
   style: StylePatch;
 }
 
@@ -87,19 +89,23 @@ export function setTypeDefault(type: string, d: DrawingLine): void {
   persist(DEFAULTS_KEY, { ...getStyleDefaults(), [type]: pickStyle(d) });
 }
 
-export function getTemplates(): DrawingTemplate[] {
-  return parse(readTraderPrefs(userId())[TEMPLATES_KEY], []);
+export function getTemplates(toolType?: string): DrawingTemplate[] {
+  const all = parse<DrawingTemplate[]>(readTraderPrefs(userId())[TEMPLATES_KEY], []);
+  if (!toolType) return all;
+  return all.filter((t) => !t.toolType || t.toolType === toolType);
 }
 
 export function saveTemplate(name: string, d: DrawingLine): void {
-  const templates = getTemplates().filter((t) => t.name !== name);
-  templates.push({ name, style: pickStyle(d) });
-  persist(TEMPLATES_KEY, templates);
+  const all = getTemplates().filter((t) => !(t.name === name && t.toolType === d.type));
+  all.push({ name, toolType: d.type, style: pickStyle(d) });
+  persist(TEMPLATES_KEY, all);
 }
 
-export function deleteTemplate(name: string): void {
+export function deleteTemplate(name: string, toolType?: string): void {
   persist(
     TEMPLATES_KEY,
-    getTemplates().filter((t) => t.name !== name),
+    getTemplates().filter((t) =>
+      toolType ? !(t.name === name && (!t.toolType || t.toolType === toolType)) : t.name !== name,
+    ),
   );
 }

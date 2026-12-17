@@ -82,6 +82,12 @@ export function StatusLineTab({ prefs }: { prefs: ChartPreferences }) {
         onChange={(v) => set({ showStatusBidAsk: v })}
       />
       <TvCheckbox
+        label="Toolbar bid/ask prices"
+        hint="Show live bid / ask badges beside the symbol selector in the top toolbar"
+        checked={prefs.showToolbarQuote}
+        onChange={(v) => set({ showToolbarQuote: v })}
+      />
+      <TvCheckbox
         label="Countdown in status line"
         checked={prefs.showCountdown}
         onChange={(v) => set({ showCountdown: v })}

@@ -14,7 +14,7 @@ import { FileBridgeSource } from "../bridge/fileBridge.ts";
 import { TcpBridgeServer } from "../bridge/tcpBridge.ts";
 import type { HubConfig } from "../config.ts";
 import { InstrumentRegistry } from "../instruments.ts";
-import { createHubServer } from "../server.ts";
+import { createHubServer, isOriginAllowed } from "../server.ts";
 import { AlertEngine, type TriggeredAlertEvent } from "../services/alertEngine.ts";
 import { BarAggregator, bucketTimeSec, resampleHourlyBars } from "../services/barAggregator.ts";
 import { FanoutBus } from "../services/fanoutBus.ts";
@@ -39,6 +39,8 @@ function makeConfig(dataDir: string, overrides?: Partial<HubConfig>): HubConfig 
     },
     simFallback: false,
     symbols: ["XAUUSD", "XAGUSD", "EURUSD", "GBPUSD", "EURJPY", "GBPJPY"],
+    binanceCryptoEnabled: false,
+    cryptoSymbols: [],
     dataDir,
     webDistDir: path.join(dataDir, "dist"),
     bridgeFileDir: path.join(dataDir, "mt5-files"),
@@ -49,8 +51,11 @@ function makeConfig(dataDir: string, overrides?: Partial<HubConfig>): HubConfig 
     allowOpenAccess: false,
     fanoutCoalesceMs: 0,
     telegramBotToken: "",
+    telegramBotUsername: "kandlchartsbot",
     telegramChatId: "",
     telegramCooldownSec: 60,
+    telegramPollEnabled: false,
+    adminUsers: new Set(["owner", "thomas"]),
     ...overrides,
   };
 }
@@ -769,6 +774,73 @@ describe("NY-Close 4H/1D Alignment & cTrader Open API Adapter", () => {
     store.close();
   });
 
+  it("heals the forming 1w candle from 1d history even if ticks arrived before 1w or broker omits forming W1", () => {
+    const store = new SqliteStore(tmpDir());
+    const agg = new BarAggregator(store, "ny_close");
+
+    const sunOpen = Date.UTC(2026, 11, 13, 22, 0, 0) / 1000; // Sun Dec 13 22:00 UTC (Mon trading day)
+    const monOpen = Date.UTC(2026, 11, 14, 22, 0, 0) / 1000;
+    const tueOpen = Date.UTC(2026, 11, 15, 22, 0, 0) / 1000;
+    const wedOpen = Date.UTC(2026, 11, 16, 22, 0, 0) / 1000;
+
+    // Live tick arrives mid-week before 1d/1w history loads
+    agg.onTick({
+      symbol: "XAUUSD",
+      bid: 3688.5,
+      ask: 3688.9,
+      timestamp: Date.UTC(2026, 11, 17, 13, 0, 0),
+    });
+
+    // Upstream 1d history arrives with full Mon-Thu daily bars
+    agg.ingestHistory("XAUUSD", "1d", [
+      { time: sunOpen, open: 3731.34, high: 3747.73, low: 3654.4, close: 3665.83, volume: 346000 },
+      { time: monOpen, open: 3664.83, high: 3726.61, low: 3652.89, close: 3703.29, volume: 335000 },
+      { time: tueOpen, open: 3701.53, high: 3706.73, low: 3613.53, close: 3658.1, volume: 340000 },
+      { time: wedOpen, open: 3657.32, high: 3698.79, low: 3653.16, close: 3688.5, volume: 100000 },
+    ]);
+
+    // Upstream 1w history omits the still-forming week (only returns previous closed week)
+    agg.ingestHistory("XAUUSD", "1w", [
+      {
+        time: Date.UTC(2026, 11, 6, 22, 0, 0) / 1000,
+        open: 3787.94,
+        high: 3854.19,
+        low: 3641.54,
+        close: 3731.21,
+        volume: 1821618,
+      },
+    ]);
+
+    const active1w = agg.getActiveCandle("XAUUSD", "1w");
+    expect(active1w).toMatchObject({
+      time: sunOpen,
+      open: 3731.34,
+      high: 3747.73,
+      low: 3613.53,
+      close: 3688.5,
+      volume: 1121000,
+    });
+
+    // Also verify seedFromStore heals a previously corrupted 1w row in SQLite
+    store.upsertCandles("XAUUSD", "1w", [
+      { time: sunOpen, open: 3655.26, high: 3698.79, low: 3653.16, close: 3688.5, volume: 100000 },
+    ]);
+    const agg2 = new BarAggregator(store, "ny_close");
+    agg2.seedFromStore(["XAUUSD"]);
+    expect(agg2.getActiveCandle("XAUUSD", "1w")).toMatchObject({
+      time: sunOpen,
+      open: 3731.34,
+      high: 3747.73,
+      low: 3613.53,
+      close: 3688.5,
+      volume: 1121000,
+    });
+
+    agg2.close();
+    agg.close();
+    store.close();
+  });
+
   it("FileBridgeSource normalizes GMT+2 broker server timestamps to true UTC", () => {
     const dir = tmpDir();
     // Simulate OANDA Global Markets MT5 (GMT+2 in winter = serverOffsetSec ~7200)
@@ -954,5 +1026,161 @@ describe("NY-Close 4H/1D Alignment & cTrader Open API Adapter", () => {
 
     await bridge.stop();
     await new Promise<void>((resolve) => wss.close(() => resolve()));
+  });
+
+  it("isOriginAllowed matches exact origins and safe Vercel project wildcards without subdomain injection", () => {
+    const allow = [
+      "https://kandl-charts.vercel.app",
+      "https://kandl-charts-*-thomas108s-projects.vercel.app",
+      "https://kandl-charts.fly.dev",
+    ];
+    expect(isOriginAllowed("https://kandl-charts.vercel.app", allow)).toBe(true);
+    expect(
+      isOriginAllowed("https://kandl-charts-3mtj553ab-thomas108s-projects.vercel.app", allow),
+    ).toBe(true);
+    expect(
+      isOriginAllowed("https://kandl-charts-git-main-thomas108s-projects.vercel.app", allow),
+    ).toBe(true);
+    expect(isOriginAllowed("https://evil.vercel.app", allow)).toBe(false);
+    expect(
+      isOriginAllowed("https://kandl-charts-evil.com-thomas108s-projects.vercel.app", allow),
+    ).toBe(false);
+    expect(
+      isOriginAllowed("http://kandl-charts-3mtj553ab-thomas108s-projects.vercel.app", allow),
+    ).toBe(false);
+  });
+
+  it("supports /api/symbols/search with smart aliases and /api/symbols/subscribe on-demand activation", async () => {
+    const dataDir = tmpDir();
+    const config = makeConfig(dataDir, {
+      symbols: ["XAUUSD", "EURUSD"],
+      allowedOrigins: [
+        "https://kandl-charts.vercel.app",
+        "https://kandl-charts-*-thomas108s-projects.vercel.app",
+      ],
+    });
+    const registry = new InstrumentRegistry(config.symbols);
+    const store = new SqliteStore(dataDir);
+    const aggregator = new BarAggregator(store);
+    const bus = new FanoutBus({ coalesceMs: 0 });
+    const alerts = new AlertEngine(store, config);
+
+    const mockCatalog = [
+      {
+        symbolId: 41,
+        name: "XAUUSD",
+        brokerSymbol: "XAUUSD",
+        displayName: "Gold / US Dollar",
+        description: "Spot Gold",
+        category: "METALS",
+        subscribed: true,
+      },
+      {
+        symbolId: 55,
+        name: "USDJPY",
+        brokerSymbol: "USDJPY",
+        displayName: "US Dollar / Japanese Yen",
+        description: "USD vs JPY",
+        category: "FOREX",
+        subscribed: false,
+      },
+      {
+        symbolId: 90,
+        name: "US500",
+        brokerSymbol: "US500",
+        displayName: "S&P 500 Index",
+        description: "US 500 Cash Index",
+        category: "INDICES",
+        subscribed: false,
+      },
+    ];
+
+    const hub = createHubServer({
+      config,
+      registry,
+      store,
+      aggregator,
+      bus,
+      alerts,
+      bridge: {
+        getStatus: () => ({ connected: true, lastTickAt: Date.now(), lastHeartbeatAt: Date.now() }),
+        requestHistory: () => true,
+        searchCatalog: () => mockCatalog,
+        subscribeSymbol: async (sym) => {
+          if (sym === "USDJPY") {
+            return {
+              symbol: "USDJPY",
+              brokerSymbol: "USDJPY",
+              digits: 3,
+              tickSize: 0.001,
+              contractSize: 100000,
+              displayName: "US Dollar / Japanese Yen",
+              category: "FOREX",
+            };
+          }
+          return null;
+        },
+      },
+      getFeedSource: () => "ctrader",
+    });
+
+    await hub.start();
+    const addr = hub.server.address() as net.AddressInfo;
+    const base = `http://127.0.0.1:${addr.port}`;
+
+    try {
+      // Wildcard CORS header returned for Vercel deployment preview URL
+      const corsRes = await fetch(`${base}/api/health`, {
+        headers: { Origin: "https://kandl-charts-isibypuwb-thomas108s-projects.vercel.app" },
+      });
+      expect(corsRes.headers.get("access-control-allow-origin")).toBe(
+        "https://kandl-charts-isibypuwb-thomas108s-projects.vercel.app",
+      );
+
+      // Search by alias ("gold"), slash ("xau/usd"), and catalog pair ("sp500")
+      const goldSearch = (await (await fetch(`${base}/api/symbols/search?q=gold`)).json()) as Array<{
+        name: string;
+        subscribed: boolean;
+      }>;
+      expect(goldSearch[0]?.name).toBe("XAUUSD");
+      expect(goldSearch[0]?.subscribed).toBe(true);
+
+      const slashSearch = (await (await fetch(`${base}/api/symbols/search?q=xau/usd`)).json()) as Array<{
+        name: string;
+      }>;
+      expect(slashSearch[0]?.name).toBe("XAUUSD");
+
+      const spSearch = (await (await fetch(`${base}/api/symbols/search?q=sp500`)).json()) as Array<{
+        name: string;
+        subscribed: boolean;
+      }>;
+      expect(spSearch[0]?.name).toBe("US500");
+      expect(spSearch[0]?.subscribed).toBe(false);
+
+      // Dynamically subscribe to USDJPY
+      const subRes = await fetch(`${base}/api/symbols/subscribe`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ symbol: "USD/JPY", timeframe: "15m" }),
+      });
+      expect(subRes.status).toBe(200);
+      const spec = (await subRes.json()) as { name: string; digits: number; category: string };
+      expect(spec.name).toBe("USDJPY");
+      expect(spec.digits).toBe(3);
+      expect(spec.category).toBe("FOREX");
+      expect(registry.has("USDJPY")).toBe(true);
+
+      // Unknown symbol returns 404
+      const missingRes = await fetch(`${base}/api/symbols/subscribe`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ symbol: "FAKESYM" }),
+      });
+      expect(missingRes.status).toBe(404);
+    } finally {
+      await hub.stop();
+      aggregator.close();
+      store.close();
+    }
   });
 });

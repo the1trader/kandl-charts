@@ -33,22 +33,27 @@ function Loading() {
 
 function StandardTerminal() {
   const wantsBinance = choice === "binance";
-  const [gatingEnabled, setGatingEnabled] = useState(false);
+  const hasExplicitHub = choice === "kandl" && Boolean(getHubBaseUrl());
+  // Sign-up gating only where accounts exist (hub). Explicit hub (production
+  // VITE_HUB_URL / ?hub=) gates immediately; same-origin probe decides below.
+  const [gatingEnabled, setGatingEnabled] = useState(hasExplicitHub);
   const [adapter, setAdapter] = useState<OpenChartsAdapter | null>(() => {
     if (wantsBinance) return null;
     if (choice === "demo") return createDemoAdapter();
-    return null; // hub probe below decides hub vs demo fallback
+    // When VITE_HUB_URL or ?hub= is explicitly configured (e.g. production Vercel -> Fly.io Hub),
+    // always bind directly to Kandl Hub — never silently downgrade to the crypto-only demo adapter.
+    if (hasExplicitHub) return createKandlHubAdapter();
+    return null; // same-origin probe below decides hub vs demo fallback
   });
 
-  // Static hosting (Vercel preview) has no hub same-origin: probe /api/health
-  // and fall back to bundled demo data instead of a dead error screen. Live
-  // data (cTrader/MT5 via hub) needs the hub running at a reachable URL.
+  // Same-origin static hosting with no VITE_HUB_URL: probe /api/health and fall
+  // back to bundled demo data instead of a dead error screen.
   useEffect(() => {
-    if (wantsBinance || choice !== "kandl") return;
+    if (wantsBinance || choice !== "kandl" || hasExplicitHub) return;
     let cancelled = false;
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), 2500);
-    fetch(`${getHubBaseUrl()}/api/health`, { signal: ctrl.signal })
+    fetch(`/api/health`, { signal: ctrl.signal })
       .then((r) => {
         if (cancelled) return;
         // Sign-up gating only where accounts exist (hub). Demo fallback is
@@ -65,7 +70,7 @@ function StandardTerminal() {
       ctrl.abort();
       clearTimeout(timer);
     };
-  }, [wantsBinance]);
+  }, [wantsBinance, hasExplicitHub]);
 
   useEffect(() => {
     if (!wantsBinance) return;

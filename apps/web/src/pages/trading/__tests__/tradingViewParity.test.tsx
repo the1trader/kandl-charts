@@ -2,9 +2,18 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { DEFAULT_CHART_PREFS } from "../../../hooks/useChartPreferences.ts";
 import { ChartSettingsDialog } from "../ChartSettingsDialog.tsx";
-import { PriceAxisQuickAddButton } from "../ChartOverlayWidgets.tsx";
+import {
+  PriceAxisAlertMarkers,
+  PriceAxisCountdownBadge,
+  PriceAxisQuickAddButton,
+} from "../ChartOverlayWidgets.tsx";
 import { ChartStatusLine } from "../ChartStatusLine.tsx";
 import { DrawingToolRail, FavoritesDrawingToolbar } from "../DrawingToolRail.tsx";
+import {
+  formatColorWithAlpha,
+  parseColorWithAlpha,
+} from "../settings/colorAlpha.ts";
+import { detectSeriesAlignment, getCandleBucketTime, getPipDigits } from "../utils.ts";
 import {
   insertWatchlistSection,
   reconcileWatchlistItems,
@@ -142,8 +151,9 @@ describe("TradingView UX parity", () => {
 
       fireEvent.contextMenu(screen.getByText("EURUSD"));
       expect(screen.getByText("Status Line")).toBeInTheDocument();
-      expect(screen.getByText("OHLC values")).toBeInTheDocument();
+      expect(screen.getByText("Chart values")).toBeInTheDocument();
       expect(screen.getByText("Bar change values")).toBeInTheDocument();
+      expect(screen.getByText("Toolbar bid/ask prices")).toBeInTheDocument();
       expect(screen.getByText("Indicator titles")).toBeInTheDocument();
     });
   });
@@ -245,6 +255,88 @@ describe("TradingView UX parity", () => {
       expect(screen.getByRole("button", { name: "Cancel" })).toBeInTheDocument();
       fireEvent.click(screen.getByRole("button", { name: "Ok" }));
       expect(onClose).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe("Clean chart defaults, precision & crypto alignment", () => {
+    it("defaults to clean single last-price line/label without noisy Bid/Ask lines", () => {
+      expect(DEFAULT_CHART_PREFS.showBidLine).toBe(false);
+      expect(DEFAULT_CHART_PREFS.showAskLine).toBe(false);
+      expect(DEFAULT_CHART_PREFS.showSymbolLastPriceLine).toBe(true);
+      expect(DEFAULT_CHART_PREFS.showSymbolLastPriceLabel).toBe(true);
+    });
+
+    it("derives crisp symbol decimal precision instead of forcing 5 digits on SOLUSD/indices", () => {
+      expect(getPipDigits({ tickSize: 0.01 }, "SOLUSD")).toBe(2);
+      expect(getPipDigits({ tickSize: 0.01 }, "SOLUSDT")).toBe(2);
+      expect(getPipDigits(undefined, "SOLUSDT")).toBe(2);
+      expect(getPipDigits(undefined, "USTECH100")).toBe(2);
+      expect(getPipDigits(undefined, "US500")).toBe(2);
+      expect(getPipDigits({ digits: 4, tickSize: 0.0001 }, "XRPUSDT")).toBe(4);
+      expect(getPipDigits(undefined, "DOGEUSDT")).toBe(5);
+      expect(getPipDigits(undefined, "XAUUSD")).toBe(2);
+      expect(getPipDigits(undefined, "EURUSD")).toBe(5);
+    });
+
+    it("detects crypto_utc Monday 00:00 UTC weekly alignment without breaking ny_close", () => {
+      const mon1 = Date.UTC(2026, 11, 7, 0, 0, 0) / 1000;
+      const mon2 = Date.UTC(2026, 11, 14, 0, 0, 0) / 1000;
+      expect(getCandleBucketTime(Date.UTC(2026, 11, 17, 15, 0, 0), "1w", "crypto_utc")).toBe(mon2);
+      expect(detectSeriesAlignment([{ time: mon1 }, { time: mon2 }], "1w", "ny_close")).toBe(
+        "crypto_utc",
+      );
+    });
+
+    it("renders unified TradingView price + countdown label and hidden-alert side-arrow hover preview", () => {
+      render(
+        <>
+          <PriceAxisCountdownBadge
+            y={140}
+            priceText="3679.40"
+            text="01:17"
+            color="#ffffff"
+            priceScaleWidth={68}
+          />
+          <PriceAxisAlertMarkers
+            markers={[
+              {
+                id: "a1",
+                symbol: "XAUUSD",
+                price: 3675.0,
+                y: 220,
+                condition: "cross",
+              },
+            ]}
+            pipDigits={2}
+            priceScaleWidth={68}
+          />
+        </>,
+      );
+
+      expect(screen.getByText("3679.40")).toBeInTheDocument();
+      expect(screen.getByText("01:17")).toBeInTheDocument();
+
+      // Resting state shows compact side-arrow marker without expanded pill
+      const markerBtn = screen.getByRole("button", { name: "Alert at 3675.00" });
+      expect(markerBtn).toBeInTheDocument();
+      expect(screen.queryByText("XAUUSD Crossing 3675.00")).not.toBeInTheDocument();
+
+      // Hovering expands the TradingView pill + price axis tag
+      fireEvent.mouseEnter(markerBtn.parentElement!);
+      expect(screen.getByText("XAUUSD Crossing 3675.00")).toBeInTheDocument();
+      expect(screen.getByText("3675.00")).toBeInTheDocument();
+    });
+
+    it("parses and formats per-color opacity cleanly for every TradingView color swatch", () => {
+      expect(formatColorWithAlpha("#4caf50", 100)).toBe("#4caf50");
+      expect(formatColorWithAlpha("#4caf50", 50)).toBe("rgba(76, 175, 80, 0.5)");
+      expect(parseColorWithAlpha("rgba(76, 175, 80, 0.5)")).toEqual({
+        hex: "#4caf50",
+        r: 76,
+        g: 175,
+        b: 80,
+        opacity: 50,
+      });
     });
   });
 });

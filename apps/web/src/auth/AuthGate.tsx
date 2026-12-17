@@ -68,7 +68,14 @@ export function AuthGateProvider({
   const hubAvailable = useKandlAuthStore((s) => s.hubAvailable);
   const restore = useKandlAuthStore((s) => s.restore);
   const logout = useKandlAuthStore((s) => s.logout);
-  const [dialog, setDialog] = useState<DialogState | null>(null);
+  // Landing CTA deep link: /chart?auth=signup (or login) opens the dialog.
+  const [dialog, setDialog] = useState<DialogState | null>(() => {
+    if (typeof window === "undefined") return null;
+    const auth = new URLSearchParams(window.location.search).get("auth");
+    if (auth !== "signup" && auth !== "login") return null;
+    if (isAuthedStatus(useKandlAuthStore.getState().status)) return null;
+    return { mode: auth };
+  });
   const pendingRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
@@ -110,11 +117,10 @@ export function AuthGateProvider({
     [enabled],
   );
 
-  // Landing CTA deep link: /chart?auth=signup (or login) opens the dialog.
+  // Strip ?auth= from the URL once consumed (dialog state seeded above).
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
-    const auth = params.get("auth");
-    if (auth !== "signup" && auth !== "login") return;
+    if (!params.has("auth")) return;
     params.delete("auth");
     const qs = params.toString();
     window.history.replaceState(
@@ -122,9 +128,6 @@ export function AuthGateProvider({
       "",
       `${window.location.pathname}${qs ? `?${qs}` : ""}${window.location.hash}`,
     );
-    if (!isAuthedStatus(useKandlAuthStore.getState().status)) {
-      setDialog({ mode: auth });
-    }
   }, []);
 
   useEffect(() => {

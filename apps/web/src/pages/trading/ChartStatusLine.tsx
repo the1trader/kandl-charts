@@ -64,6 +64,7 @@ export interface ChartStatusLineProps {
   lastDayChange?: number | null;
   showStatusVolume?: boolean;
   showStatusBidAsk?: boolean;
+  showToolbarQuote?: boolean;
   showBuySellButtons?: boolean;
   showStatusIndicators?: boolean;
   showStatusIndicatorTitles?: boolean;
@@ -247,10 +248,11 @@ export function ChartStatusLine({
   showOpenMarketStatus = true,
   showStatusOhlc = true,
   showStatusChange = true,
+  showStatusVolume = false,
   showLastDayChange = false,
   lastDayChange = null,
-  showStatusVolume = true,
-  showStatusBidAsk = true,
+  showStatusBidAsk = false,
+  showToolbarQuote = false,
   showBuySellButtons = false,
   showStatusIndicators = true,
   showStatusIndicatorTitles = true,
@@ -337,12 +339,13 @@ export function ChartStatusLine({
           </span>
         )}
         {showStatusTitle && (
-          <>
-            <span className="text-foreground font-bold text-[13px] tracking-tight">
+          <span className="inline-flex items-center gap-1.5">
+            <span className="text-foreground font-semibold text-[13px] tracking-tight">
               {titleText}
             </span>
-            <span className="text-muted-foreground font-medium">{timeframe}</span>
-          </>
+            <span className="text-muted-foreground/60">·</span>
+            <span className="text-foreground/80 font-medium text-[12px]">{timeframe}</span>
+          </span>
         )}
         {showOpenMarketStatus && (
           <span
@@ -648,7 +651,12 @@ export function ChartStatusLine({
                   onClick={() => togglePref({ showStatusTitle: !showStatusTitle })}
                 />
                 <CheckRow
-                  label="OHLC values"
+                  label="Open market status"
+                  checked={showOpenMarketStatus}
+                  onClick={() => togglePref({ showOpenMarketStatus: !showOpenMarketStatus })}
+                />
+                <CheckRow
+                  label="Chart values"
                   checked={showOhlcLegend && showStatusOhlc}
                   onClick={() =>
                     togglePref({
@@ -678,14 +686,30 @@ export function ChartStatusLine({
                   }
                 />
                 <CheckRow
+                  label="Last day change values"
+                  checked={showLastDayChange}
+                  onClick={() => togglePref({ showLastDayChange: !showLastDayChange })}
+                />
+                <CheckRow
                   label="Bid / Ask / Spread"
                   checked={showStatusBidAsk}
                   onClick={() => togglePref({ showStatusBidAsk: !showStatusBidAsk })}
                 />
                 <CheckRow
-                  label="Countdown to bar close"
+                  label="Toolbar bid/ask prices"
+                  checked={showToolbarQuote}
+                  onClick={() => togglePref({ showToolbarQuote: !showToolbarQuote })}
+                />
+                <CheckRow
+                  label="Countdown in status line"
                   checked={showCountdown}
                   onClick={() => togglePref({ showCountdown: !showCountdown })}
+                />
+                <div className="my-1 border-t border-border" />
+                <CheckRow
+                  label="Show Buy/Sell buttons"
+                  checked={showBuySellButtons}
+                  onClick={() => togglePref({ showBuySellButtons: !showBuySellButtons })}
                 />
                 <div className="my-1 border-t border-border" />
                 <CheckRow
@@ -696,7 +720,7 @@ export function ChartStatusLine({
                   }
                 />
                 <CheckRow
-                  label="Indicator arguments"
+                  label="Indicator inputs"
                   checked={showStatusIndicatorArgs}
                   onClick={() =>
                     togglePref({ showStatusIndicatorArgs: !showStatusIndicatorArgs })
@@ -726,7 +750,7 @@ export function ChartStatusLine({
                       className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-foreground hover:bg-secondary"
                     >
                       <Settings className="h-3.5 w-3.5 text-muted-foreground" />
-                      <span>Chart settings…</span>
+                      <span>Settings…</span>
                     </button>
                   </>
                 )}

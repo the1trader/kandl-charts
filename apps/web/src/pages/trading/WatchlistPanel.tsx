@@ -20,6 +20,7 @@ import {
   Flag,
   FolderPlus,
   GripVertical,
+  Loader2,
   MoreHorizontal,
   Pencil,
   Plus,
@@ -29,7 +30,11 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { kandlSymbolsApi, type HubSymbolSearchItem } from "../../adapter/kandl-hub.ts";
+import { getAdapter, hasAdapter } from "../../adapter/registry.ts";
+import { matchesPairSearch, rankPairSearch } from "../../lib/symbolSearch.ts";
 import { usePlaceOrder } from "../../services/queries.ts";
+import { useTradingStore } from "../../services/store.tsx";
 import { formatNumber, cn } from "../../lib/utils.ts";
 import { formatSpreadPips, getPipDigits } from "./utils.ts";
 import { toast } from "../../services/toast.ts";
@@ -119,6 +124,10 @@ function GenericWatchlistPanel({
   const [sortKey, setSortKey] = useState<SortKey>("custom");
   const [showAddModal, setShowAddModal] = useState(false);
   const [addQuery, setAddQuery] = useState("");
+  const [remoteCatalog, setRemoteCatalog] = useState<HubSymbolSearchItem[]>([]);
+  const [isSearchingRemote, setIsSearchingRemote] = useState(false);
+  const [subscribingAddSym, setSubscribingAddSym] = useState<string | null>(null);
+  const isHubAdapter = hasAdapter() && getAdapter().name === "kandl-hub";
   const [showSettingsMenu, setShowSettingsMenu] = useState(false);
   const [editingSectionId, setEditingSectionId] = useState<string | null>(null);
   const [editingTitle, setEditingTitle] = useState("");
@@ -298,9 +307,23 @@ function GenericWatchlistPanel({
   );
 
   const handleAddSymbolToWatchlist = useCallback(
-    (rawSym: string) => {
-      const sym = rawSym.trim().toUpperCase();
+    async (rawSym: string) => {
+      const sym = rawSym.trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
       if (!sym) return;
+
+      // If this pair isn't yet active on the Hub, subscribe it live from cTrader
+      if (isHubAdapter && !symbolMap.has(sym)) {
+        setSubscribingAddSym(sym);
+        try {
+          const spec = await kandlSymbolsApi.subscribe(sym);
+          useTradingStore.getState().upsertSymbol(spec);
+        } catch {
+          /* allow fallback custom symbol entry if broker doesn't carry it */
+        } finally {
+          setSubscribingAddSym(null);
+        }
+      }
+
       if (removedSet.has(sym)) {
         const nextRemoved = removedSymbols.filter((s) => s !== sym);
         setRemovedSymbols(nextRemoved);
@@ -317,6 +340,7 @@ function GenericWatchlistPanel({
       toast.success("Watchlist", `Added ${sym}`);
     },
     [
+      isHubAdapter,
       removedSet,
       removedSymbols,
       symbolMap,
@@ -400,7 +424,7 @@ function GenericWatchlistPanel({
     for (const item of orderedItems) {
       if (item.type !== "symbol") continue;
       const meta = symbolMap.get(item.symbol) ?? { name: item.symbol, category: "Custom" };
-      if (filter && !meta.name.toLowerCase().includes(filter.toLowerCase())) continue;
+      if (filter && !matchesPairSearch(meta, filter)) continue;
       if (selectedCat === "★" && !favorites.has(meta.name)) continue;
       if (selectedCat === "⚑" && !flags[meta.name]) continue;
       if (
@@ -426,18 +450,60 @@ function GenericWatchlistPanel({
     return syms;
   }, [orderedItems, symbolMap, filter, selectedCat, favorites, flags, sortKey, ticks]);
 
-  // Add-symbol modal catalog
+  useEffect(() => {
+    if (!showAddModal || !isHubAdapter) return;
+    let cancelled = false;
+    const delayMs = addQuery.trim() ? 120 : 0;
+    const timer = setTimeout(() => {
+      setIsSearchingRemote(true);
+      kandlSymbolsApi
+        .search(addQuery, 60)
+        .then((items) => {
+          if (!cancelled) setRemoteCatalog(items);
+        })
+        .catch(() => {
+          /* ignore remote errors; local active symbols remain searchable */
+        })
+        .finally(() => {
+          if (!cancelled) setIsSearchingRemote(false);
+        });
+    }, delayMs);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [showAddModal, addQuery, isHubAdapter]);
+
+  // Add-symbol modal catalog (active feed symbols + full live cTrader catalog)
   const addCatalog = useMemo(() => {
-    const q = addQuery.trim().toLowerCase();
-    const all = activeFeedSymbols.filter(
-      (s) =>
-        !q ||
-        s.name.toLowerCase().includes(q) ||
-        (s.displayName && s.displayName.toLowerCase().includes(q)) ||
-        (s.category && s.category.toLowerCase().includes(q)),
-    );
-    return all;
-  }, [activeFeedSymbols, addQuery]);
+    const merged = new Map<
+      string,
+      WatchlistSymbolMeta & { subscribed?: boolean; description?: string }
+    >();
+    for (const s of activeFeedSymbols) {
+      merged.set(s.name.toUpperCase(), { ...s, subscribed: true });
+    }
+    for (const c of remoteCatalog) {
+      const key = c.name.toUpperCase();
+      if (merged.has(key)) continue;
+      merged.set(key, {
+        id: c.id || key,
+        name: key,
+        displayName: c.displayName,
+        category: c.category,
+        description: c.description,
+        subscribed: c.subscribed,
+      });
+    }
+    return Array.from(merged.values())
+      .filter((s) => matchesPairSearch(s, addQuery))
+      .sort((a, b) => {
+        const ra = rankPairSearch(a, addQuery);
+        const rb = rankPairSearch(b, addQuery);
+        if (ra !== rb) return ra - rb;
+        return a.name.localeCompare(b.name);
+      });
+  }, [activeFeedSymbols, remoteCatalog, addQuery]);
 
   const cycleNameSort = () => {
     setSortKey((prev) =>
@@ -1040,19 +1106,22 @@ function GenericWatchlistPanel({
                 <Search className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
                 <input
                   autoFocus
-                  placeholder="Search instruments or type custom symbol (e.g. XAUUSD)..."
+                  placeholder="Search pair or name (XAUUSD, Gold, EUR/JPY, US500)..."
                   value={addQuery}
                   onChange={(e) => setAddQuery(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === "Escape") setShowAddModal(false);
                     if (e.key === "Enter" && addQuery.trim()) {
                       const exact = addCatalog[0];
-                      handleAddSymbolToWatchlist(exact ? exact.name : addQuery);
+                      void handleAddSymbolToWatchlist(exact ? exact.name : addQuery);
                       setAddQuery("");
                     }
                   }}
-                  className="w-full rounded-md border border-border bg-background pl-8 pr-3 py-1.5 text-xs focus:border-primary focus:outline-none"
+                  className="w-full rounded-md border border-border bg-background pl-8 pr-8 py-1.5 text-xs focus:border-primary focus:outline-none"
                 />
+                {isSearchingRemote && (
+                  <Loader2 className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 animate-spin text-muted-foreground" />
+                )}
               </div>
               {addQuery.trim() &&
                 !addCatalog.some(
@@ -1061,7 +1130,7 @@ function GenericWatchlistPanel({
                   <button
                     type="button"
                     onClick={() => {
-                      handleAddSymbolToWatchlist(addQuery);
+                      void handleAddSymbolToWatchlist(addQuery);
                       setAddQuery("");
                     }}
                     className="shrink-0 rounded-md bg-primary px-2.5 py-1.5 text-xs font-medium text-primary-foreground hover:bg-primary/90"
@@ -1073,31 +1142,46 @@ function GenericWatchlistPanel({
             <div className="flex-1 overflow-y-auto divide-y divide-border/40">
               {addCatalog.map((s) => {
                 const inList = watchlistSymbolSet.has(s.name);
+                const isAddingThis = subscribingAddSym === s.name.toUpperCase();
                 return (
                   <button
                     key={s.id || s.name}
                     type="button"
+                    disabled={Boolean(subscribingAddSym)}
                     onClick={() => {
                       if (inList) handleRemoveSymbolFromWatchlist(s.name);
-                      else handleAddSymbolToWatchlist(s.name);
+                      else void handleAddSymbolToWatchlist(s.name);
                     }}
                     className="flex w-full items-center justify-between px-4 py-2 text-left text-xs hover:bg-secondary/70 transition-colors"
                   >
-                    <div className="min-w-0">
-                      <div className="font-semibold text-foreground">{s.name}</div>
-                      <div className="text-[10px] text-muted-foreground">
+                    <div className="min-w-0 pr-2">
+                      <div className="flex items-center gap-2">
+                        <span className="font-semibold text-foreground">{s.name}</span>
+                        {s.category && (
+                          <span className="text-[9px] uppercase tracking-wider px-1.5 py-0.5 rounded bg-secondary text-muted-foreground">
+                            {s.category}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[10px] text-muted-foreground truncate">
                         {s.displayName || s.category || "Instrument"}
                       </div>
                     </div>
                     <span
                       className={cn(
-                        "flex h-6 w-6 items-center justify-center rounded-full border transition-colors",
+                        "flex h-6 w-6 shrink-0 items-center justify-center rounded-full border transition-colors",
                         inList
                           ? "border-primary bg-primary/15 text-primary"
                           : "border-border text-muted-foreground hover:border-foreground hover:text-foreground",
                       )}
                     >
-                      {inList ? <Check className="h-3.5 w-3.5" /> : <Plus className="h-3.5 w-3.5" />}
+                      {isAddingThis ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
+                      ) : inList ? (
+                        <Check className="h-3.5 w-3.5" />
+                      ) : (
+                        <Plus className="h-3.5 w-3.5" />
+                      )}
                     </span>
                   </button>
                 );

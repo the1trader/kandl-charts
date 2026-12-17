@@ -24,6 +24,10 @@ export interface HubConfig {
   ctrader: CTraderConfig;
   simFallback: boolean;
   symbols: string[];
+  /** Enable free Binance Spot public market data feed for 24/7 crypto pairs. */
+  binanceCryptoEnabled: boolean;
+  /** Default Binance Spot USDT pairs subscribed on boot. */
+  cryptoSymbols: string[];
   dataDir: string;
   webDistDir: string;
   /** Directory the MT5 EA publishes kandl_*.txt/csv files into (MQL5/Files). */
@@ -44,8 +48,12 @@ export interface HubConfig {
   /** Browser tick/candle coalescing window in ms (0 = every tick). */
   fanoutCoalesceMs: number;
   telegramBotToken: string;
+  telegramBotUsername: string;
   telegramChatId: string;
   telegramCooldownSec: number;
+  telegramPollEnabled: boolean;
+  /** Admin user IDs allowed to send Telegram broadcasts (parsed from ADMIN_USERS). */
+  adminUsers: Set<string>;
   /** Default subscription tier for users not listed in `userTiers`. */
   defaultPlanTier?: PlanTier;
   /** Optional per-user tier map parsed from `USER_TIERS=user1:pro,user2:premium`. */
@@ -137,8 +145,23 @@ export function loadConfig(): HubConfig {
       "XAGUSD",
       "EURUSD",
       "GBPUSD",
+      "USDJPY",
       "EURJPY",
       "GBPJPY",
+      "AUDUSD",
+      "USTECH100",
+      "US500",
+      "US30",
+      "XTIUSD",
+    ]),
+    binanceCryptoEnabled: process.env.BINANCE_CRYPTO_ENABLED !== "0",
+    cryptoSymbols: parseList(process.env.CRYPTO_SYMBOLS, [
+      "BTCUSDT",
+      "ETHUSDT",
+      "SOLUSDT",
+      "BNBUSDT",
+      "XRPUSDT",
+      "DOGEUSDT",
     ]),
     dataDir,
     webDistDir: path.join(repoRoot, "apps", "web", "dist"),
@@ -157,8 +180,19 @@ export function loadConfig(): HubConfig {
     allowOpenAccess: process.env.ALLOW_OPEN_ACCESS === "1",
     fanoutCoalesceMs: Math.max(0, Number(process.env.FANOUT_COALESCE_MS ?? 100) || 0),
     telegramBotToken: process.env.TELEGRAM_BOT_TOKEN?.trim() || "",
+    telegramBotUsername: (process.env.TELEGRAM_BOT_USERNAME?.trim() || "kandlchartsbot").replace(/^@/, ""),
     telegramChatId: process.env.TELEGRAM_CHAT_ID?.trim() || "",
     telegramCooldownSec: Math.max(5, Number(process.env.TELEGRAM_COOLDOWN_SEC || 60)),
+    telegramPollEnabled:
+      process.env.TELEGRAM_POLL_ENABLED !== undefined
+        ? process.env.TELEGRAM_POLL_ENABLED === "1" || process.env.TELEGRAM_POLL_ENABLED === "true"
+        : Boolean(process.env.TELEGRAM_BOT_TOKEN?.trim()) && process.env.NODE_ENV !== "test",
+    adminUsers: new Set(
+      (process.env.ADMIN_USERS?.trim() || "owner,thomas")
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean),
+    ),
     defaultPlanTier: normalizePlanTier(process.env.DEFAULT_PLAN_TIER),
     userTiers: (() => {
       const map: Record<string, PlanTier> = {};

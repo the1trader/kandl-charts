@@ -3,8 +3,13 @@ import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { WebSocketServer } from "ws";
+import type { CatalogSymbolItem, SubscribedSymbolMeta } from "./bridge/ctraderBridge.ts";
 import type { HubConfig } from "./config.ts";
-import type { InstrumentRegistry } from "./instruments.ts";
+import {
+  matchesSymbolSearch,
+  rankSymbolSearch,
+  type InstrumentRegistry,
+} from "./instruments.ts";
 import type { AlertEngine } from "./services/alertEngine.ts";
 import { AuthError, AuthService, isSessionToken, type PublicUser } from "./services/auth.ts";
 import { BarAggregator, TIMEFRAMES, type Timeframe } from "./services/barAggregator.ts";
@@ -18,6 +23,7 @@ import {
   type FanoutBus,
   type FeedSource,
 } from "./services/fanoutBus.ts";
+import { TelegramBotService, type BroadcastTargetTier } from "./services/telegramBot.ts";
 import type { SqliteStore } from "./store/sqliteStore.ts";
 
 const TF_SET = new Set<string>(TIMEFRAMES);
@@ -42,8 +48,12 @@ export interface FeedStatusProvider {
     lastTickAt: number | null;
     lastHeartbeatAt: number | null;
   };
-  /** Ask MT5 for more history. No-op for transports without a request channel. */
+  /** Ask MT5/cTrader for more history. No-op for transports without a request channel. */
   requestHistory(symbol: string, tf: Timeframe, count?: number, toSec?: number): boolean;
+  /** Optional broker catalog search (implemented by cTrader adapter). */
+  searchCatalog?(query: string, limit?: number): CatalogSymbolItem[];
+  /** Optional on-demand symbol subscription (implemented by cTrader adapter). */
+  subscribeSymbol?(symbol: string, priorityTf?: Timeframe): Promise<SubscribedSymbolMeta | null>;
 }
 
 export interface HubServerDeps {
@@ -53,6 +63,7 @@ export interface HubServerDeps {
   aggregator: BarAggregator;
   bus: FanoutBus;
   alerts: AlertEngine;
+  telegramBot?: TelegramBotService;
   bridge: FeedStatusProvider;
   getFeedSource: () => FeedSource;
   onRemoteIngest?: (payload: RemoteIngestPayload) => void;
@@ -96,9 +107,29 @@ export interface ResolvedIdentity {
   sessionExpiresAt?: number;
 }
 
+/**
+ * Check whether an Origin header matches the configured allowlist.
+ * Supports exact origins AND safe single-label host wildcards such as
+ * `https://kandl-charts-*-thomas108s-projects.vercel.app` where `*` only
+ * matches `[A-Za-z0-9-]+` (never dots, slashes, or scheme changes).
+ */
+export function isOriginAllowed(origin: string, allowedOrigins: readonly string[]): boolean {
+  if (!origin) return false;
+  for (const pattern of allowedOrigins) {
+    if (pattern === origin) return true;
+    if (!pattern.includes("*")) continue;
+    const escaped = pattern
+      .replace(/[.+?^${}()|[\]\\]/g, "\\$&")
+      .replace(/\*/g, "[A-Za-z0-9-]+");
+    if (new RegExp(`^${escaped}$`).test(origin)) return true;
+  }
+  return false;
+}
+
 export function createHubServer(deps: HubServerDeps) {
   const { config, registry, store, aggregator, bus, alerts, bridge, getFeedSource, onRemoteIngest } = deps;
   const auth = new AuthService(store);
+  const telegramBot = deps.telegramBot ?? new TelegramBotService(store, config);
 
   const resolveIdentity = (req: http.IncomingMessage, url: URL): ResolvedIdentity | null => {
     const authHeader = req.headers.authorization;
@@ -193,7 +224,7 @@ export function createHubServer(deps: HubServerDeps) {
 
     const originHeader = req.headers.origin;
     if (config.allowedOrigins.length > 0) {
-      if (originHeader && config.allowedOrigins.includes(originHeader)) {
+      if (originHeader && isOriginAllowed(originHeader, config.allowedOrigins)) {
         res.setHeader("Access-Control-Allow-Origin", originHeader);
         res.setHeader("Vary", "Origin");
       }
@@ -226,7 +257,8 @@ export function createHubServer(deps: HubServerDeps) {
         lastHeartbeatAt: bridgeStatus.lastHeartbeatAt,
         subscribers: bus.count(),
         symbols: symbolNames,
-        telegramConfigured: Boolean(config.telegramBotToken && config.telegramChatId),
+        telegramConfigured: Boolean(config.telegramBotToken),
+        telegramBotUsername: telegramBot.getBotUsername(),
         lastTickAgeMs: tickHealth.lastTickAgeMs,
         staleCount: tickHealth.staleCount,
         totalSymbols: tickHealth.totalSymbols,
@@ -344,6 +376,89 @@ export function createHubServer(deps: HubServerDeps) {
 
       if (pathname === "/api/symbols" && req.method === "GET") {
         sendJson(res, 200, registry.list());
+        return;
+      }
+
+      if (pathname === "/api/symbols/search" && req.method === "GET") {
+        const q = (reqUrl.searchParams.get("q") || "").trim();
+        const limitRaw = Number(reqUrl.searchParams.get("limit") || 40);
+        const limit = Math.min(100, Math.max(1, Number.isFinite(limitRaw) ? Math.floor(limitRaw) : 40));
+
+        const merged = new Map<
+          string,
+          {
+            id: string;
+            name: string;
+            displayName: string;
+            category: string;
+            description?: string;
+            subscribed: boolean;
+          }
+        >();
+
+        for (const s of registry.list()) {
+          merged.set(s.name.toUpperCase(), {
+            id: s.id,
+            name: s.name,
+            displayName: s.displayName,
+            category: s.category,
+            subscribed: true,
+          });
+        }
+
+        const catalogMatches = bridge.searchCatalog?.(q, limit * 2) ?? [];
+        for (const item of catalogMatches) {
+          const key = item.name.toUpperCase();
+          if (merged.has(key)) continue;
+          merged.set(key, {
+            id: key,
+            name: key,
+            displayName: item.displayName,
+            category: item.category,
+            description: item.description || undefined,
+            subscribed: item.subscribed,
+          });
+        }
+
+        const results = Array.from(merged.values())
+          .filter((item) => matchesSymbolSearch(item, q))
+          .sort((a, b) => {
+            const ra = rankSymbolSearch(a, q);
+            const rb = rankSymbolSearch(b, q);
+            if (ra !== rb) return ra - rb;
+            return a.name.localeCompare(b.name);
+          })
+          .slice(0, limit);
+
+        sendJson(res, 200, results);
+        return;
+      }
+
+      if (pathname === "/api/symbols/subscribe" && req.method === "POST") {
+        const body = await readBodyJson<{ symbol?: string; timeframe?: string }>(req);
+        const rawSym = (body?.symbol || "").trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+        if (!rawSym || rawSym.length > 24) {
+          sendJson(res, 400, { error: "Invalid symbol" });
+          return;
+        }
+        const existing = registry.get(rawSym);
+        if (existing) {
+          sendJson(res, 200, existing);
+          return;
+        }
+        const rawTf = body?.timeframe && TF_SET.has(body.timeframe) ? (body.timeframe as Timeframe) : "15m";
+        if (!bridge.subscribeSymbol) {
+          sendJson(res, 404, { error: `Symbol ${rawSym} is not available on this feed` });
+          return;
+        }
+        const meta = await bridge.subscribeSymbol(rawSym, rawTf);
+        if (!meta) {
+          sendJson(res, 404, { error: `Symbol ${rawSym} not found on live market feed` });
+          return;
+        }
+        const spec = registry.addOrUpdate(meta);
+        aggregator.seedFromStore([spec.name]);
+        sendJson(res, 200, spec);
         return;
       }
 
@@ -557,8 +672,95 @@ export function createHubServer(deps: HubServerDeps) {
       }
 
       if (pathname === "/api/alerts/test" && req.method === "POST") {
-        const result = await alerts.sendTelegramTest();
+        const result = await alerts.sendTelegramTest(userId);
         sendJson(res, result.ok ? 200 : 400, result);
+        return;
+      }
+
+      // ── Per-user verified Telegram Bot linking & preferences ──
+      if (pathname === "/api/telegram/status" && req.method === "GET") {
+        sendJson(res, 200, telegramBot.getUserStatus(userId));
+        return;
+      }
+
+      if (pathname === "/api/telegram/link" && req.method === "POST") {
+        const body = await readBodyJson<{ handle?: string }>(req);
+        try {
+          const challenge = telegramBot.createLinkChallenge(userId, body?.handle);
+          sendJson(res, 200, challenge);
+        } catch (err) {
+          sendJson(res, 400, { error: err instanceof Error ? err.message : "Invalid Telegram handle or ID" });
+        }
+        return;
+      }
+
+      if (pathname === "/api/telegram/link" && req.method === "DELETE") {
+        store.expireUnusedTelegramLinkCodes(userId);
+        const unlinked = store.softUnlinkTelegram(userId);
+        sendJson(res, 200, { ok: true, unlinked });
+        return;
+      }
+
+      if (pathname === "/api/telegram/link/pending" && req.method === "DELETE") {
+        store.expireUnusedTelegramLinkCodes(userId);
+        sendJson(res, 200, telegramBot.getUserStatus(userId));
+        return;
+      }
+
+      if (pathname === "/api/telegram/preferences" && req.method === "PATCH") {
+        const body = await readBodyJson<{ alertsEnabled?: boolean; broadcastOptIn?: boolean }>(req);
+        if (!body) {
+          sendJson(res, 400, { error: "Invalid JSON body" });
+          return;
+        }
+        const updated = store.updateTelegramLinkPrefs(userId, {
+          ...(body.alertsEnabled !== undefined ? { alertsEnabled: Boolean(body.alertsEnabled) } : {}),
+          ...(body.broadcastOptIn !== undefined ? { broadcastOptIn: Boolean(body.broadcastOptIn) } : {}),
+        });
+        if (!updated) {
+          sendJson(res, 404, { error: "No verified Telegram link found for this account." });
+          return;
+        }
+        sendJson(res, 200, telegramBot.getUserStatus(userId));
+        return;
+      }
+
+      // ── Owner/Admin-only Telegram Broadcast endpoints (for promos & announcements) ──
+      if (pathname === "/api/admin/telegram/broadcast" && req.method === "POST") {
+        if (!telegramBot.isAdminUser(userId)) {
+          sendJson(res, 403, { error: "Admin permission required for broadcasts." });
+          return;
+        }
+        const body = await readBodyJson<{
+          message?: string;
+          targetTier?: BroadcastTargetTier;
+          dryRun?: boolean;
+        }>(req);
+        const message = typeof body?.message === "string" ? body.message : "";
+        const rawTier = body?.targetTier ?? "all";
+        if (!["all", "free", "pro", "premium"].includes(rawTier)) {
+          sendJson(res, 400, { error: "Invalid targetTier (expected all, free, pro, or premium)." });
+          return;
+        }
+        const result = await telegramBot.sendBroadcast({
+          senderUserId: userId,
+          message,
+          targetTier: rawTier as BroadcastTargetTier,
+          dryRun: Boolean(body?.dryRun),
+        });
+        sendJson(res, result.ok ? 200 : 400, result);
+        return;
+      }
+
+      if (pathname === "/api/admin/telegram/broadcasts" && req.method === "GET") {
+        if (!telegramBot.isAdminUser(userId)) {
+          sendJson(res, 403, { error: "Admin permission required." });
+          return;
+        }
+        sendJson(res, 200, {
+          stats: telegramBot.getSubscriberStats(),
+          history: store.listTelegramBroadcasts(30),
+        });
         return;
       }
 
@@ -628,6 +830,7 @@ export function createHubServer(deps: HubServerDeps) {
           seq: bus.currentSeq(),
           bridgeConnected: bridgeStatus.connected,
           feedSource: toPublicFeedStatus(getFeedSource()),
+          sessionAlignment: aggregator.getAlignment(),
           quotes: aggregator.getAllQuotes(),
           candles: activeCandles,
         }),

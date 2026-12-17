@@ -1,0 +1,53 @@
+# Fly.io configuration for Kandl Charts Hub + bundled Web UI
+# Cost-optimized single-node setup: 1x shared-cpu-1x (256MB RAM + 256MB swap) + 1GB volume (~$2.09/mo)
+app = 'kandl-charts'
+primary_region = 'sin'
+swap_size_mb = 256
+
+[build]
+  dockerfile = 'deploy/Dockerfile'
+
+[env]
+  NODE_ENV = 'production'
+  PORT = '3000'
+  HOST = '0.0.0.0'
+  DATA_DIR = '/data'
+  BRAND_NAME = 'Kandl'
+  FEED_MODE = 'ctrader'
+  SIM_FALLBACK = '0'
+  CANDLE_SESSION_ALIGNMENT = 'ny_close'
+  CTRADER_ENV = 'demo'
+  SYMBOLS = 'XAUUSD,XAGUSD,EURUSD,GBPUSD,USDJPY,EURJPY,GBPJPY,AUDUSD,USTECH100,US500,US30,XTIUSD'
+  BINANCE_CRYPTO_ENABLED = '1'
+  CRYPTO_SYMBOLS = 'BTCUSDT,ETHUSDT,SOLUSDT,BNBUSDT,XRPUSDT,DOGEUSDT'
+  FANOUT_COALESCE_MS = '100'
+  TELEGRAM_BOT_USERNAME = 'kandlchartsbot'
+  TELEGRAM_COOLDOWN_SEC = '60'
+  TELEGRAM_POLL_ENABLED = '1'
+  ADMIN_USERS = 'owner,thomas'
+  ALLOWED_ORIGINS = 'https://kandl-charts.vercel.app,https://kandl-charts-*-thomas108s-projects.vercel.app,https://kandl-charts.fly.dev'
+  USER_TIERS = 'thomas:premium'
+
+[mounts]
+  source = 'kandl_data'
+  destination = '/data'
+  initial_size = '1gb'
+
+[http_service]
+  internal_port = 3000
+  force_https = true
+  auto_stop_machines = 'off'
+  auto_start_machines = true
+  min_machines_running = 1
+  processes = ['app']
+
+  [[http_service.checks]]
+    grace_period = '15s'
+    interval = '30s'
+    method = 'GET'
+    timeout = '5s'
+    path = '/api/health'
+
+[[vm]]
+  size = 'shared-cpu-1x'
+  memory = '256mb'

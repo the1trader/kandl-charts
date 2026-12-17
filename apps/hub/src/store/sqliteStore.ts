@@ -60,6 +60,52 @@ export interface AlertLogEntry {
   timestamp: number;
 }
 
+export interface TelegramLinkRecord {
+  userId: string;
+  chatId: string;
+  tgUsername: string;
+  tgFirstName: string;
+  expectedHandle: string;
+  verified: boolean;
+  alertsEnabled: boolean;
+  broadcastOptIn: boolean;
+  isActive: boolean;
+  deletedAt: number | null;
+  verifiedAt: number | null;
+  updatedAt: number;
+}
+
+export interface TelegramLinkCodeRecord {
+  code: string;
+  userId: string;
+  expectedHandle: string;
+  expiresAt: number;
+  usedAt: number | null;
+  createdAt: number;
+}
+
+export interface TelegramBotUserRecord {
+  chatId: string;
+  tgUsername: string;
+  tgFirstName: string;
+  broadcastOptIn: boolean;
+  isActive: boolean;
+  deletedAt: number | null;
+  startedAt: number;
+  updatedAt: number;
+}
+
+export interface TelegramBroadcastRecord {
+  id: string;
+  senderUserId: string;
+  targetTier: "all" | "free" | "pro" | "premium";
+  message: string;
+  totalTargets: number;
+  sentCount: number;
+  failedCount: number;
+  createdAt: number;
+}
+
 export class SqliteStore {
   private readonly db: DatabaseSyncType;
 
@@ -147,6 +193,55 @@ export class SqliteStore {
         ON auth_sessions(user_id);
       CREATE INDEX IF NOT EXISTS idx_auth_sessions_expiry
         ON auth_sessions(expires_at);
+
+      CREATE TABLE IF NOT EXISTS telegram_links (
+        user_id TEXT PRIMARY KEY,
+        chat_id TEXT NOT NULL,
+        tg_username TEXT NOT NULL DEFAULT '',
+        tg_first_name TEXT NOT NULL DEFAULT '',
+        expected_handle TEXT NOT NULL DEFAULT '',
+        verified INTEGER NOT NULL DEFAULT 0,
+        alerts_enabled INTEGER NOT NULL DEFAULT 1,
+        broadcast_opt_in INTEGER NOT NULL DEFAULT 1,
+        is_active INTEGER NOT NULL DEFAULT 1,
+        deleted_at INTEGER,
+        verified_at INTEGER,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_telegram_links_chat
+        ON telegram_links(chat_id, is_active);
+
+      CREATE TABLE IF NOT EXISTS telegram_link_codes (
+        code TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        expected_handle TEXT NOT NULL DEFAULT '',
+        expires_at INTEGER NOT NULL,
+        used_at INTEGER,
+        created_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS telegram_bot_users (
+        chat_id TEXT PRIMARY KEY,
+        tg_username TEXT NOT NULL DEFAULT '',
+        tg_first_name TEXT NOT NULL DEFAULT '',
+        broadcast_opt_in INTEGER NOT NULL DEFAULT 1,
+        is_active INTEGER NOT NULL DEFAULT 1,
+        deleted_at INTEGER,
+        started_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS telegram_broadcasts (
+        id TEXT PRIMARY KEY,
+        sender_user_id TEXT NOT NULL,
+        target_tier TEXT NOT NULL DEFAULT 'all',
+        message TEXT NOT NULL,
+        total_targets INTEGER NOT NULL,
+        sent_count INTEGER NOT NULL,
+        failed_count INTEGER NOT NULL,
+        created_at INTEGER NOT NULL
+      );
     `);
 
     // Safe forward migrations for existing SQLite files
@@ -503,6 +598,291 @@ export class SqliteStore {
     return Number(res.changes);
   }
 
+  // ── Verified Telegram user bindings, bot subscribers & broadcast audit ──
+
+  createTelegramLinkCode(record: Omit<TelegramLinkCodeRecord, "usedAt">): void {
+    this.db
+      .prepare(
+        `INSERT INTO telegram_link_codes (code, user_id, expected_handle, expires_at, used_at, created_at)
+         VALUES (?, ?, ?, ?, NULL, ?)`,
+      )
+      .run(record.code, record.userId, record.expectedHandle, record.expiresAt, record.createdAt);
+  }
+
+  getTelegramLinkCode(code: string): TelegramLinkCodeRecord | null {
+    const row = this.db
+      .prepare(`SELECT * FROM telegram_link_codes WHERE code = ?`)
+      .get(code) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    return {
+      code: String(row.code),
+      userId: String(row.user_id),
+      expectedHandle: String(row.expected_handle ?? ""),
+      expiresAt: Number(row.expires_at),
+      usedAt: row.used_at != null ? Number(row.used_at) : null,
+      createdAt: Number(row.created_at),
+    };
+  }
+
+  getActiveTelegramLinkCode(userId: string): TelegramLinkCodeRecord | null {
+    const now = Date.now();
+    const row = this.db
+      .prepare(
+        `SELECT * FROM telegram_link_codes
+         WHERE user_id = ? AND used_at IS NULL AND expires_at > ?
+         ORDER BY created_at DESC
+         LIMIT 1`,
+      )
+      .get(userId, now) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    return {
+      code: String(row.code),
+      userId: String(row.user_id),
+      expectedHandle: String(row.expected_handle ?? ""),
+      expiresAt: Number(row.expires_at),
+      usedAt: row.used_at != null ? Number(row.used_at) : null,
+      createdAt: Number(row.created_at),
+    };
+  }
+
+  expireUnusedTelegramLinkCodes(userId: string): void {
+    this.db
+      .prepare(
+        `UPDATE telegram_link_codes SET used_at = ? WHERE user_id = ? AND used_at IS NULL`,
+      )
+      .run(Date.now(), userId);
+  }
+
+  markTelegramLinkCodeUsed(code: string): void {
+    this.db
+      .prepare(`UPDATE telegram_link_codes SET used_at = ? WHERE code = ?`)
+      .run(Date.now(), code);
+  }
+
+  upsertVerifiedTelegramLink(input: {
+    userId: string;
+    chatId: string;
+    tgUsername: string;
+    tgFirstName: string;
+    expectedHandle: string;
+  }): TelegramLinkRecord {
+    const now = Date.now();
+    // Ensure a Telegram chat_id belongs to only one active Kandl account (soft-deactivate prior binding)
+    this.db
+      .prepare(
+        `UPDATE telegram_links
+         SET is_active = 0, deleted_at = ?, updated_at = ?
+         WHERE chat_id = ? AND user_id != ? AND is_active = 1`,
+      )
+      .run(now, now, input.chatId, input.userId);
+
+    this.db
+      .prepare(
+        `INSERT INTO telegram_links (
+           user_id, chat_id, tg_username, tg_first_name, expected_handle,
+           verified, alerts_enabled, broadcast_opt_in, is_active, deleted_at, verified_at, updated_at
+         )
+         VALUES (?, ?, ?, ?, ?, 1, 1, 1, 1, NULL, ?, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           chat_id = excluded.chat_id,
+           tg_username = excluded.tg_username,
+           tg_first_name = excluded.tg_first_name,
+           expected_handle = excluded.expected_handle,
+           verified = 1,
+           alerts_enabled = 1,
+           broadcast_opt_in = 1,
+           is_active = 1,
+           deleted_at = NULL,
+           verified_at = excluded.verified_at,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        input.userId,
+        input.chatId,
+        input.tgUsername.toLowerCase().replace(/^@/, ""),
+        input.tgFirstName,
+        input.expectedHandle,
+        now,
+        now,
+      );
+
+    this.upsertTelegramBotUser({
+      chatId: input.chatId,
+      tgUsername: input.tgUsername,
+      tgFirstName: input.tgFirstName,
+    });
+
+    return this.getTelegramLink(input.userId)!;
+  }
+
+  getTelegramLink(userId: string): TelegramLinkRecord | null {
+    const row = this.db
+      .prepare(`SELECT * FROM telegram_links WHERE user_id = ? AND is_active = 1`)
+      .get(userId) as Record<string, unknown> | undefined;
+    return row ? mapTelegramLinkRow(row) : null;
+  }
+
+  getTelegramLinkByChatId(chatId: string): TelegramLinkRecord | null {
+    const row = this.db
+      .prepare(`SELECT * FROM telegram_links WHERE chat_id = ? AND is_active = 1`)
+      .get(chatId) as Record<string, unknown> | undefined;
+    return row ? mapTelegramLinkRow(row) : null;
+  }
+
+  updateTelegramLinkPrefs(
+    userId: string,
+    patch: { alertsEnabled?: boolean; broadcastOptIn?: boolean },
+  ): TelegramLinkRecord | null {
+    const cur = this.getTelegramLink(userId);
+    if (!cur) return null;
+    const alertsEnabled = patch.alertsEnabled ?? cur.alertsEnabled;
+    const broadcastOptIn = patch.broadcastOptIn ?? cur.broadcastOptIn;
+    const now = Date.now();
+    this.db
+      .prepare(
+        `UPDATE telegram_links
+         SET alerts_enabled = ?, broadcast_opt_in = ?, updated_at = ?
+         WHERE user_id = ? AND is_active = 1`,
+      )
+      .run(alertsEnabled ? 1 : 0, broadcastOptIn ? 1 : 0, now, userId);
+
+    if (patch.broadcastOptIn !== undefined) {
+      this.db
+        .prepare(
+          `UPDATE telegram_bot_users
+           SET broadcast_opt_in = ?, updated_at = ?
+           WHERE chat_id = ?`,
+        )
+        .run(broadcastOptIn ? 1 : 0, now, cur.chatId);
+    }
+    return this.getTelegramLink(userId);
+  }
+
+  softUnlinkTelegram(userId: string): boolean {
+    const now = Date.now();
+    const res = this.db
+      .prepare(
+        `UPDATE telegram_links
+         SET is_active = 0, alerts_enabled = 0, deleted_at = ?, updated_at = ?
+         WHERE user_id = ? AND is_active = 1`,
+      )
+      .run(now, now, userId);
+    return res.changes > 0;
+  }
+
+  softDeactivateTelegramChat(chatId: string): void {
+    const now = Date.now();
+    this.db
+      .prepare(
+        `UPDATE telegram_links
+         SET is_active = 0, alerts_enabled = 0, broadcast_opt_in = 0, deleted_at = ?, updated_at = ?
+         WHERE chat_id = ? AND is_active = 1`,
+      )
+      .run(now, now, chatId);
+    this.db
+      .prepare(
+        `UPDATE telegram_bot_users
+         SET is_active = 0, broadcast_opt_in = 0, deleted_at = ?, updated_at = ?
+         WHERE chat_id = ? AND is_active = 1`,
+      )
+      .run(now, now, chatId);
+  }
+
+  upsertTelegramBotUser(input: {
+    chatId: string;
+    tgUsername: string;
+    tgFirstName: string;
+  }): void {
+    const now = Date.now();
+    this.db
+      .prepare(
+        `INSERT INTO telegram_bot_users (
+           chat_id, tg_username, tg_first_name, broadcast_opt_in, is_active, deleted_at, started_at, updated_at
+         )
+         VALUES (?, ?, ?, 1, 1, NULL, ?, ?)
+         ON CONFLICT(chat_id) DO UPDATE SET
+           tg_username = excluded.tg_username,
+           tg_first_name = excluded.tg_first_name,
+           is_active = 1,
+           deleted_at = NULL,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        input.chatId,
+        input.tgUsername.toLowerCase().replace(/^@/, ""),
+        input.tgFirstName,
+        now,
+        now,
+      );
+  }
+
+  setTelegramBotUserBroadcastOptIn(chatId: string, optIn: boolean): void {
+    const now = Date.now();
+    this.db
+      .prepare(`UPDATE telegram_bot_users SET broadcast_opt_in = ?, updated_at = ? WHERE chat_id = ?`)
+      .run(optIn ? 1 : 0, now, chatId);
+    this.db
+      .prepare(`UPDATE telegram_links SET broadcast_opt_in = ?, updated_at = ? WHERE chat_id = ? AND is_active = 1`)
+      .run(optIn ? 1 : 0, now, chatId);
+  }
+
+  listActiveVerifiedTelegramLinks(): TelegramLinkRecord[] {
+    const rows = this.db
+      .prepare(`SELECT * FROM telegram_links WHERE verified = 1 AND is_active = 1`)
+      .all() as Array<Record<string, unknown>>;
+    return rows.map(mapTelegramLinkRow);
+  }
+
+  listActiveBroadcastBotUsers(): TelegramBotUserRecord[] {
+    const rows = this.db
+      .prepare(`SELECT * FROM telegram_bot_users WHERE is_active = 1 AND broadcast_opt_in = 1`)
+      .all() as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      chatId: String(r.chat_id),
+      tgUsername: String(r.tg_username ?? ""),
+      tgFirstName: String(r.tg_first_name ?? ""),
+      broadcastOptIn: Number(r.broadcast_opt_in) === 1,
+      isActive: Number(r.is_active) === 1,
+      deletedAt: r.deleted_at != null ? Number(r.deleted_at) : null,
+      startedAt: Number(r.started_at),
+      updatedAt: Number(r.updated_at),
+    }));
+  }
+
+  recordTelegramBroadcast(rec: TelegramBroadcastRecord): void {
+    this.db
+      .prepare(
+        `INSERT INTO telegram_broadcasts (id, sender_user_id, target_tier, message, total_targets, sent_count, failed_count, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        rec.id,
+        rec.senderUserId,
+        rec.targetTier,
+        rec.message,
+        rec.totalTargets,
+        rec.sentCount,
+        rec.failedCount,
+        rec.createdAt,
+      );
+  }
+
+  listTelegramBroadcasts(limit = 30): TelegramBroadcastRecord[] {
+    const rows = this.db
+      .prepare(`SELECT * FROM telegram_broadcasts ORDER BY created_at DESC LIMIT ?`)
+      .all(Math.min(100, Math.max(1, limit))) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      id: String(r.id),
+      senderUserId: String(r.sender_user_id),
+      targetTier: String(r.target_tier) as TelegramBroadcastRecord["targetTier"],
+      message: String(r.message),
+      totalTargets: Number(r.total_targets),
+      sentCount: Number(r.sent_count),
+      failedCount: Number(r.failed_count),
+      createdAt: Number(r.created_at),
+    }));
+  }
+
   close(): void {
     this.db.close();
   }
@@ -515,6 +895,23 @@ function mapUserRow(r: Record<string, unknown>): StoredUser {
     name: String(r.name ?? ""),
     passwordHash: String(r.password_hash),
     createdAt: Number(r.created_at ?? 0),
+  };
+}
+
+function mapTelegramLinkRow(r: Record<string, unknown>): TelegramLinkRecord {
+  return {
+    userId: String(r.user_id),
+    chatId: String(r.chat_id),
+    tgUsername: String(r.tg_username ?? ""),
+    tgFirstName: String(r.tg_first_name ?? ""),
+    expectedHandle: String(r.expected_handle ?? ""),
+    verified: Number(r.verified) === 1,
+    alertsEnabled: Number(r.alerts_enabled) === 1,
+    broadcastOptIn: Number(r.broadcast_opt_in) === 1,
+    isActive: Number(r.is_active) === 1,
+    deletedAt: r.deleted_at != null ? Number(r.deleted_at) : null,
+    verifiedAt: r.verified_at != null ? Number(r.verified_at) : null,
+    updatedAt: Number(r.updated_at),
   };
 }
 

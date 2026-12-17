@@ -43,8 +43,13 @@ function makeConfig(dataDir: string, overrides?: Partial<HubConfig>): HubConfig 
     allowOpenAccess: false,
     fanoutCoalesceMs: 0,
     telegramBotToken: "",
+    telegramBotUsername: "kandlchartsbot",
     telegramChatId: "",
     telegramCooldownSec: 60,
+    binanceCryptoEnabled: false,
+    cryptoSymbols: [],
+    telegramPollEnabled: false,
+    adminUsers: new Set(["owner", "thomas"]),
     ...overrides,
   };
 }

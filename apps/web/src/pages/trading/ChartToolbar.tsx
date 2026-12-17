@@ -26,6 +26,7 @@ import {
   Layers,
   Layers3,
   LineChart,
+  Loader2,
   type LucideIcon,
   Magnet,
   Maximize2,
@@ -41,6 +42,7 @@ import {
   Repeat,
   Ruler,
   Search,
+  Send,
   Settings,
   SlidersHorizontal,
   Spline,
@@ -55,9 +57,16 @@ import {
   X,
 } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { getHubFeedStatus, subscribeHubFeedStatus } from "../../adapter/kandl-hub.ts";
+import {
+  getHubFeedStatus,
+  kandlSymbolsApi,
+  subscribeHubFeedStatus,
+  type HubSymbolSearchItem,
+} from "../../adapter/kandl-hub.ts";
+import { getAdapter, hasAdapter } from "../../adapter/registry.ts";
 import { KandlMark } from "../../components/KandlLogo.tsx";
 import { useAuthGate } from "../../auth/index.ts";
+import { useTelegramAccount } from "../../hooks/useTelegramAccount.ts";
 import {
   type ChartStyle,
   updateChartPreferences,
@@ -65,7 +74,9 @@ import {
 } from "../../hooks/useChartPreferences.ts";
 import { INDICATOR_REGISTRY, type IndicatorType } from "../../lib/indicators.ts";
 import { safeStorage } from "../../lib/safe-storage.ts";
+import { matchesPairSearch, rankPairSearch } from "../../lib/symbolSearch.ts";
 import { cn, formatNumber } from "../../lib/utils.ts";
+import { useTradingStore } from "../../services/store.tsx";
 import { toast } from "../../services/toast.ts";
 import { loadCustomSymbols } from "./watchlistStore.ts";
 import {
@@ -140,6 +151,7 @@ export interface ChartToolbarProps {
   onUndoDrawing?: () => void;
   onRedoDrawing?: () => void;
   onOpenCreateAlert?: () => void;
+  onOpenTelegramAlerts?: () => void;
   onOpenShortcuts?: () => void;
   isDark?: boolean;
 }
@@ -180,34 +192,37 @@ export function ChartToolbar({
   onUndoDrawing,
   onRedoDrawing,
   onOpenCreateAlert,
+  onOpenTelegramAlerts,
   onOpenShortcuts,
   isDark = true,
 }: ChartToolbarProps) {
   const [showSymbolSearch, setShowSymbolSearch] = useState(false);
   const [symbolFilter, setSymbolFilter] = useState("");
+  const [searchCat, setSearchCat] = useState<"ALL" | "FOREX" | "METALS" | "INDICES" | "CRYPTO">("ALL");
+  const [catalogResults, setCatalogResults] = useState<HubSymbolSearchItem[]>([]);
+  const [isSearchingCatalog, setIsSearchingCatalog] = useState(false);
+  const [subscribingSymbol, setSubscribingSymbol] = useState<string | null>(null);
   const [activeSearchIdx, setActiveSearchIdx] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const symbolMenuRef = useRef<HTMLDivElement>(null);
   const symbolInputRef = useRef<HTMLInputElement>(null);
+  const symbolHadInputKeyRef = useRef(true);
   const indicatorMenuRef = useRef<HTMLDivElement>(null);
   const feedStatus = useSyncExternalStore(subscribeHubFeedStatus, getHubFeedStatus);
   const chartPrefs = useChartPreferences();
+  const isHubAdapter = hasAdapter() && getAdapter().name === "kandl-hub";
+  const tgAccount = useTelegramAccount();
 
   useEffect(() => {
     const onOpenSearch = (ev: Event) => {
       const detail = (ev as CustomEvent<{ initialQuery?: string }>).detail;
       const initial = typeof detail?.initialQuery === "string" ? detail.initialQuery : "";
+      // When opened via typing a letter on the chart, ignore any stray char/input event
+      // from that opening keystroke until a fresh keydown fires inside the search input.
+      symbolHadInputKeyRef.current = initial.length === 0;
       setSymbolFilter(initial);
       setActiveSearchIdx(0);
       setShowSymbolSearch(true);
-      window.requestAnimationFrame(() => {
-        const input = symbolInputRef.current;
-        if (input) {
-          input.focus();
-          const len = input.value.length;
-          input.setSelectionRange(len, len);
-        }
-      });
     };
     const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
     window.addEventListener("kandl:open-symbol-search", onOpenSearch);
@@ -220,13 +235,21 @@ export function ChartToolbar({
 
   useEffect(() => {
     if (!showSymbolSearch) return;
+    const input = symbolInputRef.current;
+    if (input) {
+      input.focus();
+      const len = input.value.length;
+      input.setSelectionRange(len, len);
+    }
     const onDown = (e: MouseEvent) => {
       if (symbolMenuRef.current && !symbolMenuRef.current.contains(e.target as Node)) {
         setShowSymbolSearch(false);
       }
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setShowSymbolSearch(false);
+      if (e.key === "Escape") {
+        setShowSymbolSearch(false);
+      }
     };
     document.addEventListener("mousedown", onDown);
     document.addEventListener("keydown", onKey);
@@ -235,6 +258,30 @@ export function ChartToolbar({
       document.removeEventListener("keydown", onKey);
     };
   }, [showSymbolSearch]);
+
+  useEffect(() => {
+    if (!showSymbolSearch || !isHubAdapter) return;
+    let cancelled = false;
+    const delayMs = symbolFilter.trim() ? 120 : 0;
+    const timer = setTimeout(() => {
+      setIsSearchingCatalog(true);
+      kandlSymbolsApi
+        .search(symbolFilter, 60)
+        .then((items) => {
+          if (!cancelled) setCatalogResults(items);
+        })
+        .catch(() => {
+          /* keep local symbols visible even if catalog query fails */
+        })
+        .finally(() => {
+          if (!cancelled) setIsSearchingCatalog(false);
+        });
+    }, delayMs);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [showSymbolSearch, symbolFilter, isHubAdapter]);
 
   useEffect(() => {
     if (!showIndicatorMenu) return;
@@ -262,37 +309,97 @@ export function ChartToolbar({
     }
   };
 
+  const activeSymbolSet = new Set(symbols.map((s) => s.name.toUpperCase()));
+
   const allSearchSymbols = (() => {
-    const existing = new Set(symbols.map((s) => s.name.toUpperCase()));
-    const extras = loadCustomSymbols()
-      .filter((name) => !existing.has(name.toUpperCase()))
-      .map((name) => ({
-        id: name,
-        name,
-        displayName: name,
+    const merged = new Map<
+      string,
+      {
+        id: string;
+        name: string;
+        displayName?: string;
+        category?: string;
+        assetClass?: string;
+        description?: string;
+        subscribed: boolean;
+      }
+    >();
+    for (const s of symbols) {
+      merged.set(s.name.toUpperCase(), {
+        id: s.id || s.name,
+        name: s.name,
+        displayName: s.displayName ?? undefined,
+        category: s.category || s.assetClass,
+        assetClass: s.assetClass,
+        subscribed: true,
+      });
+    }
+    for (const c of catalogResults) {
+      const key = c.name.toUpperCase();
+      if (merged.has(key)) continue;
+      merged.set(key, {
+        id: c.id || key,
+        name: key,
+        displayName: c.displayName,
+        category: c.category,
+        description: c.description,
+        subscribed: c.subscribed,
+      });
+    }
+    for (const name of loadCustomSymbols()) {
+      const key = name.toUpperCase();
+      if (merged.has(key)) continue;
+      merged.set(key, {
+        id: key,
+        name: key,
+        displayName: key,
         category: "Custom",
         assetClass: "Custom",
-      }));
-    return [...symbols, ...extras];
+        subscribed: activeSymbolSet.has(key),
+      });
+    }
+    return Array.from(merged.values());
   })();
 
-  const qLower = symbolFilter.trim().toLowerCase();
   const filteredSymbols = allSearchSymbols
-    .filter(
-      (s) =>
-        !qLower ||
-        s.name.toLowerCase().includes(qLower) ||
-        (s.category || "").toLowerCase().includes(qLower) ||
-        (s.displayName || "").toLowerCase().includes(qLower),
-    )
+    .filter((s) => {
+      if (searchCat !== "ALL" && (s.category || "").toUpperCase() !== searchCat) return false;
+      return matchesPairSearch(s, symbolFilter);
+    })
     .sort((a, b) => {
-      if (!qLower) return 0;
-      const aStarts = a.name.toLowerCase().startsWith(qLower) ? 0 : 1;
-      const bStarts = b.name.toLowerCase().startsWith(qLower) ? 0 : 1;
-      return aStarts - bStarts;
+      const ra = rankPairSearch(a, symbolFilter);
+      const rb = rankPairSearch(b, symbolFilter);
+      if (ra !== rb) return ra - rb;
+      return a.name.localeCompare(b.name);
     });
   const clampedSearchIdx =
     filteredSymbols.length > 0 ? Math.min(activeSearchIdx, filteredSymbols.length - 1) : 0;
+
+  const handleSelectSearchSymbol = async (item: { name: string; subscribed?: boolean }) => {
+    const upper = item.name.toUpperCase();
+    if (!isHubAdapter || activeSymbolSet.has(upper) || item.subscribed) {
+      onSymbolChange(item.name);
+      setShowSymbolSearch(false);
+      setSymbolFilter("");
+      return;
+    }
+    if (subscribingSymbol) return;
+    setSubscribingSymbol(upper);
+    try {
+      const spec = await kandlSymbolsApi.subscribe(upper, timeframe);
+      useTradingStore.getState().upsertSymbol(spec);
+      onSymbolChange(spec.name);
+      setShowSymbolSearch(false);
+      setSymbolFilter("");
+    } catch (err) {
+      toast.error(
+        "Symbol unavailable",
+        err instanceof Error ? err.message : `Could not load ${upper}`,
+      );
+    } finally {
+      setSubscribingSymbol(null);
+    }
+  };
 
   // Spread in standard trader pips via shared precision helper.
   const pipDigits = getPipDigits(symbolInfo, selectedSymbol);
@@ -373,11 +480,14 @@ export function ChartToolbar({
                   <Search className="h-4 w-4 text-muted-foreground shrink-0" />
                   <input
                     autoFocus
-                    placeholder="Search symbols..."
+                    placeholder="Search pairs (XAUUSD, Gold, EUR/JPY, US500)..."
                     value={symbolFilter}
                     onChange={(e) => setSymbolFilter(e.target.value)}
                     className="flex-1 bg-transparent text-base outline-none"
                   />
+                  {isSearchingCatalog && (
+                    <Loader2 className="h-4 w-4 animate-spin text-muted-foreground shrink-0" />
+                  )}
                   <button
                     onClick={() => {
                       setShowSymbolSearch(false);
@@ -388,36 +498,69 @@ export function ChartToolbar({
                     <X className="h-4 w-4" />
                   </button>
                 </div>
+                <div className="flex items-center gap-1 px-3 py-1.5 border-b border-border overflow-x-auto no-scrollbar">
+                  {(["ALL", "FOREX", "METALS", "INDICES", "CRYPTO"] as const).map((cat) => (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => {
+                        setSearchCat(cat);
+                        setActiveSearchIdx(0);
+                      }}
+                      className={cn(
+                        "px-2 py-0.5 rounded text-[11px] font-medium transition-colors shrink-0",
+                        searchCat === cat
+                          ? "bg-primary/20 text-primary"
+                          : "text-muted-foreground hover:bg-secondary hover:text-foreground",
+                      )}
+                    >
+                      {cat === "ALL" ? "All" : cat === "FOREX" ? "FX" : cat[0] + cat.slice(1).toLowerCase()}
+                    </button>
+                  ))}
+                </div>
                 <div className="flex-1 overflow-y-auto overscroll-contain">
                   {filteredSymbols.length === 0 ? (
                     <div className="px-4 py-8 text-center text-sm text-muted-foreground">
-                      No symbols match &ldquo;{symbolFilter}&rdquo;
+                      {isSearchingCatalog
+                        ? "Searching live catalog…"
+                        : <>No symbols match &ldquo;{symbolFilter}&rdquo;</>}
                     </div>
                   ) : (
-                    filteredSymbols.map((s) => (
-                      <button
-                        key={s.id || s.name}
-                        onClick={() => {
-                          onSymbolChange(s.name);
-                          setShowSymbolSearch(false);
-                          setSymbolFilter("");
-                        }}
-                        className={cn(
-                          "w-full flex items-center justify-between px-4 py-3 text-base hover:bg-secondary border-b border-border/40 active:bg-secondary",
-                          s.name === selectedSymbol && "bg-secondary",
-                        )}
-                      >
-                        <div className="flex flex-col items-start">
-                          <span className="font-semibold">{s.name}</span>
-                          {s.displayName && s.displayName !== s.name && (
-                            <span className="text-xs text-muted-foreground">{s.displayName}</span>
+                    filteredSymbols.map((s) => {
+                      const isLoadingThis = subscribingSymbol === s.name.toUpperCase();
+                      return (
+                        <button
+                          key={s.id || s.name}
+                          disabled={Boolean(subscribingSymbol)}
+                          onClick={() => void handleSelectSearchSymbol(s)}
+                          className={cn(
+                            "w-full flex items-center justify-between px-4 py-3 text-base hover:bg-secondary border-b border-border/40 active:bg-secondary",
+                            s.name === selectedSymbol && "bg-secondary",
                           )}
-                        </div>
-                        <span className="text-muted-foreground text-xs uppercase tracking-wide">
-                          {s.category || s.assetClass}
-                        </span>
-                      </button>
-                    ))
+                        >
+                          <div className="flex flex-col items-start min-w-0 pr-2">
+                            <span className="font-semibold">{s.name}</span>
+                            {s.displayName && s.displayName !== s.name && (
+                              <span className="text-xs text-muted-foreground truncate max-w-[220px]">
+                                {s.displayName}
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-2 shrink-0">
+                            {isLoadingThis ? (
+                              <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
+                            ) : !s.subscribed ? (
+                              <span className="text-[10px] px-1.5 py-0.5 rounded bg-primary/15 text-primary font-medium">
+                                + Load
+                              </span>
+                            ) : null}
+                            <span className="text-muted-foreground text-xs uppercase tracking-wide">
+                              {s.category || s.assetClass}
+                            </span>
+                          </div>
+                        </button>
+                      );
+                    })
                   )}
                 </div>
               </div>
@@ -427,20 +570,27 @@ export function ChartToolbar({
             <div
               role="dialog"
               aria-label="Symbol search"
-              className="hidden md:block absolute top-full left-0 z-50 mt-1 w-80 bg-card border border-border rounded-lg shadow-2xl overflow-hidden"
+              className="hidden md:block absolute top-full left-0 z-50 mt-1 w-96 bg-card border border-border rounded-lg shadow-2xl overflow-hidden"
             >
               <div className="flex items-center gap-2 px-3 py-2 border-b border-border">
                 <Search className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
                 <input
                   ref={symbolInputRef}
-                  autoFocus
-                  placeholder="Type pair name… (Enter to switch)"
+                  placeholder="Search pair or name… (e.g. XAUUSD, Gold, EUR/JPY)"
                   value={symbolFilter}
+                  onPaste={() => {
+                    symbolHadInputKeyRef.current = true;
+                  }}
                   onChange={(e) => {
+                    if (!symbolHadInputKeyRef.current) {
+                      symbolHadInputKeyRef.current = true;
+                      return;
+                    }
                     setSymbolFilter(e.target.value);
                     setActiveSearchIdx(0);
                   }}
                   onKeyDown={(e) => {
+                    symbolHadInputKeyRef.current = true;
                     if (e.key === "ArrowDown") {
                       e.preventDefault();
                       if (filteredSymbols.length > 0) {
@@ -457,9 +607,7 @@ export function ChartToolbar({
                       e.preventDefault();
                       const chosen = filteredSymbols[clampedSearchIdx];
                       if (chosen) {
-                        onSymbolChange(chosen.name);
-                        setShowSymbolSearch(false);
-                        setSymbolFilter("");
+                        void handleSelectSearchSymbol(chosen);
                       }
                     } else if (e.key === "Escape") {
                       e.preventDefault();
@@ -468,41 +616,77 @@ export function ChartToolbar({
                   }}
                   className="flex-1 text-sm bg-transparent outline-none uppercase placeholder:normal-case"
                 />
+                {isSearchingCatalog && (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground shrink-0" />
+                )}
               </div>
-              <div className="max-h-64 overflow-y-auto">
+              <div className="flex items-center gap-1 px-2.5 py-1.5 border-b border-border bg-background/40">
+                {(["ALL", "FOREX", "METALS", "INDICES", "CRYPTO"] as const).map((cat) => (
+                  <button
+                    key={cat}
+                    type="button"
+                    onClick={() => {
+                      setSearchCat(cat);
+                      setActiveSearchIdx(0);
+                    }}
+                    className={cn(
+                      "px-2 py-0.5 rounded text-[10px] font-medium transition-colors",
+                      searchCat === cat
+                        ? "bg-primary/20 text-primary"
+                        : "text-muted-foreground hover:bg-secondary hover:text-foreground",
+                    )}
+                  >
+                    {cat === "ALL" ? "All" : cat === "FOREX" ? "FX" : cat[0] + cat.slice(1).toLowerCase()}
+                  </button>
+                ))}
+              </div>
+              <div className="max-h-72 overflow-y-auto">
                 {filteredSymbols.length === 0 ? (
                   <div className="px-3 py-4 text-center text-xs text-muted-foreground">
-                    No symbols match &ldquo;{symbolFilter}&rdquo;
+                    {isSearchingCatalog
+                      ? "Searching live catalog…"
+                      : <>No symbols match &ldquo;{symbolFilter}&rdquo;</>}
                   </div>
                 ) : (
-                  filteredSymbols.map((s, idx) => (
-                    <button
-                      key={s.id || s.name}
-                      type="button"
-                      onMouseEnter={() => setActiveSearchIdx(idx)}
-                      onClick={() => {
-                        onSymbolChange(s.name);
-                        setShowSymbolSearch(false);
-                        setSymbolFilter("");
-                      }}
-                      className={cn(
-                        "w-full flex items-center justify-between px-3 py-1.5 text-sm transition-colors",
-                        idx === clampedSearchIdx
-                          ? "bg-primary/20 text-foreground"
-                          : s.name === selectedSymbol
-                            ? "bg-secondary/70"
-                            : "hover:bg-secondary",
-                      )}
-                    >
-                      <span className="font-medium">{s.name}</span>
-                      {s.displayName && s.displayName !== s.name && (
-                        <span className="text-xs text-muted-foreground ml-2 mr-auto truncate">
-                          {s.displayName}
-                        </span>
-                      )}
-                      <span className="text-muted-foreground text-xs">{s.category}</span>
-                    </button>
-                  ))
+                  filteredSymbols.map((s, idx) => {
+                    const isLoadingThis = subscribingSymbol === s.name.toUpperCase();
+                    return (
+                      <button
+                        key={s.id || s.name}
+                        type="button"
+                        disabled={Boolean(subscribingSymbol)}
+                        onMouseEnter={() => setActiveSearchIdx(idx)}
+                        onClick={() => void handleSelectSearchSymbol(s)}
+                        className={cn(
+                          "w-full flex items-center justify-between gap-2 px-3 py-1.5 text-sm transition-colors",
+                          idx === clampedSearchIdx
+                            ? "bg-primary/20 text-foreground"
+                            : s.name === selectedSymbol
+                              ? "bg-secondary/70"
+                              : "hover:bg-secondary",
+                        )}
+                      >
+                        <span className="font-medium shrink-0">{s.name}</span>
+                        {s.displayName && s.displayName !== s.name && (
+                          <span className="text-xs text-muted-foreground mr-auto truncate">
+                            {s.displayName}
+                          </span>
+                        )}
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {isLoadingThis ? (
+                            <Loader2 className="h-3 w-3 animate-spin text-primary" />
+                          ) : !s.subscribed ? (
+                            <span className="text-[10px] px-1.5 py-0.5 rounded bg-primary/15 text-primary font-medium">
+                              + Load
+                            </span>
+                          ) : null}
+                          <span className="text-muted-foreground text-[11px] uppercase">
+                            {s.category}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })
                 )}
               </div>
             </div>
@@ -510,10 +694,22 @@ export function ChartToolbar({
         )}
       </div>
 
-      {/* Live Price — bid / ask badges like TradingView. Hidden together with
-          the bid/ask lines (Scales and lines > Bid and ask > Hidden) so
-          "hide bid and ask" actually hides the prices everywhere. */}
-      {tick && (chartPrefs.showBidLine || chartPrefs.showAskLine) && (
+      {/* Unmistakable offline-demo warning pill so bundled replay data is never mistaken for live market data */}
+      {hasAdapter() && getAdapter().name === "demo" && (
+        <span
+          title="Showing offline bundled demo replay data — connect to Kandl Hub for live market prices"
+          className="inline-flex items-center px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-400 text-[10px] font-bold tracking-wide uppercase shrink-0"
+        >
+          DEMO
+        </span>
+      )}
+
+      {/* Live Price — optional bid / ask badges (off by default for clean
+          top bar). Also hidden with the bid/ask lines (Scales and lines >
+          Bid and ask > Hidden) so hiding actually hides prices everywhere. */}
+      {chartPrefs.showToolbarQuote &&
+        tick &&
+        (chartPrefs.showBidLine || chartPrefs.showAskLine) && (
         <div className="flex items-center gap-1 md:gap-1.5 px-1.5 md:px-2 border-l border-r border-border shrink-0">
           <span className="inline-flex items-center gap-1 px-1 md:px-1.5 py-0.5 rounded bg-[#089981]/15 text-[#089981] font-mono font-bold text-[12px] md:text-[13px] tabular-nums tracking-tight">
             {formatNumber(tick.bid, pipDigits)}
@@ -717,6 +913,53 @@ export function ChartToolbar({
           >
             <Bell className="h-3.5 w-3.5 text-amber-400" />
             <span className="hidden 2xl:inline text-xs font-medium">Alert</span>
+          </button>
+        )}
+
+        {isHubAdapter && (
+          <button
+            type="button"
+            onClick={() => (onOpenTelegramAlerts ? onOpenTelegramAlerts() : onRightPanel("alerts"))}
+            title={
+              tgAccount.status?.verified
+                ? tgAccount.status.alertsEnabled
+                  ? `Telegram connected (${tgAccount.status.tgUsername ? `@${tgAccount.status.tgUsername}` : `ID ${tgAccount.status.tgChatId}`}) — click to configure`
+                  : "Telegram alerts paused — click to configure"
+                : tgAccount.challenge
+                  ? "Waiting for Telegram confirmation — click to open link"
+                  : "Connect @kandlchartsbot for private 24/7 alerts"
+            }
+            className={cn(
+              "relative inline-flex items-center gap-1 px-1.5 py-1 rounded-md border transition-colors",
+              showRightPanel && rightPanel === "alerts"
+                ? "border-sky-500/40 bg-sky-500/15 text-sky-300"
+                : tgAccount.status?.verified && tgAccount.status.alertsEnabled
+                  ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/15"
+                  : tgAccount.challenge
+                    ? "border-sky-500/40 bg-sky-500/10 text-sky-300 hover:bg-sky-500/15"
+                    : "border-amber-500/35 bg-amber-500/10 text-amber-300 hover:bg-amber-500/15",
+            )}
+          >
+            <Send className="h-3.5 w-3.5 shrink-0" />
+            <span className="hidden xl:inline text-[11px] font-medium whitespace-nowrap">
+              {tgAccount.status?.verified
+                ? tgAccount.status.alertsEnabled
+                  ? "Telegram"
+                  : "TG Paused"
+                : tgAccount.challenge
+                  ? "Confirm TG…"
+                  : "Connect TG"}
+            </span>
+            <span
+              className={cn(
+                "h-1.5 w-1.5 rounded-full shrink-0",
+                tgAccount.status?.verified && tgAccount.status.alertsEnabled
+                  ? "bg-emerald-400"
+                  : tgAccount.challenge
+                    ? "bg-sky-400 animate-pulse"
+                    : "bg-amber-400",
+              )}
+            />
           </button>
         )}
 

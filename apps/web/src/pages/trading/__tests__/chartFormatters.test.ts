@@ -6,6 +6,11 @@ import {
   transformCandlesForStyle,
   type CandleTransformOptions,
 } from "../chartFormatters.ts";
+import {
+  detectSeriesAlignment,
+  getCandleBucketTime,
+  getCandleCloseTimeMs,
+} from "../utils.ts";
 
 const BASE_OPTS: CandleTransformOptions = {
   upColor: "#089981",
@@ -173,5 +178,83 @@ describe("transformCandlesForStyle", () => {
     expect(lowVolAlpha).toBeLessThan(0.5);
     expect(highVolAlpha).toBeGreaterThan(0.9);
     expect(highVolAlpha).toBeGreaterThan(lowVolAlpha);
+  });
+});
+
+describe("NY-close candle bucketing, countdowns & daily/weekly formatting", () => {
+  it("keeps live ticks inside the active NY-close 1D, 4H, and 1W buckets across EST/EDT", () => {
+    // Winter EST: Thu Dec 17 2026 13:25 UTC -> active 1D is Dec 16 22:00 UTC, 4H is Dec 17 10:00 UTC, 1W is Sun Dec 13 22:00 UTC
+    const winterTickMs = Date.UTC(2026, 11, 17, 13, 25, 0);
+    expect(getCandleBucketTime(winterTickMs, "1d", "ny_close")).toBe(
+      Date.UTC(2026, 11, 16, 22, 0, 0) / 1000,
+    );
+    expect(getCandleBucketTime(winterTickMs, "4h", "ny_close")).toBe(
+      Date.UTC(2026, 11, 17, 10, 0, 0) / 1000,
+    );
+    expect(getCandleBucketTime(winterTickMs, "1w", "ny_close")).toBe(
+      Date.UTC(2026, 11, 13, 22, 0, 0) / 1000,
+    );
+
+    // Close boundary for 10:00 UTC 4H bar is 14:00 UTC (NOT 16:00 UTC)
+    expect(getCandleCloseTimeMs(Date.UTC(2026, 11, 17, 10, 0, 0) / 1000, "4h", "ny_close")).toBe(
+      Date.UTC(2026, 11, 17, 14, 0, 0),
+    );
+    expect(getCandleCloseTimeMs(Date.UTC(2026, 11, 16, 22, 0, 0) / 1000, "1d", "ny_close")).toBe(
+      Date.UTC(2026, 11, 17, 22, 0, 0),
+    );
+
+    // Summer EDT: Thu Jul 16 2026 14:30 UTC -> 1D is Jul 15 21:00 UTC, 4H is Jul 16 13:00 UTC
+    const summerTickMs = Date.UTC(2026, 6, 16, 14, 30, 0);
+    expect(getCandleBucketTime(summerTickMs, "1d", "ny_close")).toBe(
+      Date.UTC(2026, 6, 15, 21, 0, 0) / 1000,
+    );
+    expect(getCandleBucketTime(summerTickMs, "4h", "ny_close")).toBe(
+      Date.UTC(2026, 6, 16, 13, 0, 0) / 1000,
+    );
+
+    // Lower timeframes remain standard UTC multiples
+    expect(getCandleBucketTime(winterTickMs, "1h", "ny_close")).toBe(
+      Date.UTC(2026, 11, 17, 13, 0, 0) / 1000,
+    );
+    expect(getCandleBucketTime(winterTickMs, "15m", "ny_close")).toBe(
+      Date.UTC(2026, 11, 17, 13, 15, 0) / 1000,
+    );
+  });
+
+  it("detects ny_close vs utc alignment from loaded candle timestamps", () => {
+    const nyDaily = [
+      { time: Date.UTC(2026, 11, 13, 22, 0, 0) / 1000 },
+      { time: Date.UTC(2026, 11, 14, 22, 0, 0) / 1000 },
+      { time: Date.UTC(2026, 11, 15, 22, 0, 0) / 1000 },
+      { time: Date.UTC(2026, 11, 16, 22, 0, 0) / 1000 },
+    ];
+    const utcDaily = [
+      { time: Date.UTC(2026, 11, 14, 0, 0, 0) / 1000 },
+      { time: Date.UTC(2026, 11, 15, 0, 0, 0) / 1000 },
+      { time: Date.UTC(2026, 11, 16, 0, 0, 0) / 1000 },
+    ];
+    expect(detectSeriesAlignment(nyDaily, "1d", "utc")).toBe("ny_close");
+    expect(detectSeriesAlignment(utcDaily, "1d", "ny_close")).toBe("utc");
+  });
+
+  it("formats NY-close daily/weekly bars as clean session dates without intraday clock suffixes", () => {
+    const thuNyOpen = Date.UTC(2026, 11, 16, 22, 0, 0) / 1000; // Thu Dec 17 trading session
+    const fmtUtc = buildTimeFormatters("UTC", "24h", "dd MMM yy", {
+      hideTime: true,
+      nyCloseDateShift: true,
+    });
+    const fmtNy = buildTimeFormatters("America/New_York", "24h", "dd MMM yy", {
+      hideTime: true,
+      nyCloseDateShift: true,
+    });
+    const fmtBkk = buildTimeFormatters("Asia/Bangkok", "24h", "dd MMM yy", {
+      hideTime: true,
+      nyCloseDateShift: true,
+    });
+    expect(fmtUtc.timeFormatter(thuNyOpen)).toBe("17 Dec 26");
+    expect(fmtNy.timeFormatter(thuNyOpen)).toBe("17 Dec 26");
+    expect(fmtBkk.timeFormatter(thuNyOpen)).toBe("17 Dec 26");
+    expect(fmtUtc.tickMarkFormatter(thuNyOpen, 2 as TickMarkType)).toBe("17 Dec");
+    expect(fmtUtc.tickMarkFormatter(thuNyOpen, 3 as TickMarkType)).toBe("17 Dec");
   });
 });

@@ -2,6 +2,7 @@ import crypto from "node:crypto";
 import type { HubConfig } from "../config.ts";
 import type { SqliteStore } from "../store/sqliteStore.ts";
 import type { TickData } from "./barAggregator.ts";
+import { escapeHtml, TelegramBotService } from "./telegramBot.ts";
 
 interface StoredDrawing {
   id: string;
@@ -30,6 +31,11 @@ export interface TriggeredAlertEvent {
 export function drawingLinePriceAt(d: StoredDrawing, nowSec: number): number | null {
   if (!d.alertEnabled) return null;
   if (d.type === "horizontal") return typeof d.price === "number" ? d.price : null;
+  if (d.type === "horizontal-ray") {
+    if (typeof d.price !== "number") return null;
+    if (d.time != null && nowSec < d.time) return null;
+    return d.price;
+  }
   if (d.type === "trendline") {
     if (d.time == null || d.time2 == null || d.price2 == null) return null;
     const dt = d.time2 - d.time;
@@ -40,15 +46,51 @@ export function drawingLinePriceAt(d: StoredDrawing, nowSec: number): number | n
   return null;
 }
 
+/** TradingView-style alert message placeholder interpolation ({{ticker}}, {{close}}, {{bid}}, {{ask}}, {{target}}, {{time}}). */
+export function renderAlertMessage(
+  template: string,
+  ctx: {
+    symbol: string;
+    price: number;
+    bid: number;
+    ask: number;
+    target: number;
+    timestamp: number;
+  },
+): string {
+  if (!template || !template.includes("{{")) return template;
+  const fmt = (n: number) => Number(n.toFixed(5)).toString();
+  const iso = new Date(ctx.timestamp).toISOString();
+  const replacements: Record<string, string> = {
+    ticker: ctx.symbol,
+    symbol: ctx.symbol,
+    close: fmt(ctx.price),
+    price: fmt(ctx.price),
+    bid: fmt(ctx.bid),
+    ask: fmt(ctx.ask),
+    target: fmt(ctx.target),
+    time: iso,
+    timenow: iso,
+  };
+  return template.replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (full, key: string) => {
+    const val = replacements[key.toLowerCase()];
+    return val !== undefined ? val : full;
+  });
+}
+
 export class AlertEngine {
   private readonly prevPrices = new Map<string, number>();
   private readonly drawingCooldowns = new Map<string, number>();
   private readonly listeners = new Set<(event: TriggeredAlertEvent) => void>();
+  private readonly telegram: TelegramBotService;
 
   constructor(
     private readonly store: SqliteStore,
     private readonly config: HubConfig,
-  ) {}
+    telegram?: TelegramBotService,
+  ) {
+    this.telegram = telegram ?? new TelegramBotService(store, config);
+  }
 
   onAlert(listener: (event: TriggeredAlertEvent) => void): () => void {
     this.listeners.add(listener);
@@ -88,7 +130,16 @@ export class AlertEngine {
         this.drawingCooldowns.set(cooldownKey, nowMs);
 
         const direction: "above" | "below" = price >= target ? "above" : "below";
-        const label = d.label?.trim() || `${d.type} @ ${target.toFixed(5).replace(/\.?0+$/, "")}`;
+        const rawLabel =
+          d.label?.trim() || `${d.type} @ ${target.toFixed(5).replace(/\.?0+$/, "")}`;
+        const label = renderAlertMessage(rawLabel, {
+          symbol: sym,
+          price,
+          bid: tick.bid,
+          ask: tick.ask,
+          target,
+          timestamp: tick.timestamp,
+        });
         this.dispatch({
           userId: row.userId,
           source: "drawing",
@@ -121,6 +172,15 @@ export class AlertEngine {
       }
 
       this.store.markAlertFired(alert.id, alert.oneShot);
+      const rawLabel = alert.note || `${sym} ${alert.condition} ${target}`;
+      const label = renderAlertMessage(rawLabel, {
+        symbol: sym,
+        price,
+        bid: tick.bid,
+        ask: tick.ask,
+        target,
+        timestamp: tick.timestamp,
+      });
       this.dispatch({
         userId: alert.userId,
         source: "price_alert",
@@ -128,7 +188,7 @@ export class AlertEngine {
         price,
         target,
         direction: price >= target ? "above" : "below",
-        label: alert.note || `${sym} ${alert.condition} ${target}`,
+        label,
         sound: alert.sound || "chime",
         telegramEnabled: alert.telegramEnabled,
         timestamp: tick.timestamp,
@@ -136,16 +196,8 @@ export class AlertEngine {
     }
   }
 
-  async sendTelegramTest(message?: string): Promise<{ ok: boolean; error?: string }> {
-    if (!this.config.telegramBotToken || !this.config.telegramChatId) {
-      return {
-        ok: false,
-        error: "TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID is not configured in .env",
-      };
-    }
-    return this.postTelegram(
-      message || `✅ *${this.config.brandName} Alerts Connected*\nLive Exness alert bridge is ready.`,
-    );
+  async sendTelegramTest(userId = "owner", message?: string): Promise<{ ok: boolean; error?: string }> {
+    return this.telegram.sendTestAlert(userId, message);
   }
 
   private dispatch(ev: TriggeredAlertEvent): void {
@@ -176,46 +228,15 @@ export class AlertEngine {
     if (!ev.telegramEnabled) return;
 
     const arrow = ev.direction === "above" ? "🟢 Crossed Above" : "🔴 Crossed Below";
-    const text = [
-      `*${this.config.brandName} Alert* — *${ev.symbol}*`,
-      `${arrow} \`${ev.target}\``,
-      `Current: \`${ev.price}\``,
-      ev.label ? `Note: ${ev.label}` : "",
+    const html = [
+      `<b>${escapeHtml(this.config.brandName)} Alert</b> — <b>${escapeHtml(ev.symbol)}</b>`,
+      `${arrow} <code>${escapeHtml(String(ev.target))}</code>`,
+      `Current: <code>${escapeHtml(String(ev.price))}</code>`,
+      ev.label ? `Note: ${escapeHtml(ev.label)}` : "",
     ]
       .filter(Boolean)
       .join("\n");
 
-    void this.postTelegram(text);
-  }
-
-  private async postTelegram(text: string): Promise<{ ok: boolean; error?: string }> {
-    if (!this.config.telegramBotToken || !this.config.telegramChatId) {
-      return { ok: false, error: "Telegram not configured" };
-    }
-    try {
-      const res = await fetch(
-        `https://api.telegram.org/bot${this.config.telegramBotToken}/sendMessage`,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            chat_id: this.config.telegramChatId,
-            text,
-            parse_mode: "Markdown",
-            disable_web_page_preview: true,
-          }),
-        },
-      );
-      if (!res.ok) {
-        const body = await res.text();
-        console.error("[AlertEngine] Telegram send failed:", res.status, body);
-        return { ok: false, error: `Telegram HTTP ${res.status}: ${body}` };
-      }
-      return { ok: true };
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      console.error("[AlertEngine] Telegram error:", msg);
-      return { ok: false, error: msg };
-    }
+    void this.telegram.sendAlertToUser(ev.userId, html);
   }
 }
