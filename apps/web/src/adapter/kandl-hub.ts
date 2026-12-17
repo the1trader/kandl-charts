@@ -140,6 +140,25 @@ export function subscribeHubFeedStatus(cb: (status: HubFeedStatus) => void): Uns
 }
 
 function getHubBaseUrl(): string {
+  // ?hub=<url> once (e.g. preview frontend -> hub on your own machine):
+  // stored, then stripped from the URL like the access token.
+  if (typeof window !== "undefined") {
+    const params = new URLSearchParams(window.location.search);
+    const qHub = params.get("hub")?.trim();
+    if (qHub) {
+      safeStorage.setItem("kandl_hub_url", qHub.replace(/\/+$/, ""));
+      params.delete("hub");
+      const qs = params.toString();
+      window.history.replaceState(
+        null,
+        "",
+        `${window.location.pathname}${qs ? `?${qs}` : ""}${window.location.hash}`,
+      );
+      return qHub.replace(/\/+$/, "");
+    }
+    const stored = safeStorage.getItem("kandl_hub_url")?.trim();
+    if (stored) return stored.replace(/\/+$/, "");
+  }
   const configured = import.meta.env.VITE_HUB_URL?.trim();
   if (configured) return configured.replace(/\/+$/, "");
   return "";
