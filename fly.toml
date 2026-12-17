@@ -33,7 +33,7 @@ swap_size_mb = 256
   MAX_ANON_WS_PER_IP = '3'
   ANON_MAX_CANDLE_BARS = '300'
   MAX_DAILY_EGRESS_MB = '5000'
-  TRUST_CLOUDFLARE = '0'
+  TRUST_CLOUDFLARE = '1'
 
 [mounts]
   source = 'kandl_data'
