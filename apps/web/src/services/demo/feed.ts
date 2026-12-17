@@ -16,12 +16,16 @@ import { DEMO_SYMBOLS } from "./instruments.ts";
  * every time the cursor wrapped around.
  */
 
-const TICK_MS = 600;
+// Step smoothly at 1s intervals with 60 sub-steps between consecutive 1m closes
+// (1x real-time pace, never cramming 100 historical minutes into a single 1m bar).
+const TICK_MS = 1_000;
+const SUB_STEPS_PER_BAR = 60;
 
 type SymbolCursor = {
   symbol: string;
   prices: number[];
   index: number;
+  subStep: number;
   /** +1 walks toward newer prices, -1 toward older ones. */
   direction: 1 | -1;
   spread: number;
@@ -38,14 +42,26 @@ function buildCursors(): SymbolCursor[] {
       symbol: s.name,
       prices,
       index: Math.max(0, prices.length - 1),
+      subStep: 0,
       direction: -1,
       spread: Math.max(s.tickSize, seed * 0.0001),
     };
   });
 }
 
+function currentInterpolatedPrice(cursor: SymbolCursor): number | undefined {
+  const from = cursor.prices[cursor.index];
+  if (from == null) return undefined;
+  if (cursor.prices.length <= 1 || cursor.subStep === 0) return from;
+  const targetIdx = cursor.index + cursor.direction;
+  const to =
+    targetIdx >= 0 && targetIdx < cursor.prices.length ? cursor.prices[targetIdx]! : from;
+  const t = cursor.subStep / SUB_STEPS_PER_BAR;
+  return from + (to - from) * t;
+}
+
 function emitTick(cursor: SymbolCursor): void {
-  const price = cursor.prices[cursor.index];
+  const price = currentInterpolatedPrice(cursor);
   if (price == null || !Number.isFinite(price) || price <= 0) return;
 
   const half = cursor.spread / 2;
@@ -59,9 +75,12 @@ function emitTick(cursor: SymbolCursor): void {
   mark(cursor.symbol, price);
 }
 
-/** Step the cursor one tick, bouncing off either end of the series. */
+/** Step one interpolated second along the series, bouncing off either end. */
 function advance(cursor: SymbolCursor): void {
   if (cursor.prices.length <= 1) return;
+  cursor.subStep += 1;
+  if (cursor.subStep < SUB_STEPS_PER_BAR) return;
+  cursor.subStep = 0;
   const next = cursor.index + cursor.direction;
   if (next < 0 || next >= cursor.prices.length) {
     cursor.direction = cursor.direction === 1 ? -1 : 1;

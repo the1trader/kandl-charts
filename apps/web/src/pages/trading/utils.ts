@@ -3,7 +3,7 @@ import type { CandleData } from "../../lib/indicators.ts";
 import { KNOWN_CURRENCIES } from "./constants.ts";
 import type { Timeframe } from "./constants.ts";
 
-/** Derive authoritative decimal precision from MT5 digits, tickSize, or symbol name */
+/** Derive authoritative decimal precision from broker/exchange digits, tickSize, or symbol name */
 export function getPipDigits(
   symbolInfo?: { digits?: number; tickSize?: number | string },
   symbolName?: string,
@@ -16,27 +16,39 @@ export function getPipDigits(
   ) {
     return Math.round(symbolInfo.digits);
   }
-  const symbolDecimals = _symbolNameDecimals(symbolName);
-  if (symbolInfo?.tickSize) {
+  if (symbolInfo?.tickSize != null) {
     const num = Number(symbolInfo.tickSize);
     if (Number.isFinite(num) && num > 0) {
       const fixed = num.toFixed(10).replace(/0+$/, "");
       const dot = fixed.indexOf(".");
       const tickDecimals = dot < 0 ? 0 : Math.min(8, fixed.length - dot - 1);
-      return Math.max(tickDecimals, symbolDecimals, 2);
+      return tickDecimals;
     }
   }
-  return symbolDecimals;
+  return _symbolNameDecimals(symbolName);
 }
 
 function _symbolNameDecimals(symbolName?: string): number {
   if (!symbolName) return 5;
   const n = symbolName.toUpperCase();
   if (n.includes("JPY") || n.includes("XAU") || n.includes("GOLD") || n.includes("XAG") || n.includes("SILVER")) {
-    return 3;
+    return n.includes("XAU") || n.includes("GOLD") ? 2 : 3;
   }
-  if (n.includes("BTC") || n.includes("ETH")) return 2;
-  if (n.includes("US30") || n.includes("SPX") || n.includes("NAS") || n.includes("DAX")) return 2;
+  if (
+    /^(BTC|ETH|SOL|BNB|LTC|AVAX|LINK|BCH|AAVE|TAO|MKR)/.test(n) ||
+    /^(US30|US500|US100|USTEC|USTECH100|SPX|NAS|DAX|GER|DE40|UK100|FRA40|FRANCE40|EU50|XTI|XBR|USOIL|UKOIL|WTI)/.test(n)
+  ) {
+    return 2;
+  }
+  if (/^(JP225|JAPAN225|HK50|HONGKONG50|AUS200|AUSTRALIA200)/.test(n)) {
+    return 1;
+  }
+  if (/^(DOGE|TRX)/.test(n)) {
+    return 5;
+  }
+  if (/^(XRP|ADA|SUI|TON|DOT|UNI|ATOM|ARB|OP|NEAR|APT|SEI|INJ|HBAR|FIL|XLM)/.test(n)) {
+    return 4;
+  }
   return 5;
 }
 
@@ -119,7 +131,7 @@ export function extractCurrencies(symbol: string): string[] {
   return [...new Set(found)];
 }
 
-export type SessionAlignment = "ny_close" | "utc";
+export type SessionAlignment = "ny_close" | "utc" | "crypto_utc";
 
 const nyOffsetFormatter = new Intl.DateTimeFormat("en-US", {
   timeZone: "America/New_York",
@@ -191,8 +203,9 @@ export function getCandleBucketTime(
   }
 
   if (tf === "1w") {
-    // MT5/Exness UTC mode publishes PERIOD_W1 bars aligned to SUNDAY 00:00 UTC.
-    const offset = 3 * 86400;
+    // `crypto_utc` (Binance / TradingView Crypto) opens weekly bars on MONDAY 00:00 UTC (offset 4 days).
+    // Legacy MT5/Exness `utc` publishes PERIOD_W1 bars aligned to SUNDAY 00:00 UTC (offset 3 days).
+    const offset = alignment === "crypto_utc" ? 4 * 86400 : 3 * 86400;
     return Math.floor((sec - offset) / 604800) * 604800 + offset;
   }
   const step = TF_SECONDS[tf];
@@ -231,15 +244,20 @@ export function detectSeriesAlignment(
   const sample = bars.slice(-Math.min(bars.length, 20));
   let nyMatches = 0;
   let utcMatches = 0;
+  let cryptoMatches = 0;
   let numericCount = 0;
   for (const bar of sample) {
     if (typeof bar.time !== "number" || !Number.isFinite(bar.time)) continue;
     numericCount++;
     if (getCandleBucketTime(bar.time * 1000, tf, "ny_close") === bar.time) nyMatches++;
     if (getCandleBucketTime(bar.time * 1000, tf, "utc") === bar.time) utcMatches++;
+    if (getCandleBucketTime(bar.time * 1000, tf, "crypto_utc") === bar.time) cryptoMatches++;
   }
   if (numericCount === 0) return fallback;
   const threshold = Math.ceil(numericCount * 0.6);
+  if (tf === "1w" && cryptoMatches > utcMatches && cryptoMatches > nyMatches && cryptoMatches >= threshold) {
+    return "crypto_utc";
+  }
   if (nyMatches > utcMatches && nyMatches >= threshold) return "ny_close";
   if (utcMatches > nyMatches && utcMatches >= threshold) return "utc";
   return fallback;

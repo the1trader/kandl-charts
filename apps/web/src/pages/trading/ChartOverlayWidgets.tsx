@@ -117,6 +117,7 @@ export function PriceAxisQuickAddButton({
   y,
   price,
   pipDigits,
+  priceScaleWidth = 72,
   symbol,
   tick,
   menuOpen,
@@ -131,6 +132,7 @@ export function PriceAxisQuickAddButton({
   y: number;
   price: number;
   pipDigits: number;
+  priceScaleWidth?: number;
   symbol: string;
   tick?: { bid: number; ask: number };
   menuOpen: boolean;
@@ -185,6 +187,7 @@ export function PriceAxisQuickAddButton({
   };
 
   const showLockedGuide = hovered || menuOpen;
+  const axisWidth = Math.max(52, Math.round(priceScaleWidth));
 
   return (
     <>
@@ -193,12 +196,12 @@ export function PriceAxisQuickAddButton({
       {showLockedGuide && (
         <>
           <div
-            style={{ top: y }}
-            className="pointer-events-none absolute left-0 right-[80px] z-20 border-t border-dashed border-[#555c68]/70"
+            style={{ top: y, right: axisWidth }}
+            className="pointer-events-none absolute left-0 z-20 border-t border-dashed border-[#555c68]/70"
           />
           <div
-            style={{ top: Math.max(12, y - 9.5) }}
-            className="pointer-events-none absolute right-0 z-20 flex h-[19px] w-[80px] items-center justify-center bg-[#363a45] font-mono text-[11px] font-medium text-white"
+            style={{ top: Math.max(12, y - 9.5), width: axisWidth }}
+            className="pointer-events-none absolute right-0 z-20 flex h-[19px] items-center justify-center bg-[#363a45] text-[11px] font-medium tabular-nums text-white"
           >
             {formatted}
           </div>
@@ -206,8 +209,8 @@ export function PriceAxisQuickAddButton({
       )}
       <div
         ref={wrapRef}
-        style={{ top: Math.max(12, y - 9.5) }}
-        className="absolute right-[80px] z-30"
+        style={{ top: Math.max(12, y - 9.5), right: axisWidth }}
+        className="absolute z-30"
         onMouseEnter={() => {
           setHovered(true);
           onHoverChange?.(true);
@@ -363,18 +366,26 @@ export function PriceAxisCountdownBadge({
   y,
   text,
   color = "#363a45",
+  priceScaleWidth,
 }: {
   y: number;
   text: string;
   color?: string;
+  priceScaleWidth?: number;
 }) {
   if (!text || !Number.isFinite(y)) return null;
   const bg = color || "#363a45";
   const textColor = isLightHex(bg) ? "#131722" : "#ffffff";
+  const width = priceScaleWidth && priceScaleWidth >= 48 ? Math.round(priceScaleWidth) - 4 : undefined;
   return (
     <div
-      style={{ top: Math.max(12, y + 10), backgroundColor: bg, color: textColor }}
-      className="pointer-events-none select-none absolute right-0.5 z-20 min-w-[54px] rounded-sm px-1.5 py-[1px] text-center font-mono text-[10px] font-semibold leading-[14px] shadow-sm"
+      style={{
+        top: Math.max(12, y + 9),
+        backgroundColor: bg,
+        color: textColor,
+        ...(width ? { width } : {}),
+      }}
+      className="pointer-events-none select-none absolute right-0.5 z-20 min-w-[52px] rounded-b-[2px] px-1.5 py-[1px] text-center text-[10px] font-semibold tabular-nums leading-[14px]"
     >
       {text}
     </div>

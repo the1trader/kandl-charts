@@ -31,6 +31,8 @@ function makeTempConfig(dir: string, overrides?: Partial<HubConfig>): HubConfig 
     },
     simFallback: false,
     symbols: ["XAUUSD"],
+    binanceCryptoEnabled: false,
+    cryptoSymbols: [],
     dataDir: dir,
     webDistDir: path.join(dir, "dist"),
     bridgeFileDir: dir,

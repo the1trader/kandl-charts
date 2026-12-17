@@ -673,8 +673,8 @@ function applyBidAskLines(
   upsertPriceLine(ctx.bidLine, series, prefs.showBidLine, {
     price: tick.bid,
     color: ctx.colors.bidLine,
-    lineWidth: 2,
-    lineStyle: LineStyle.Dashed,
+    lineWidth: 1,
+    lineStyle: LineStyle.Dotted,
     axisLabelVisible: true,
     title: "Bid",
     axisLabelColor: ctx.colors.bidLabelBg,
@@ -683,8 +683,8 @@ function applyBidAskLines(
   upsertPriceLine(ctx.askLine, series, prefs.showAskLine, {
     price: tick.ask,
     color: ctx.colors.askLine,
-    lineWidth: 2,
-    lineStyle: LineStyle.Dashed,
+    lineWidth: 1,
+    lineStyle: LineStyle.Dotted,
     axisLabelVisible: true,
     title: "Ask",
     axisLabelColor: ctx.colors.askLabelBg,
@@ -1407,7 +1407,11 @@ export function ChartPanel({
   // TradingView-style "+" quick-action button along the right price axis.
   // While hovering "+" or while its popover menu is open, freeze y/price so
   // the button never shifts away under the pointer or flickers.
-  const [axisQuickAdd, setAxisQuickAdd] = useState<{ y: number; price: number } | null>(null);
+  const [axisQuickAdd, setAxisQuickAdd] = useState<{
+    y: number;
+    price: number;
+    scaleWidth: number;
+  } | null>(null);
   const [axisMenuOpen, setAxisMenuOpen] = useState(false);
   const axisMenuOpenRef = useRef(false);
   const axisHoverRef = useRef(false);
@@ -1946,7 +1950,7 @@ export function ChartPanel({
   }, [colors, chartPrefs, effectiveDigits]);
 
   const countdownAnchorPrice =
-    tick?.bid ?? liveCandle?.close ?? rawChartData[rawChartData.length - 1]?.close ?? null;
+    liveCandle?.close ?? tick?.bid ?? rawChartData[rawChartData.length - 1]?.close ?? null;
   const lastPriceY = useLastPriceY(
     chartRef,
     candleSeriesRef,
@@ -2066,7 +2070,7 @@ export function ChartPanel({
         attributionLogo: true,
         background: { type: ColorType.Solid, color: initColors.background },
         textColor: initColors.text,
-        fontFamily: "'JetBrains Mono', 'SF Mono', 'Fira Code', 'Cascadia Code', monospace",
+        fontFamily: "-apple-system, BlinkMacSystemFont, 'Trebuchet MS', Roboto, Ubuntu, sans-serif",
         fontSize: initPrefs.scaleFontSize,
       },
       grid: {
@@ -2109,19 +2113,23 @@ export function ChartPanel({
         alignLabels: true,
         borderVisible: true,
         entireTextOnly: false,
-        ticksVisible: true,
-        minimumWidth: 80,
+        ticksVisible: false,
+        minimumWidth: 68,
+      },
+      leftPriceScale: {
+        ticksVisible: false,
       },
       timeScale: {
         borderColor: initColors.grid,
         timeVisible: timeframeRef.current !== "1d" && timeframeRef.current !== "1w",
         secondsVisible: timeframeRef.current === "1m",
+        barSpacing: 8,
         rightOffset:
           initPrefs.rightOffsetBars > 0
             ? initPrefs.rightOffsetBars
             : timeframeRef.current === "1m"
               ? 10
-              : 6,
+              : 8,
         minBarSpacing: 0.5,
         fixLeftEdge: false,
         fixRightEdge: false,
@@ -2163,10 +2171,8 @@ export function ChartPanel({
         precision: initDigits,
         minMove,
       },
-      // Hide the candle's own last-value label and default close price-line.
-      // Explicit Bid/Ask price lines below are the authoritative right-edge prices.
-      lastValueVisible: false,
-      priceLineVisible: false,
+      lastValueVisible: initPrefs.showSymbolLastPriceLabel,
+      priceLineVisible: initPrefs.showSymbolLastPriceLine,
       priceLineWidth: 1,
       priceLineColor: "",
       priceLineStyle: LineStyle.Dotted,
@@ -2189,7 +2195,8 @@ export function ChartPanel({
         if (param?.point && Number.isFinite(param.point.y) && param.point.y > 10) {
           const p = candleSeries.coordinateToPrice(param.point.y);
           if (typeof p === "number" && Number.isFinite(p) && p > 0) {
-            setAxisQuickAdd({ y: param.point.y, price: p });
+            const scaleWidth = Math.max(56, Math.round(chart.priceScale("right").width() || 68));
+            setAxisQuickAdd({ y: param.point.y, price: p, scaleWidth });
           }
         }
       }
@@ -2510,6 +2517,7 @@ export function ChartPanel({
         mode: toPriceScaleMode(chartPrefs.priceScaleMode),
         invertScale: chartPrefs.priceScaleInverted,
         alignLabels: chartPrefs.noOverlappingLabels,
+        ticksVisible: false,
       },
       rightPriceScale: {
         visible: !isLeftScale,
@@ -2517,6 +2525,7 @@ export function ChartPanel({
         mode: toPriceScaleMode(chartPrefs.priceScaleMode),
         invertScale: chartPrefs.priceScaleInverted,
         alignLabels: chartPrefs.noOverlappingLabels,
+        ticksVisible: false,
       },
       localization: { timeFormatter },
       timeScale: {
@@ -2840,8 +2849,14 @@ export function ChartPanel({
       if (distFromRight >= 0 && distFromRight <= 110) {
         const p = series.coordinateToPrice(y);
         if (typeof p === "number" && Number.isFinite(p) && p > 0) {
+          const scaleWidth = Math.max(
+            56,
+            Math.round(chartRef.current?.priceScale("right").width() || 68),
+          );
           setAxisQuickAdd((prev) =>
-            prev && Math.abs(prev.y - y) < 0.5 ? prev : { y, price: p },
+            prev && Math.abs(prev.y - y) < 0.5 && prev.scaleWidth === scaleWidth
+              ? prev
+              : { y, price: p, scaleWidth },
           );
         }
       }
@@ -3088,6 +3103,7 @@ export function ChartPanel({
           y={lastPriceY}
           text={countdownText}
           color={countdownBadgeColor}
+          priceScaleWidth={axisQuickAdd?.scaleWidth}
         />
       )}
 
@@ -3097,6 +3113,7 @@ export function ChartPanel({
           y={axisQuickAdd.y}
           price={axisQuickAdd.price}
           pipDigits={effectiveDigits}
+          priceScaleWidth={axisQuickAdd.scaleWidth}
           symbol={selectedSymbol}
           tick={tick}
           menuOpen={axisMenuOpen}

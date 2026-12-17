@@ -39,6 +39,8 @@ function makeConfig(dataDir: string, overrides?: Partial<HubConfig>): HubConfig 
     },
     simFallback: false,
     symbols: ["XAUUSD", "XAGUSD", "EURUSD", "GBPUSD", "EURJPY", "GBPJPY"],
+    binanceCryptoEnabled: false,
+    cryptoSymbols: [],
     dataDir,
     webDistDir: path.join(dataDir, "dist"),
     bridgeFileDir: path.join(dataDir, "mt5-files"),

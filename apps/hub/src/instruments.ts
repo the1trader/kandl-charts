@@ -169,6 +169,23 @@ const CURRENCY_NAMES: Record<string, string> = {
   AVAX: "Avalanche",
   DOT: "Polkadot",
   LINK: "Chainlink",
+  SUI: "Sui",
+  TON: "Toncoin",
+  TRX: "TRON",
+  NEAR: "NEAR Protocol",
+  ARB: "Arbitrum",
+  OP: "Optimism",
+  AAVE: "Aave",
+  UNI: "Uniswap",
+  ATOM: "Cosmos",
+  BCH: "Bitcoin Cash",
+  PEPE: "Pepe",
+  WIF: "dogwifhat",
+  SHIB: "Shiba Inu",
+  APT: "Aptos",
+  SEI: "Sei",
+  INJ: "Injective",
+  USDT: "Tether USD",
 };
 
 const KNOWN_INDEX_OR_COMMODITY: Record<
@@ -179,17 +196,26 @@ const KNOWN_INDEX_OR_COMMODITY: Record<
   SPX500: { displayName: "S&P 500 Index", category: "INDICES", digits: 2, tickSize: 0.01, contractSize: 1 },
   US100: { displayName: "Nasdaq 100 Index", category: "INDICES", digits: 2, tickSize: 0.01, contractSize: 1 },
   USTEC: { displayName: "Nasdaq 100 Index", category: "INDICES", digits: 2, tickSize: 0.01, contractSize: 1 },
+  USTECH100: { displayName: "Nasdaq 100 Index", category: "INDICES", digits: 2, tickSize: 0.01, contractSize: 1 },
   NAS100: { displayName: "Nasdaq 100 Index", category: "INDICES", digits: 2, tickSize: 0.01, contractSize: 1 },
   US30: { displayName: "Dow Jones 30 Index", category: "INDICES", digits: 2, tickSize: 0.01, contractSize: 1 },
   DJ30: { displayName: "Dow Jones 30 Index", category: "INDICES", digits: 2, tickSize: 0.01, contractSize: 1 },
   GER40: { displayName: "DAX 40 Index", category: "INDICES", digits: 2, tickSize: 0.01, contractSize: 1 },
+  GERMANY40: { displayName: "DAX 40 Index", category: "INDICES", digits: 2, tickSize: 0.01, contractSize: 1 },
   DE40: { displayName: "DAX 40 Index", category: "INDICES", digits: 2, tickSize: 0.01, contractSize: 1 },
   GER30: { displayName: "DAX Index", category: "INDICES", digits: 2, tickSize: 0.01, contractSize: 1 },
   UK100: { displayName: "FTSE 100 Index", category: "INDICES", digits: 2, tickSize: 0.01, contractSize: 1 },
   JP225: { displayName: "Nikkei 225 Index", category: "INDICES", digits: 1, tickSize: 0.1, contractSize: 1 },
+  JAPAN225: { displayName: "Nikkei 225 Index", category: "INDICES", digits: 1, tickSize: 0.1, contractSize: 1 },
   HK50: { displayName: "Hang Seng 50 Index", category: "INDICES", digits: 1, tickSize: 0.1, contractSize: 1 },
+  HONGKONG50: { displayName: "Hang Seng 50 Index", category: "INDICES", digits: 1, tickSize: 0.1, contractSize: 1 },
   AUS200: { displayName: "ASX 200 Index", category: "INDICES", digits: 1, tickSize: 0.1, contractSize: 1 },
+  AUSTRALIA200: { displayName: "ASX 200 Index", category: "INDICES", digits: 1, tickSize: 0.1, contractSize: 1 },
   FRA40: { displayName: "CAC 40 Index", category: "INDICES", digits: 2, tickSize: 0.01, contractSize: 1 },
+  FRANCE40: { displayName: "CAC 40 Index", category: "INDICES", digits: 2, tickSize: 0.01, contractSize: 1 },
+  ITALY40: { displayName: "FTSE MIB 40 Index", category: "INDICES", digits: 1, tickSize: 0.1, contractSize: 1 },
+  SPAIN35: { displayName: "IBEX 35 Index", category: "INDICES", digits: 1, tickSize: 0.1, contractSize: 1 },
+  NETHERLANDS25: { displayName: "AEX 25 Index", category: "INDICES", digits: 2, tickSize: 0.01, contractSize: 1 },
   EU50: { displayName: "Euro Stoxx 50 Index", category: "INDICES", digits: 2, tickSize: 0.01, contractSize: 1 },
   DXY: { displayName: "US Dollar Index", category: "INDICES", digits: 3, tickSize: 0.001, contractSize: 1 },
   USDX: { displayName: "US Dollar Index", category: "INDICES", digits: 3, tickSize: 0.001, contractSize: 1 },
@@ -221,7 +247,25 @@ const CRYPTO_BASES = new Set([
   "SHIB",
   "XLM",
   "ATOM",
+  "SUI",
+  "TRX",
+  "NEAR",
+  "ARB",
+  "OP",
+  "AAVE",
+  "PEPE",
+  "WIF",
+  "APT",
+  "SEI",
+  "INJ",
+  "HBAR",
+  "FIL",
+  "ETC",
+  "RENDER",
+  "FET",
 ]);
+
+const TWO_DIGIT_CRYPTO = new Set(["BTC", "ETH", "SOL", "BNB", "LTC", "AVAX", "LINK", "BCH", "AAVE", "TAO", "MKR"]);
 
 const METAL_BASES = new Set(["XAU", "XAG", "XPT", "XPD"]);
 
@@ -239,18 +283,30 @@ const SEARCH_ALIASES: Record<string, string[]> = {
   USDCHF: ["swissy"],
   US500: ["sp500", "spx", "es", "s&p"],
   SPX500: ["sp500", "spx", "es", "s&p"],
-  US100: ["nasdaq", "nq", "nas", "tech100"],
-  USTEC: ["nasdaq", "nq", "nas", "us100"],
-  NAS100: ["nasdaq", "nq", "us100"],
+  US100: ["nasdaq", "nq", "nas", "tech100", "ustech100"],
+  USTEC: ["nasdaq", "nq", "nas", "us100", "ustech100"],
+  USTECH100: ["nasdaq", "nq", "nas", "us100", "ustec", "ndx"],
+  NAS100: ["nasdaq", "nq", "us100", "ustech100"],
   US30: ["dow", "ym", "djia"],
-  GER40: ["dax", "de40"],
-  DE40: ["dax", "ger40"],
+  GER40: ["dax", "de40", "germany40"],
+  GERMANY40: ["dax", "de40", "ger40"],
+  DE40: ["dax", "ger40", "germany40"],
   UK100: ["ftse"],
   JP225: ["nikkei"],
   XTIUSD: ["oil", "crude", "wti", "usoil"],
   USOIL: ["oil", "crude", "wti", "xtiusd"],
   XBRUSD: ["brent", "oil", "ukoil"],
   UKOIL: ["brent", "oil", "xbrusd"],
+  BTCUSDT: ["bitcoin", "btc", "btcusd", "btc/usd", "btc/usdt"],
+  ETHUSDT: ["ethereum", "eth", "ethusd", "eth/usd", "eth/usdt"],
+  SOLUSDT: ["solana", "sol", "solusd", "sol/usd", "sol/usdt"],
+  BNBUSDT: ["bnb", "binance", "bnbusd"],
+  XRPUSDT: ["ripple", "xrp", "xrpusd"],
+  ADAUSDT: ["cardano", "ada", "adausd"],
+  DOGEUSDT: ["dogecoin", "doge", "dogeusd"],
+  AVAXUSDT: ["avalanche", "avax", "avaxusd"],
+  LINKUSDT: ["chainlink", "link", "linkusd"],
+  SUIUSDT: ["sui", "suiusd"],
 };
 
 export function inferInstrumentMetadata(
@@ -296,7 +352,7 @@ export function inferInstrumentMetadata(
         ? 2
         : 3
       : isCrypto
-        ? base === "BTC" || base === "ETH"
+        ? TWO_DIGIT_CRYPTO.has(base)
           ? 2
           : 4
         : isJpy
@@ -322,12 +378,12 @@ export function inferInstrumentMetadata(
     };
   }
 
-  // Crypto pairs with 4-letter base (DOGEUSD, AVAXUSD, LINKUSD) or USDT quote
-  const cryptoMatch = sym.match(/^([A-Z]{2,5})(USD|USDT|EUR|BTC)$/);
-  if (cryptoMatch && CRYPTO_BASES.has(cryptoMatch[1]!)) {
+  // Crypto pairs with 2-10 char base + USDT/USDC/USD/EUR/BTC quote
+  const cryptoMatch = sym.match(/^([A-Z0-9]{2,10})(USDT|USDC|USD|EUR|BTC)$/);
+  if (cryptoMatch && (CRYPTO_BASES.has(cryptoMatch[1]!) || cryptoMatch[2] === "USDT" || cryptoMatch[2] === "USDC")) {
     const base = cryptoMatch[1]!;
     const quote = cryptoMatch[2]!;
-    const digits = base === "BTC" || base === "ETH" ? 2 : 4;
+    const digits = TWO_DIGIT_CRYPTO.has(base) ? 2 : base === "DOGE" ? 5 : 4;
     const tickSize = Number(Math.pow(10, -digits).toFixed(digits));
     return {
       displayName:

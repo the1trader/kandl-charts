@@ -24,6 +24,10 @@ export interface HubConfig {
   ctrader: CTraderConfig;
   simFallback: boolean;
   symbols: string[];
+  /** Enable free Binance Spot public market data feed for 24/7 crypto pairs. */
+  binanceCryptoEnabled: boolean;
+  /** Default Binance Spot USDT pairs subscribed on boot. */
+  cryptoSymbols: string[];
   dataDir: string;
   webDistDir: string;
   /** Directory the MT5 EA publishes kandl_*.txt/csv files into (MQL5/Files). */
@@ -141,8 +145,23 @@ export function loadConfig(): HubConfig {
       "XAGUSD",
       "EURUSD",
       "GBPUSD",
+      "USDJPY",
       "EURJPY",
       "GBPJPY",
+      "AUDUSD",
+      "USTECH100",
+      "US500",
+      "US30",
+      "XTIUSD",
+    ]),
+    binanceCryptoEnabled: process.env.BINANCE_CRYPTO_ENABLED !== "0",
+    cryptoSymbols: parseList(process.env.CRYPTO_SYMBOLS, [
+      "BTCUSDT",
+      "ETHUSDT",
+      "SOLUSDT",
+      "BNBUSDT",
+      "XRPUSDT",
+      "DOGEUSDT",
     ]),
     dataDir,
     webDistDir: path.join(repoRoot, "apps", "web", "dist"),

@@ -682,6 +682,16 @@ export function ChartToolbar({
         )}
       </div>
 
+      {/* Unmistakable offline-demo warning pill so bundled replay data is never mistaken for live market data */}
+      {hasAdapter() && getAdapter().name === "demo" && (
+        <span
+          title="Showing offline bundled demo replay data — connect to Kandl Hub for live market prices"
+          className="inline-flex items-center px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-400 text-[10px] font-bold tracking-wide uppercase shrink-0"
+        >
+          DEMO
+        </span>
+      )}
+
       {/* Live Price — bid / ask badges like TradingView */}
       {tick && (
         <div className="flex items-center gap-1 md:gap-1.5 px-1.5 md:px-2 border-l border-r border-border shrink-0">

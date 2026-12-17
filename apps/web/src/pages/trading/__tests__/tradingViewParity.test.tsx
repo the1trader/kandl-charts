@@ -5,6 +5,7 @@ import { ChartSettingsDialog } from "../ChartSettingsDialog.tsx";
 import { PriceAxisQuickAddButton } from "../ChartOverlayWidgets.tsx";
 import { ChartStatusLine } from "../ChartStatusLine.tsx";
 import { DrawingToolRail, FavoritesDrawingToolbar } from "../DrawingToolRail.tsx";
+import { detectSeriesAlignment, getCandleBucketTime, getPipDigits } from "../utils.ts";
 import {
   insertWatchlistSection,
   reconcileWatchlistItems,
@@ -245,6 +246,36 @@ describe("TradingView UX parity", () => {
       expect(screen.getByRole("button", { name: "Cancel" })).toBeInTheDocument();
       fireEvent.click(screen.getByRole("button", { name: "Ok" }));
       expect(onClose).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe("Clean chart defaults, precision & crypto alignment", () => {
+    it("defaults to clean single last-price line/label without noisy Bid/Ask lines", () => {
+      expect(DEFAULT_CHART_PREFS.showBidLine).toBe(false);
+      expect(DEFAULT_CHART_PREFS.showAskLine).toBe(false);
+      expect(DEFAULT_CHART_PREFS.showSymbolLastPriceLine).toBe(true);
+      expect(DEFAULT_CHART_PREFS.showSymbolLastPriceLabel).toBe(true);
+    });
+
+    it("derives crisp symbol decimal precision instead of forcing 5 digits on SOLUSD/indices", () => {
+      expect(getPipDigits({ tickSize: 0.01 }, "SOLUSD")).toBe(2);
+      expect(getPipDigits({ tickSize: 0.01 }, "SOLUSDT")).toBe(2);
+      expect(getPipDigits(undefined, "SOLUSDT")).toBe(2);
+      expect(getPipDigits(undefined, "USTECH100")).toBe(2);
+      expect(getPipDigits(undefined, "US500")).toBe(2);
+      expect(getPipDigits({ digits: 4, tickSize: 0.0001 }, "XRPUSDT")).toBe(4);
+      expect(getPipDigits(undefined, "DOGEUSDT")).toBe(5);
+      expect(getPipDigits(undefined, "XAUUSD")).toBe(2);
+      expect(getPipDigits(undefined, "EURUSD")).toBe(5);
+    });
+
+    it("detects crypto_utc Monday 00:00 UTC weekly alignment without breaking ny_close", () => {
+      const mon1 = Date.UTC(2026, 11, 7, 0, 0, 0) / 1000;
+      const mon2 = Date.UTC(2026, 11, 14, 0, 0, 0) / 1000;
+      expect(getCandleBucketTime(Date.UTC(2026, 11, 17, 15, 0, 0), "1w", "crypto_utc")).toBe(mon2);
+      expect(detectSeriesAlignment([{ time: mon1 }, { time: mon2 }], "1w", "ny_close")).toBe(
+        "crypto_utc",
+      );
     });
   });
 });

@@ -2,7 +2,13 @@ import type { SqliteStore, StoredCandle } from "../store/sqliteStore.ts";
 
 export const TIMEFRAMES = ["1m", "5m", "15m", "30m", "1h", "4h", "1d", "1w"] as const;
 export type Timeframe = (typeof TIMEFRAMES)[number];
-export type SessionAlignment = "ny_close" | "utc";
+/**
+ * Candle session alignment:
+ * - `ny_close`: 17:00 America/New_York (4H/1D/1W, Sunday 17:00 NY week start) — Forex/Metals/Indices.
+ * - `utc`: 00:00 UTC (4H/1D) with Sunday 00:00 UTC week start (MT5/Exness legacy).
+ * - `crypto_utc`: 00:00 UTC (4H/1D) with Monday 00:00 UTC week start (Binance / TradingView Crypto 24/7).
+ */
+export type SessionAlignment = "ny_close" | "utc" | "crypto_utc";
 
 const TF_SECONDS: Record<Timeframe, number> = {
   "1m": 60,
@@ -96,10 +102,10 @@ export function bucketTimeSec(
   }
 
   if (tf === "1w") {
-    // Align weekly candles to SUNDAY 00:00 UTC — that is how MT5 (and Exness)
-    // publishes PERIOD_W1 bars. The epoch (1970-01-01) was a Thursday, so
-    // Sunday-aligned buckets are offset by 3 days from a plain 604800 floor.
-    const offset = 3 * 86400;
+    // `crypto_utc` (Binance / TradingView Crypto) opens weekly candles on MONDAY 00:00 UTC
+    // (1970-01-05 = offset 4 days from Thursday epoch).
+    // Legacy MT5/Exness `utc` publishes PERIOD_W1 bars aligned to SUNDAY 00:00 UTC (offset 3 days).
+    const offset = alignment === "crypto_utc" ? 4 * 86400 : 3 * 86400;
     return Math.floor((sec - offset) / 604800) * 604800 + offset;
   }
   const step = TF_SECONDS[tf];
@@ -161,6 +167,8 @@ export function isNyCloseAlignedBatch(bars: readonly StoredCandle[], tf: "4h" | 
 export class BarAggregator {
   private readonly active = new Map<string, StoredCandle>();
   private readonly latestQuotes = new Map<string, TickData>();
+  private readonly symbolAlignments = new Map<string, SessionAlignment>();
+  private readonly exchangeCandleSymbols = new Set<string>();
   private dirtyBars = new Map<string, { symbol: string; tf: Timeframe; bar: StoredCandle }>();
   private readonly flushTimer: NodeJS.Timeout;
 
@@ -177,9 +185,31 @@ export class BarAggregator {
     return this.alignment;
   }
 
+  /** Override session alignment for a specific symbol (e.g. `crypto_utc` for Binance 24/7 pairs). */
+  setSymbolAlignment(symbol: string, alignment: SessionAlignment): void {
+    this.symbolAlignments.set(symbol.toUpperCase(), alignment);
+  }
+
+  getSymbolAlignment(symbol: string): SessionAlignment {
+    return this.symbolAlignments.get(symbol.toUpperCase()) ?? this.alignment;
+  }
+
+  /**
+   * Mark a symbol whose OHLCV candles are driven directly by authoritative
+   * exchange kline streams (e.g. Binance `@kline_1m`) so `@bookTicker` bid ticks
+   * update live quotes/alerts without distorting exchange OHLCV highs/lows.
+   */
+  setExchangeCandleDriven(symbol: string, enabled = true): void {
+    const sym = symbol.toUpperCase();
+    if (enabled) this.exchangeCandleSymbols.add(sym);
+    else this.exchangeCandleSymbols.delete(sym);
+  }
+
   seedFromStore(symbols: readonly string[]): void {
-    for (const sym of symbols) {
-      if (this.alignment === "ny_close") {
+    for (const rawSym of symbols) {
+      const sym = rawSym.toUpperCase();
+      const symAlignment = this.getSymbolAlignment(sym);
+      if (symAlignment === "ny_close") {
         // Ensure 4h/1d bars are seeded from 1h bars if 4h/1d were cleared on alignment switch
         const hourly = this.store.getCandles(sym, "1h", { limit: 2000 });
         if (hourly.length > 0) {
@@ -209,13 +239,14 @@ export class BarAggregator {
   ingestHistory(symbol: string, tf: Timeframe, bars: readonly StoredCandle[]): CandleUpdateEvent | null {
     if (bars.length === 0) return null;
     const sym = symbol.toUpperCase();
+    const symAlignment = this.getSymbolAlignment(sym);
 
     // In ny_close mode, ignore UTC-aligned broker 4h/1d history (e.g. Exness MT5)
     // so it never pollutes NY 5pm aligned candles resampled from 1h.
     // For 1w, Sunday 00:00 UTC covers the same Mon–Fri trading week as Sunday 17:00 NY,
     // so re-anchor each weekly bar's timestamp to Sunday 17:00 NY to preserve full multi-year history.
     let effectiveBars = bars;
-    if (this.alignment === "ny_close") {
+    if (symAlignment === "ny_close") {
       if ((tf === "4h" || tf === "1d") && !isNyCloseAlignedBatch(bars, tf)) {
         return null;
       }
@@ -231,7 +262,7 @@ export class BarAggregator {
 
     // When 1h history arrives in ny_close mode, derive authoritative NY-5pm 4h & 1d candles
     // from stored 1h bars so every feed (Exness, Deriv, cTrader, OANDA) renders identical 4H/1D open/close.
-    if (this.alignment === "ny_close" && tf === "1h") {
+    if (symAlignment === "ny_close" && tf === "1h") {
       const allHourly = this.store.getCandles(sym, "1h", { limit: 2000 });
       if (allHourly.length > 0) {
         const h4 = resampleHourlyBars(allHourly, "4h", "ny_close");
@@ -254,6 +285,7 @@ export class BarAggregator {
   }
 
   private syncLatestWeeklyFromDaily(sym: string): void {
+    const symAlignment = this.getSymbolAlignment(sym);
     const recentDaily = this.store.getCandles(sym, "1d", { limit: 14 });
     const activeDaily = this.active.get(`${sym}:1d`);
     const combined = [...recentDaily];
@@ -268,9 +300,9 @@ export class BarAggregator {
     if (combined.length === 0) return;
 
     const newestDaily = combined[combined.length - 1]!;
-    const latestWeekTime = bucketTimeSec(newestDaily.time * 1000, "1w", this.alignment);
+    const latestWeekTime = bucketTimeSec(newestDaily.time * 1000, "1w", symAlignment);
     const weekDailies = combined.filter(
-      (b) => bucketTimeSec(b.time * 1000, "1w", this.alignment) === latestWeekTime,
+      (b) => bucketTimeSec(b.time * 1000, "1w", symAlignment) === latestWeekTime,
     );
     if (weekDailies.length === 0) return;
 
@@ -363,16 +395,113 @@ export class BarAggregator {
     return null;
   }
 
+  /**
+   * Apply an authoritative live 1m OHLCV bar from an exchange stream (e.g. Binance `@kline_1m`),
+   * persisting closed bars immediately and rolling its exact trade highs/lows/close into 5m..1w.
+   */
+  onExchange1mBar(symbol: string, incoming: StoredCandle, isClosed = false): CandleUpdateEvent[] {
+    const sym = symbol.toUpperCase();
+    const symAlignment = this.getSymbolAlignment(sym);
+    const updates: CandleUpdateEvent[] = [];
+
+    // 1. Authoritative 1m bar — exact exchange open/high/low/close/volume
+    const m1Key = `${sym}:1m`;
+    const prevM1 = this.active.get(m1Key);
+    if (prevM1 && incoming.time < prevM1.time) {
+      return [];
+    }
+    const volDelta =
+      prevM1 && prevM1.time === incoming.time
+        ? Math.max(0, incoming.volume - prevM1.volume)
+        : incoming.volume;
+
+    if (prevM1 && prevM1.time < incoming.time) {
+      this.store.upsertCandles(sym, "1m", [prevM1]);
+    }
+    const nextM1: StoredCandle = { ...incoming };
+    this.active.set(m1Key, nextM1);
+    if (isClosed) {
+      this.store.upsertCandles(sym, "1m", [nextM1]);
+      this.dirtyBars.delete(m1Key);
+    } else {
+      this.dirtyBars.set(m1Key, { symbol: sym, tf: "1m", bar: { ...nextM1 } });
+    }
+    updates.push({
+      type: "candle",
+      symbol: sym,
+      timeframe: "1m",
+      open: nextM1.open,
+      high: nextM1.high,
+      low: nextM1.low,
+      close: nextM1.close,
+      volume: nextM1.volume,
+      timestamp: nextM1.time,
+    });
+
+    // 2. Roll exact exchange OHLCV into higher timeframes (5m..1w)
+    for (const tf of TIMEFRAMES) {
+      if (tf === "1m") continue;
+      const barTime = bucketTimeSec(incoming.time * 1000, tf, symAlignment);
+      const key = `${sym}:${tf}`;
+      let bar = this.active.get(key);
+
+      if (!bar || bar.time < barTime) {
+        if (bar) {
+          this.store.upsertCandles(sym, tf, [bar]);
+        }
+        bar = {
+          time: barTime,
+          open: incoming.open,
+          high: incoming.high,
+          low: incoming.low,
+          close: incoming.close,
+          volume: incoming.volume,
+        };
+        this.active.set(key, bar);
+      } else if (bar.time === barTime) {
+        if (incoming.high > bar.high) bar.high = incoming.high;
+        if (incoming.low < bar.low) bar.low = incoming.low;
+        bar.close = incoming.close;
+        bar.volume += volDelta;
+      } else {
+        continue;
+      }
+
+      this.dirtyBars.set(key, { symbol: sym, tf, bar: { ...bar } });
+      updates.push({
+        type: "candle",
+        symbol: sym,
+        timeframe: tf,
+        open: bar.open,
+        high: bar.high,
+        low: bar.low,
+        close: bar.close,
+        volume: bar.volume,
+        timestamp: bar.time,
+      });
+    }
+
+    return updates;
+  }
+
   onTick(tick: TickData): CandleUpdateEvent[] {
     const sym = tick.symbol.toUpperCase();
     this.latestQuotes.set(sym, { ...tick, symbol: sym });
 
+    // For exchange-kline-driven symbols (Binance), `@kline_1m` is the single
+    // authoritative source of OHLCV bars so bookTicker bid ticks never introduce
+    // spread artifacts or drift from TradingView/Binance candles.
+    if (this.exchangeCandleSymbols.has(sym)) {
+      return [];
+    }
+
+    const symAlignment = this.getSymbolAlignment(sym);
     // Forex/MT5/cTrader charts build OHLC bars from Bid price
     const price = tick.bid;
     const updates: CandleUpdateEvent[] = [];
 
     for (const tf of TIMEFRAMES) {
-      const barTime = bucketTimeSec(tick.timestamp, tf, this.alignment);
+      const barTime = bucketTimeSec(tick.timestamp, tf, symAlignment);
       const key = `${sym}:${tf}`;
       let bar = this.active.get(key);
 

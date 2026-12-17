@@ -1,3 +1,5 @@
+import { BinanceBridgeSource } from "./bridge/binanceBridge.ts";
+import { CompositeBridge } from "./bridge/compositeBridge.ts";
 import { CTraderBridgeSource } from "./bridge/ctraderBridge.ts";
 import { FileBridgeSource } from "./bridge/fileBridge.ts";
 import { SimProvider } from "./bridge/simProvider.ts";
@@ -29,7 +31,11 @@ async function main() {
     console.warn("[KandlHub] WARNING: ALLOW_OPEN_ACCESS=1 — anyone who can reach the hub is the owner.");
   }
 
-  const registry = new InstrumentRegistry(config.symbols);
+  const initialSymbols = [
+    ...config.symbols,
+    ...(config.binanceCryptoEnabled ? config.cryptoSymbols : []),
+  ];
+  const registry = new InstrumentRegistry(initialSymbols);
   const store = new SqliteStore(config.dataDir);
 
   // If the candle session alignment changed (e.g. utc -> ny_close), clear old 4h/1d/1w bars
@@ -44,7 +50,16 @@ async function main() {
   }
 
   const aggregator = new BarAggregator(store, config.candleSessionAlignment);
-  aggregator.seedFromStore(config.symbols);
+  const configureCryptoAggregator = (sym: string) => {
+    aggregator.setSymbolAlignment(sym, "crypto_utc");
+    aggregator.setExchangeCandleDriven(sym, true);
+  };
+  if (config.binanceCryptoEnabled) {
+    for (const sym of config.cryptoSymbols) {
+      configureCryptoAggregator(sym);
+    }
+  }
+  aggregator.seedFromStore(initialSymbols);
 
   const bus = new FanoutBus({ coalesceMs: config.fanoutCoalesceMs });
   const telegramBot = new TelegramBotService(store, config);
@@ -79,6 +94,13 @@ async function main() {
     const healed = aggregator.ingestHistory(symbol, tf, bars);
     if (healed) {
       bus.broadcastCandle(healed);
+    }
+  };
+
+  const handleExchange1mBar = (symbol: string, bar: StoredCandle, isClosed: boolean) => {
+    const candleUpdates = aggregator.onExchange1mBar(symbol, bar, isClosed);
+    for (const c of candleUpdates) {
+      bus.broadcast(c);
     }
   };
 
@@ -294,8 +316,33 @@ async function main() {
     feedConnected = () => source.getStatus().connected || remoteStatus.connected;
   }
 
+  // ── Optional free Binance Spot public feed for 24/7 crypto pairs ──
+  const binanceBridge =
+    config.binanceCryptoEnabled && config.cryptoSymbols.length > 0
+      ? new BinanceBridgeSource(config.cryptoSymbols, {
+          onHello: (info) => {
+            if (info.symbols) registry.updateFromBridge(info.symbols);
+            bus.broadcast({
+              type: "status",
+              bridgeConnected: true,
+              feedSource: "live",
+            });
+          },
+          onDisconnect: () => {
+            if (!feedConnected()) announceDisconnected();
+          },
+          onTick: handleTick,
+          onLive1mBar: handleExchange1mBar,
+          onBars: handleBars,
+        })
+      : null;
+
+  const compositeFeed: FeedStatusProvider = binanceBridge
+    ? new CompositeBridge(feed, binanceBridge, configureCryptoAggregator)
+    : feed;
+
   const getFeedSource = (): FeedSource => {
-    if (feedConnected()) return liveFeedLabel;
+    if (feedConnected() || binanceBridge?.getStatus().connected) return liveFeedLabel;
     if (usingSim) return "simulated";
     return "disconnected";
   };
@@ -308,12 +355,17 @@ async function main() {
     bus,
     alerts,
     telegramBot,
-    bridge: feed,
+    bridge: compositeFeed,
     getFeedSource,
     onRemoteIngest: handleRemoteIngest,
   });
 
   await startFeed();
+  if (binanceBridge) {
+    void binanceBridge.start().catch((err) => {
+      console.warn(`[Binance] Startup warning: ${err instanceof Error ? err.message : String(err)}`);
+    });
+  }
   await httpServer.start();
   await telegramBot.start();
 
@@ -333,7 +385,7 @@ async function main() {
     telegramBot.stop();
     sim?.stop();
     aggregator.close();
-    await stopFeed();
+    await Promise.all([stopFeed(), binanceBridge?.stop()]);
     await httpServer.stop();
     store.close();
     process.exit(0);
