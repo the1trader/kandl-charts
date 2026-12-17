@@ -6,9 +6,15 @@ Use **Fly.io** (`1x shared-cpu-1x`, 256 MB, fixed ~$2.09/mo + hard 120-viewer & 
 
 ## Part 1 — Cloudflare Setup (Do This First — Works With Both Fly.io & Oracle)
 
-1. **Add your domain to Cloudflare (Free plan)** and create a proxied (Orange Cloud) record:
-   - While on Fly.io: `CNAME` `hub` → `kandl-charts.fly.dev` (Proxied)
-   - When failing over to Oracle Cloud: switch `hub` → `A` record `<ORACLE_VM_PUBLIC_IP>` (Proxied)
+1. **Add `kandl.online` to Cloudflare (Free plan)** (update nameservers in Porkbun to the 2 Cloudflare nameservers) and use the **Best-of-Both-Worlds** split:
+   - **Frontend (`kandl.online` + `www.kandl.online`) → DNS Only (Grey Cloud)** to Vercel (`A @ → 216.198.79.1`, `CNAME www → 3e493ea74f2401c7.vercel-dns-017.com.`). Vercel handles global Edge CDN + DDoS + SSL natively with zero double-proxy issues.
+   - **Hub API & WS (`hub.kandl.online`) → Proxied (Orange Cloud)**:
+     - While on Fly.io:
+       - `CNAME` `hub` → `3q0nglp.kandl-charts.fly.dev` (**Proxied / Orange Cloud**)
+       - `CNAME` `_acme-challenge.hub` → `hub.kandl.online.3q0nglp.flydns.net` (**DNS Only / Grey Cloud**)
+       - `TXT` `_fly-ownership.hub` → `app-3q0nglp` (**DNS Only**)
+     - When failing over to Oracle Cloud: switch `hub` → `A` record `<ORACLE_VM_PUBLIC_IP>` (**Proxied / Orange Cloud**).
+   - **Secondary domain (`kandl.one`)**: Keep on Vercel DNS redirecting to `https://www.kandl.online`.
 2. **SSL/TLS mode:** Set to **Full (strict)**.
 3. **WAF Rate Limiting Rules (Free tier includes custom rules + rate limit rule):**
    - **Rule 1 (Auth brute-force protection):**
@@ -17,8 +23,8 @@ Use **Fly.io** (`1x shared-cpu-1x`, 256 MB, fixed ~$2.09/mo + hard 120-viewer & 
    - **Rule 2 (Bot Fight Mode):** Security → Bots → enable **Bot Fight Mode** (free).
    - **Rule 3 (Under Attack Switch):** If a spike ever happens, flip **Under Attack Mode** ON in Cloudflare Overview — zero packets hit Fly.io/Oracle without passing JS challenge.
 4. **Tell Kandl Hub to trust `CF-Connecting-IP` ONLY after Cloudflare proxy is active:**
-   - On Fly.io: set `TRUST_CLOUDFLARE = '1'` in `fly.toml` (or `flyctl secrets set TRUST_CLOUDFLARE=1`) once traffic flows exclusively through your Cloudflare domain.
-   - Update Vercel `VITE_HUB_URL=https://hub.<yourdomain>` and `ALLOWED_ORIGINS` + `vercel.json` CSP `connect-src` to include `https://hub.<yourdomain> wss://hub.<yourdomain>`.
+   - On Fly.io: set `TRUST_CLOUDFLARE = '1'` in `fly.toml` (or `flyctl secrets set TRUST_CLOUDFLARE=1`) once traffic flows exclusively through `hub.kandl.online`.
+   - Update Vercel `VITE_HUB_URL=https://hub.kandl.online` (CSP & `ALLOWED_ORIGINS` already allow `hub.kandl.online`).
 
 ---
 
@@ -43,14 +49,14 @@ Use **Fly.io** (`1x shared-cpu-1x`, 256 MB, fixed ~$2.09/mo + hard 120-viewer & 
    - Copy secrets (`CTRADER_*`, `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `BRIDGE_TOKEN`, `ACCESS_TOKENS`, `USER_TIERS`) from your password manager / Fly secrets.
    - Set:
      ```env
-     HUB_DOMAIN=hub.<yourdomain>
+     HUB_DOMAIN=hub.kandl.online
      PUBLIC_WATCH_ENABLED=1
      MAX_TOTAL_WS=2000
      MAX_ANON_WS=1200
      MAX_ANON_WS_PER_IP=5
      MAX_DAILY_EGRESS_MB=50000
      TRUST_CLOUDFLARE=1
-     ALLOWED_ORIGINS=https://kandl-charts.vercel.app,https://<yourdomain>
+     ALLOWED_ORIGINS=https://kandl.online,https://www.kandl.online,https://kandl.one,https://www.kandl.one,https://hub.kandl.online,https://kandl-charts.vercel.app
      # Keep 0 while Fly.io is still polling @kandlchartsbot! Flip to 1 right when Fly.io stops.
      TELEGRAM_POLL_ENABLED=0
      ```

@@ -46,7 +46,7 @@ services:
     security_opt:
       - no-new-privileges:true
     environment:
-      - HUB_DOMAIN=${HUB_DOMAIN:-hub.kandlcharts.com}
+      - HUB_DOMAIN=${HUB_DOMAIN:-hub.kandl.online}
     ports:
       - "80:80"
       - "443:443"
