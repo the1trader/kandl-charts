@@ -12,6 +12,7 @@ import {
   inSession,
   MAX_BOXES,
   MAX_PLOTS,
+  ONE_CLUB_SEEDED_KEY,
   parseSessionWindow,
   saveCustomScript,
   sessionRanges,
@@ -441,6 +442,66 @@ describe("built-in templates: all 5 execute cleanly on multi-day candles", () =>
     expect(res.scene.boxes.every((b) => b.borderColor === "transparent")).toBe(true);
   });
 
+  it("Sessions by ONE club carries all 15 thefreechart inputs with his defaults", () => {
+    const tpl = BUILT_IN_TEMPLATES.find((t) => t.id === "one-club-sessions")!;
+    const res = executeCustomScript(tpl.code, candles, tpl.defaultInputs);
+    expect(res.ok).toBe(true);
+    expect(res.declaredInputs.map((i) => i.id)).toEqual([
+      "showAsian", "asianSess", "asianColor",
+      "showLondon", "londonSess", "londonColor",
+      "showNy", "nySess", "nyColor",
+      "timezone", "useUtcOffset", "utcOffsetHours",
+      "maxBoxes", "fillAlpha", "showTitles",
+    ]);
+    expect(tpl.defaultInputs).toEqual({
+      showAsian: true, asianSess: "20:00-00:00", asianColor: "#4b79a1",
+      showLondon: true, londonSess: "02:00-05:30", londonColor: "#4b8781",
+      showNy: true, nySess: "07:30-11:00", nyColor: "#8d6267",
+      timezone: "America/New_York", useUtcOffset: false, utcOffsetHours: 0,
+      maxBoxes: 51, fillAlpha: 0.15, showTitles: false,
+    });
+    // Default fills are his colours at 0.15 opacity (0x26 alpha).
+    const fills = new Set(res.scene.boxes.map((b) => b.fillColor));
+    expect(fills).toEqual(new Set(["#4b79a126", "#4b878126", "#8d626726"]));
+  });
+
+  it("Sessions by ONE club settings actually move the boxes", () => {
+    const tpl = BUILT_IN_TEMPLATES.find((t) => t.id === "one-club-sessions")!;
+    const base = executeCustomScript(tpl.code, candles, tpl.defaultInputs);
+
+    // Sessions Count caps the total across all three sessions, newest kept.
+    const capped = executeCustomScript(tpl.code, candles, { ...tpl.defaultInputs, maxBoxes: 3 });
+    expect(capped.scene.boxes).toHaveLength(3);
+    const baseStarts = base.scene.boxes.map((b) => b.startTime).sort((a, b) => a - b);
+    expect(capped.scene.boxes.map((b) => b.startTime).sort((a, b) => a - b))
+      .toEqual(baseStarts.slice(-3));
+
+    // Custom session time + colour + titles flow through.
+    const custom = executeCustomScript(tpl.code, candles, {
+      ...tpl.defaultInputs,
+      showLondon: false, showNy: false,
+      asianSess: "21:00-23:00", asianColor: "#ff0000",
+      fillAlpha: 0.5, showTitles: true,
+    });
+    expect(custom.scene.boxes.length).toBeGreaterThan(0);
+    expect(custom.scene.boxes.every((b) => b.fillColor === "#ff000080")).toBe(true);
+    expect(custom.scene.boxes.every((b) => b.label === "Asian")).toBe(true);
+    expect(custom.scene.boxes[0]!.startTime).not.toBe(base.scene.boxes[0]!.startTime);
+
+    // Fixed UTC+7 reads Asian 20:00-00:00 as 13:00-17:00 UTC, identical
+    // to running that window directly in UTC.
+    const fixed = executeCustomScript(tpl.code, candles, {
+      ...tpl.defaultInputs, showLondon: false, showNy: false,
+      useUtcOffset: true, utcOffsetHours: 7,
+    });
+    const direct = executeCustomScript(tpl.code, candles, {
+      ...tpl.defaultInputs, showLondon: false, showNy: false,
+      asianSess: "13:00-17:00", timezone: "UTC",
+    });
+    expect(fixed.scene.boxes.map((b) => [b.startTime, b.endTime]))
+      .toEqual(direct.scene.boxes.map((b) => [b.startTime, b.endTime]));
+  });
+
   it("runs ICT Killzones & Trading Sessions template", () => {
     const tpl = BUILT_IN_TEMPLATES.find((t) => t.id === "ict-sessions")!;
     const res = executeCustomScript(tpl.code, candles, tpl.defaultInputs);
@@ -499,6 +560,7 @@ describe("built-in templates: all 5 execute cleanly on multi-day candles", () =>
 describe("pane-layout & store", () => {
   beforeEach(() => {
     safeStorage.removeItem(CUSTOM_SCRIPTS_STORAGE_KEY);
+    safeStorage.removeItem(ONE_CLUB_SEEDED_KEY);
     __resetCustomScriptsStoreForTests();
   });
 
@@ -519,26 +581,86 @@ describe("pane-layout & store", () => {
     expect(two.volume.bottom).toBeGreaterThan(1 - rsiM.top);
   });
 
-  it("seeds default starter scripts disabled and supports CRUD & input updates", () => {
+  it("seeds Sessions by ONE club enabled, others disabled, supports CRUD & input updates", () => {
     const initial = getCustomScripts();
-    expect(initial.length).toBe(2);
-    expect(initial.every((s) => s.enabled === false)).toBe(true);
+    expect(initial.length).toBe(3);
+    expect(initial[0]!.name).toBe("Sessions by ONE club");
+    expect(initial[0]!.enabled).toBe(true);
+    expect(initial.slice(1).every((s) => s.enabled === false)).toBe(true);
 
-    const toggled = toggleCustomScript(initial[0]!.id);
+    const ict = initial.find((s) => s.builtInTemplateId === "ict-sessions")!;
+    const toggled = toggleCustomScript(ict.id);
     expect(toggled?.enabled).toBe(true);
 
-    const updated = updateScriptInput(initial[0]!.id, "asiaWin", "19:30-00:00");
+    const updated = updateScriptInput(ict.id, "asiaWin", "19:30-00:00");
     expect(updated?.inputs.asiaWin).toBe("19:30-00:00");
 
     const created = createScriptFromTemplate("custom-rsi", { name: "My RSI" });
     expect(created.name).toBe("My RSI");
-    expect(getCustomScripts().length).toBe(3);
+    expect(getCustomScripts().length).toBe(4);
 
     const edited = saveCustomScript({ ...created, name: "Renamed RSI" });
     expect(edited.name).toBe("Renamed RSI");
     expect(getCustomScripts().find((s) => s.id === created.id)?.name).toBe("Renamed RSI");
 
     deleteCustomScript(created.id);
-    expect(getCustomScripts().length).toBe(2);
+    expect(getCustomScripts().length).toBe(3);
+  });
+
+  it("upgrades a stored old 8-input Sessions by ONE club in place", () => {
+    const oldCode = [
+      'const fillOpacity = input.number("fillOpacity", "Fill Opacity", 0.15, {});',
+      'const showTitles = input.bool("showTitles", "Show Titles", false, {});',
+    ].join("\n");
+    safeStorage.setItem(CUSTOM_SCRIPTS_STORAGE_KEY, JSON.stringify([{
+      id: "seed-one-club-sessions",
+      name: "Sessions by ONE club",
+      code: oldCode,
+      enabled: true,
+      inputs: {
+        showAsian: true, asianColor: "#ff0000",
+        showLondon: false, londonColor: "#1f8a8a",
+        showNy: true, nyColor: "#b0534f",
+        fillOpacity: 0.3, showTitles: true,
+      },
+      updatedAt: 1,
+      builtInTemplateId: "one-club-sessions",
+    }]));
+    __resetCustomScriptsStoreForTests();
+
+    const scripts = getCustomScripts();
+    expect(scripts).toHaveLength(1);
+    const one = scripts[0]!;
+    expect(one.enabled).toBe(true);
+    expect(one.code).toContain('input.session("asianSess"');
+    // Trader-changed values survive; old default colours become his originals.
+    expect(one.inputs.asianColor).toBe("#ff0000");
+    expect(one.inputs.showLondon).toBe(false);
+    expect(one.inputs.fillAlpha).toBe(0.3);
+    expect(one.inputs.showTitles).toBe(true);
+    expect(one.inputs.londonColor).toBe("#4b8781");
+    expect(one.inputs.nyColor).toBe("#8d6267");
+    expect(one.inputs.asianSess).toBe("20:00-00:00");
+    expect(one.inputs.timezone).toBe("America/New_York");
+    expect(one.inputs.maxBoxes).toBe(51);
+  });
+
+  it("seeds Sessions by ONE club once into a pre-existing list; deletion sticks", () => {
+    safeStorage.setItem(CUSTOM_SCRIPTS_STORAGE_KEY, JSON.stringify([{
+      id: "seed-ict-sessions", name: "ICT Killzones & Trading Sessions",
+      code: "// ict", enabled: false, inputs: {}, updatedAt: 1,
+      builtInTemplateId: "ict-sessions",
+    }]));
+    __resetCustomScriptsStoreForTests();
+
+    const scripts = getCustomScripts();
+    expect(scripts.map((s) => s.name)).toEqual([
+      "Sessions by ONE club", "ICT Killzones & Trading Sessions",
+    ]);
+    expect(scripts[0]!.enabled).toBe(true);
+
+    deleteCustomScript(scripts[0]!.id);
+    __resetCustomScriptsStoreForTests();
+    expect(getCustomScripts().map((s) => s.name)).toEqual(["ICT Killzones & Trading Sessions"]);
   });
 });

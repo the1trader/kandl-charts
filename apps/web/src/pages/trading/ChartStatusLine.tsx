@@ -57,6 +57,9 @@ export interface ChartStatusLineProps {
   showStatusTitle?: boolean;
   statusTitleMode?: "ticker" | "description" | "both";
   showOpenMarketStatus?: boolean;
+  /** Live market status shown on the canvas legend (TV-style), hide via
+   *  Status line > Open market status. */
+  marketStatus?: "live" | "demo" | "offline";
   showStatusOhlc?: boolean;
   showStatusChange?: boolean;
   /** Status line > Last day change values: % vs previous day close. */
@@ -64,7 +67,6 @@ export interface ChartStatusLineProps {
   lastDayChange?: number | null;
   showStatusVolume?: boolean;
   showStatusBidAsk?: boolean;
-  showToolbarQuote?: boolean;
   showBuySellButtons?: boolean;
   showStatusIndicators?: boolean;
   showStatusIndicatorTitles?: boolean;
@@ -246,13 +248,13 @@ export function ChartStatusLine({
   showStatusTitle = true,
   statusTitleMode = "ticker",
   showOpenMarketStatus = true,
+  marketStatus,
   showStatusOhlc = true,
   showStatusChange = true,
   showStatusVolume = false,
   showLastDayChange = false,
   lastDayChange = null,
   showStatusBidAsk = false,
-  showToolbarQuote = false,
   showBuySellButtons = false,
   showStatusIndicators = true,
   showStatusIndicatorTitles = true,
@@ -339,22 +341,46 @@ export function ChartStatusLine({
           </span>
         )}
         {showStatusTitle && (
-          <span className="inline-flex items-center gap-1.5">
-            <span className="text-foreground font-semibold text-[13px] tracking-tight">
+          <span className="inline-flex items-center gap-1.5 font-sans">
+            <span className="text-foreground font-medium text-[13px] tracking-tight">
               {titleText}
             </span>
             <span className="text-muted-foreground/60">·</span>
-            <span className="text-foreground/80 font-medium text-[12px]">{timeframe}</span>
+            <span className="text-foreground/80 text-[12px]">{timeframe}</span>
+            <span className="text-muted-foreground/60">·</span>
+            <span className="text-foreground/80 text-[12px]">Kandl</span>
           </span>
         )}
-        {showOpenMarketStatus && (
+        {showOpenMarketStatus && marketStatus && (
           <span
-            title={tick ? "Market live" : "Waiting for quote"}
+            title={
+              marketStatus === "live"
+                ? "Live market stream"
+                : marketStatus === "demo"
+                  ? "Simulated demo stream"
+                  : "Stream disconnected"
+            }
             className={cn(
-              "inline-block h-1.5 w-1.5 rounded-full",
-              tick ? "bg-[#089981]" : "bg-amber-400/70",
+              "inline-flex items-center gap-1 font-sans text-[11px] font-medium",
+              marketStatus === "live"
+                ? "text-[#089981]"
+                : marketStatus === "demo"
+                  ? "text-amber-400"
+                  : "text-[#f23645]",
             )}
-          />
+          >
+            <span
+              className={cn(
+                "inline-block h-1.5 w-1.5 rounded-full",
+                marketStatus === "live"
+                  ? "bg-[#089981]"
+                  : marketStatus === "demo"
+                    ? "bg-amber-400"
+                    : "bg-[#f23645]",
+              )}
+            />
+            {marketStatus === "live" ? "Live" : marketStatus === "demo" ? "Demo" : "Offline"}
+          </span>
         )}
         {legend && showOhlcLegend && (
           <OhlcvValuesRow
@@ -694,11 +720,6 @@ export function ChartStatusLine({
                   label="Bid / Ask / Spread"
                   checked={showStatusBidAsk}
                   onClick={() => togglePref({ showStatusBidAsk: !showStatusBidAsk })}
-                />
-                <CheckRow
-                  label="Toolbar bid/ask prices"
-                  checked={showToolbarQuote}
-                  onClick={() => togglePref({ showToolbarQuote: !showToolbarQuote })}
                 />
                 <CheckRow
                   label="Countdown in status line"

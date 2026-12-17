@@ -56,15 +56,12 @@ import {
   Undo2,
   X,
 } from "lucide-react";
-import { useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
-  getHubFeedStatus,
   kandlSymbolsApi,
-  subscribeHubFeedStatus,
   type HubSymbolSearchItem,
 } from "../../adapter/kandl-hub.ts";
 import { getAdapter, hasAdapter } from "../../adapter/registry.ts";
-import { KandlMark } from "../../components/KandlLogo.tsx";
 import { useAuthGate } from "../../auth/index.ts";
 import { useTelegramAccount } from "../../hooks/useTelegramAccount.ts";
 import {
@@ -75,7 +72,7 @@ import {
 import { INDICATOR_REGISTRY, type IndicatorType } from "../../lib/indicators.ts";
 import { safeStorage } from "../../lib/safe-storage.ts";
 import { matchesPairSearch, rankPairSearch } from "../../lib/symbolSearch.ts";
-import { cn, formatNumber } from "../../lib/utils.ts";
+import { cn } from "../../lib/utils.ts";
 import { useTradingStore } from "../../services/store.tsx";
 import { toast } from "../../services/toast.ts";
 import { loadCustomSymbols } from "./watchlistStore.ts";
@@ -89,7 +86,7 @@ import {
 } from "./constants.ts";
 import { ChartTemplatesMenu } from "./ChartTemplatesMenu.tsx";
 import { ReplayHUD } from "./ReplayHUD.tsx";
-import { formatSpreadPips, getPipDigits } from "./utils.ts";
+import { getPipDigits } from "./utils.ts";
 
 export interface ChartToolbarProps {
   selectedSymbol: string;
@@ -208,7 +205,6 @@ export function ChartToolbar({
   const symbolInputRef = useRef<HTMLInputElement>(null);
   const symbolHadInputKeyRef = useRef(true);
   const indicatorMenuRef = useRef<HTMLDivElement>(null);
-  const feedStatus = useSyncExternalStore(subscribeHubFeedStatus, getHubFeedStatus);
   const chartPrefs = useChartPreferences();
   const isHubAdapter = hasAdapter() && getAdapter().name === "kandl-hub";
   const tgAccount = useTelegramAccount();
@@ -401,64 +397,17 @@ export function ChartToolbar({
     }
   };
 
-  // Spread in standard trader pips via shared precision helper.
   const pipDigits = getPipDigits(symbolInfo, selectedSymbol);
-  const spread = tick
-    ? formatSpreadPips(tick.bid, tick.ask, symbolInfo, selectedSymbol)
-    : "--";
 
   return (
-    <div className="flex items-center gap-1 px-2 py-1 border-b border-border bg-card text-xs shrink-0 overflow-x-auto md:overflow-visible flex-nowrap no-scrollbar">
-      <span className="hidden sm:inline-flex items-center gap-1.5 px-2 py-1 mr-0.5 rounded-md bg-primary/10 text-foreground font-bold tracking-tight text-[11px] shrink-0 select-none">
-        <KandlMark className="h-4 w-4" />
-        <span>Kandl</span>
-      </span>
-      {!hasTrading && (() => {
-        const isLive =
-          feedStatus.feedSource === "live" ||
-          feedStatus.feedSource === "exness-mt5" ||
-          feedStatus.feedSource === "ctrader";
-        return (
-          <button
-            type="button"
-            onClick={() => onRightPanel("alerts")}
-            title={
-              isLive
-                ? "Market stream live — click to open Alerts"
-                : feedStatus.feedSource === "simulated"
-                  ? "Simulated stream"
-                  : "Stream disconnected — click to open Alerts & Status"
-            }
-            className={cn(
-              "hidden lg:inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[10px] font-medium border shrink-0",
-              isLive
-                ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-400"
-                : feedStatus.feedSource === "simulated"
-                  ? "border-amber-500/30 bg-amber-500/10 text-amber-400"
-                  : "border-rose-500/30 bg-rose-500/10 text-rose-400",
-            )}
-          >
-            <span
-              className={cn(
-                "h-1.5 w-1.5 rounded-full",
-                isLive
-                  ? "bg-emerald-400"
-                  : feedStatus.feedSource === "simulated"
-                    ? "bg-amber-400"
-                    : "bg-rose-400",
-              )}
-            />
-            {isLive ? "Live" : feedStatus.feedSource === "simulated" ? "Demo" : "Offline"}
-          </button>
-        );
-      })()}
+    <div className="flex h-10 items-center gap-0.5 px-2 border-b border-border/50 bg-background text-[13px] shrink-0 overflow-x-auto md:overflow-visible flex-nowrap no-scrollbar">
       {/* Symbol Selector — TradingView style */}
       <div ref={symbolMenuRef} className="relative shrink-0">
         <button
           type="button"
           onClick={() => setShowSymbolSearch((v) => !v)}
           title="Symbol Search (⌘K)"
-          className="flex items-center gap-1.5 px-2.5 py-1 rounded-md hover:bg-secondary font-bold text-sm tracking-tight"
+          className="flex items-center gap-1.5 px-2 py-1 rounded-md hover:bg-secondary font-medium text-[13px] tracking-tight"
         >
           <Search className="h-3.5 w-3.5 text-muted-foreground" />
           {selectedSymbol}
@@ -698,30 +647,10 @@ export function ChartToolbar({
       {hasAdapter() && getAdapter().name === "demo" && (
         <span
           title="Showing offline bundled demo replay data — connect to Kandl Hub for live market prices"
-          className="inline-flex items-center px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40 text-amber-400 text-[10px] font-bold tracking-wide uppercase shrink-0"
+          className="inline-flex items-center px-1 text-amber-400 text-[11px] font-medium tracking-wide uppercase shrink-0"
         >
           DEMO
         </span>
-      )}
-
-      {/* Live Price — optional bid / ask badges (off by default for clean
-          top bar). Also hidden with the bid/ask lines (Scales and lines >
-          Bid and ask > Hidden) so hiding actually hides prices everywhere. */}
-      {chartPrefs.showToolbarQuote &&
-        tick &&
-        (chartPrefs.showBidLine || chartPrefs.showAskLine) && (
-        <div className="flex items-center gap-1 md:gap-1.5 px-1.5 md:px-2 border-l border-r border-border shrink-0">
-          <span className="inline-flex items-center gap-1 px-1 md:px-1.5 py-0.5 rounded bg-[#089981]/15 text-[#089981] font-mono font-bold text-[12px] md:text-[13px] tabular-nums tracking-tight">
-            {formatNumber(tick.bid, pipDigits)}
-          </span>
-          <span className="text-muted-foreground text-[10px] font-medium">/</span>
-          <span className="inline-flex items-center gap-1 px-1 md:px-1.5 py-0.5 rounded bg-[#f23645]/15 text-[#f23645] font-mono font-bold text-[12px] md:text-[13px] tabular-nums tracking-tight">
-            {formatNumber(tick.ask, pipDigits)}
-          </span>
-          <span className="text-muted-foreground text-[10px] font-medium ml-0.5 hidden 2xl:inline">
-            Sprd: {spread}
-          </span>
-        </div>
       )}
 
       {/* Timeframe Selector — locked to 1m while a replay session is active */}
@@ -734,10 +663,10 @@ export function ChartToolbar({
             disabled={isReplaying}
             title={isReplaying ? "Timeframe is fixed to 1m during replay" : `Switch to ${tf}`}
             className={cn(
-              "px-1.5 py-1 rounded-md text-xs font-medium transition-all",
+              "px-2 py-1 rounded-md text-[13px] transition-colors",
               tf === timeframe
-                ? "bg-primary text-primary-foreground shadow-sm"
-                : "hover:bg-secondary/80 text-muted-foreground hover:text-foreground",
+                ? "bg-secondary text-foreground font-medium"
+                : "hover:bg-secondary/60 text-muted-foreground hover:text-foreground",
               isReplaying && "opacity-40 cursor-default",
             )}
           >
@@ -812,7 +741,7 @@ export function ChartToolbar({
             <span className="hidden 2xl:inline">Indicators</span>
             <span className="2xl:hidden font-serif italic font-semibold">fx</span>
             {activeIndicators.length > 0 && (
-              <span className="bg-primary text-primary-foreground rounded-full px-1 text-[9px]">
+              <span className="bg-secondary text-muted-foreground rounded-full px-1 text-[9px]">
                 {activeIndicators.length}
               </span>
             )}
@@ -911,7 +840,7 @@ export function ChartToolbar({
             title="Create price alert (Alt+A)"
             className="inline-flex items-center gap-1 px-1.5 py-1 rounded-md hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
           >
-            <Bell className="h-3.5 w-3.5 text-amber-400" />
+            <Bell className="h-3.5 w-3.5" />
             <span className="hidden 2xl:inline text-xs font-medium">Alert</span>
           </button>
         )}
@@ -930,14 +859,10 @@ export function ChartToolbar({
                   : "Connect @kandlchartsbot for private 24/7 alerts"
             }
             className={cn(
-              "relative inline-flex items-center gap-1 px-1.5 py-1 rounded-md border transition-colors",
+              "relative inline-flex items-center gap-1.5 px-2 py-1 rounded-md transition-colors",
               showRightPanel && rightPanel === "alerts"
-                ? "border-sky-500/40 bg-sky-500/15 text-sky-300"
-                : tgAccount.status?.verified && tgAccount.status.alertsEnabled
-                  ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300 hover:bg-emerald-500/15"
-                  : tgAccount.challenge
-                    ? "border-sky-500/40 bg-sky-500/10 text-sky-300 hover:bg-sky-500/15"
-                    : "border-amber-500/35 bg-amber-500/10 text-amber-300 hover:bg-amber-500/15",
+                ? "bg-secondary text-foreground"
+                : "text-muted-foreground hover:bg-secondary/60 hover:text-foreground",
             )}
           >
             <Send className="h-3.5 w-3.5 shrink-0" />
@@ -1068,7 +993,7 @@ function AccountCluster() {
       <button
         type="button"
         onClick={() => openAuth("signup")}
-        className="rounded-md bg-[#089981] px-2 py-1 text-xs font-semibold text-white transition-colors hover:bg-[#067a68]"
+        className="rounded-md bg-foreground px-2.5 py-1 text-[13px] font-medium text-background transition-opacity hover:opacity-85"
       >
         Sign up
       </button>

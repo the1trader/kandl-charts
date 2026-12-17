@@ -11,7 +11,6 @@ import {
   BellPlus,
   Check,
   ClipboardCopy,
-  Clock,
   Minus,
   Plus,
   RotateCcw,
@@ -459,9 +458,11 @@ export interface HiddenAlertMarkerItem {
 
 /**
  * TradingView-style subtle side-arrow alert markers when full alert lines are hidden.
- * Resting state: compact arrow indicator hugging the price-axis edge.
- * Hover state: expands into a sleek dark pill (`SYMBOL Crossing PRICE ⏰`), draws a
+ * Resting state: compact bell chip hugging the price-axis edge (Thomas's pick,
+ * option D) — quiet neutral outline, accent bell, same glyph as the pill.
+ * Hover state: expands into a sleek dark pill (`SYMBOL Crossing PRICE 🔔`), draws a
  * dashed horizontal preview line across the chart, and highlights the price on the axis.
+ * Moving the cursor anywhere else collapses it back to the chip immediately.
  */
 export function PriceAxisAlertMarkers({
   markers,
@@ -477,6 +478,35 @@ export function PriceAxisAlertMarkers({
   onClickAlert?: (marker: HiddenAlertMarkerItem) => void;
 }) {
   const [hoveredId, setHoveredId] = useState<string | null>(null);
+
+  // Collapse the moment the cursor is anywhere else. mouseleave alone is not
+  // enough: chart pan/drag pointer-capture (and overlays sliding over the
+  // marker) can swallow it, leaving the pill + dashed line stuck on screen
+  // while the cursor is back out on the chart. Tracking the pointer at the
+  // window level makes "cursor elsewhere => arrow only" unconditional.
+  useEffect(() => {
+    if (!hoveredId) return;
+    const clear = () => setHoveredId(null);
+    const onPointerMove = (e: PointerEvent) => {
+      const target = e.target as Element | null;
+      if (!target?.closest?.(`[data-alert-marker="${hoveredId}"]`)) clear();
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") clear();
+    };
+    window.addEventListener("pointermove", onPointerMove, true);
+    window.addEventListener("pointerdown", onPointerMove, true);
+    window.addEventListener("wheel", clear, true);
+    window.addEventListener("blur", clear);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("pointermove", onPointerMove, true);
+      window.removeEventListener("pointerdown", onPointerMove, true);
+      window.removeEventListener("wheel", clear, true);
+      window.removeEventListener("blur", clear);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [hoveredId]);
 
   if (markers.length === 0) return null;
 
@@ -526,6 +556,7 @@ export function PriceAxisAlertMarkers({
 
             {/* Interactive side-arrow marker (expands leftward on hover) */}
             <div
+              data-alert-marker={m.id}
               style={{
                 top: Math.round(m.y),
                 right: scaleW,
@@ -539,6 +570,7 @@ export function PriceAxisAlertMarkers({
                   type="button"
                   onClick={(e) => {
                     e.stopPropagation();
+                    setHoveredId(null);
                     onClickAlert?.(m);
                   }}
                   title="Click to manage alert"
@@ -546,7 +578,7 @@ export function PriceAxisAlertMarkers({
                 >
                   <span className="inline-flex items-center gap-1.5 rounded-[4px] border border-white/25 bg-[#131722]/95 px-2 py-[3px] text-[11px] font-medium text-[#d1d4dc] shadow-lg backdrop-blur-sm whitespace-nowrap transition-all hover:border-white/45">
                     <span>{pillText}</span>
-                    <Clock className="h-3 w-3 shrink-0 text-[#d1d4dc]/80" />
+                    <Bell className="h-3 w-3 shrink-0" style={{ color: accent }} />
                   </span>
                   <span
                     style={{ borderTopColor: accent }}
@@ -558,27 +590,50 @@ export function PriceAxisAlertMarkers({
                   type="button"
                   onClick={(e) => {
                     e.stopPropagation();
+                    setHoveredId(null);
                     onClickAlert?.(m);
                   }}
                   aria-label={`Alert at ${formattedPrice}`}
                   title={pillText}
-                  className="flex items-center justify-center py-0.5 pl-1 pr-0.5 opacity-85 hover:opacity-100 transition-opacity"
+                  className="group flex items-center justify-center py-1 pl-1.5 pr-0"
                 >
-                  {/* Compact TradingView-style right-pointing alert arrow flag */}
+                  {/*
+                    Bell chip (option D): rounded chip flush to the price
+                    scale, quiet neutral outline (no loud amber frame),
+                    accent bell inside — same glyph as the hover pill, so
+                    resting and hover states read as one object.
+                  */}
                   <svg
-                    width="18"
-                    height="14"
-                    viewBox="0 0 18 14"
+                    width="22"
+                    height="16"
+                    viewBox="0 0 22 16"
                     fill="none"
-                    className="drop-shadow-sm"
+                    aria-hidden="true"
+                    className="drop-shadow-[0_1px_2px_rgba(0,0,0,0.45)]"
                   >
-                    <path
-                      d="M2.5 1H11.2L16.5 7L11.2 13H2.5C1.67 13 1 12.33 1 11.5V2.5C1 1.67 1.67 1 2.5 1Z"
-                      fill="#1e222d"
-                      stroke={accent}
-                      strokeWidth="1.2"
+                    <rect
+                      x="2"
+                      y="1.5"
+                      width="18"
+                      height="13"
+                      rx="3.5"
+                      className="fill-[#171b26]/95 stroke-white/25 transition-colors group-hover:fill-[#222633] group-hover:stroke-white/45"
+                      strokeWidth="1"
                     />
-                    <circle cx="6.5" cy="7" r="2.1" fill={accent} />
+                    <path
+                      d="M7.6 11.4v-1c.7-.6 1-1.4 1-2.4a2.4 2.4 0 1 1 4.8 0c0 1 .3 1.8 1 2.4v1Z"
+                      stroke={accent}
+                      strokeWidth="1.25"
+                      strokeLinejoin="round"
+                      className="opacity-90 transition-opacity group-hover:opacity-100"
+                    />
+                    <circle
+                      cx="11"
+                      cy="12.8"
+                      r="1"
+                      fill={accent}
+                      className="opacity-90 transition-opacity group-hover:opacity-100"
+                    />
                   </svg>
                 </button>
               )}

@@ -4,6 +4,7 @@ import { wsClient } from "./ws.ts";
 import type { Account, Order, Position, Symbol, User } from "./schemas.ts";
 import { safeStorage } from "../lib/safe-storage.ts";
 import { isHyperliquidMode } from "../hyperliquid/ui/mode.ts";
+import { markSyncDirty, readScoped, writeScoped } from "../sync/userSync.ts";
 
 type LoginMfaResponse = {
   mfaRequired: true;
@@ -337,7 +338,7 @@ export const useTradingStore = create<TradingState>((set, get) => ({
   symbols: [],
   // Symbol memory: reopen on the pair the user last watched (timeframe is
   // already remembered per symbol in terminal/context.tsx).
-  selectedSymbol: safeStorage.getItem("kandl_last_symbol")?.trim() || "BTCUSD",
+  selectedSymbol: readScoped("kandl_last_symbol")?.trim() || "BTCUSD",
   ticks: {},
   liveTicks: {},
   liveCandleUpdates: {},
@@ -514,12 +515,17 @@ export const useTradingStore = create<TradingState>((set, get) => ({
   },
 
   setSelectedSymbol: (symbol) => {
-    safeStorage.setItem("kandl_last_symbol", symbol);
-    const recent = safeStorage.getJSON<string[]>("kandl_recent_symbols", []);
-    safeStorage.setItem(
-      "kandl_recent_symbols",
-      JSON.stringify([symbol, ...recent.filter((s) => s !== symbol)].slice(0, 8)),
-    );
+    writeScoped("kandl_last_symbol", symbol);
+    let recent: string[] = [];
+    try {
+      const parsed = JSON.parse(readScoped("kandl_recent_symbols") ?? "[]") as unknown;
+      if (Array.isArray(parsed)) recent = parsed.filter((s) => typeof s === "string");
+    } catch {
+      recent = [];
+    }
+    const nextRecent = [symbol, ...recent.filter((s) => s !== symbol)].slice(0, 8);
+    writeScoped("kandl_recent_symbols", JSON.stringify(nextRecent));
+    updateWorkspaceBlob({ lastSymbol: symbol, recentSymbols: nextRecent });
     set((state) =>
       state.selectedSymbol === symbol
         ? { selectedSymbol: symbol }
@@ -534,6 +540,114 @@ export const useTradingStore = create<TradingState>((set, get) => ({
     set((state) => nextReplayState(state, action, opts));
   },
 }));
+
+// ── Workspace memory sync (entity `workspace:last`) ─────────────────────
+// Last symbol, recent symbols and timeframe-per-symbol travel as one blob
+// so another device reopens exactly where this one left off. The individual
+// scoped keys stay as the fast local read path; the blob is the sync unit.
+export const WORKSPACE_STORAGE_BASE = "kandl_workspace_v1";
+export const WORKSPACE_UPDATED_EVENT = "kandl-workspace-updated";
+
+export interface WorkspaceMemory {
+  lastSymbol?: string;
+  recentSymbols?: string[];
+  timeframeBySymbol?: Record<string, string>;
+}
+
+export function readWorkspaceMemory(): WorkspaceMemory {
+  try {
+    const parsed = JSON.parse(readScoped(WORKSPACE_STORAGE_BASE) ?? "{}") as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const raw = parsed as WorkspaceMemory;
+    return {
+      lastSymbol: typeof raw.lastSymbol === "string" ? raw.lastSymbol : undefined,
+      recentSymbols: Array.isArray(raw.recentSymbols)
+        ? raw.recentSymbols.filter((s) => typeof s === "string").slice(0, 8)
+        : undefined,
+      timeframeBySymbol:
+        raw.timeframeBySymbol && typeof raw.timeframeBySymbol === "object"
+          ? Object.fromEntries(
+              Object.entries(raw.timeframeBySymbol).filter(
+                ([, v]) => typeof v === "string",
+              ),
+            )
+          : undefined,
+    };
+  } catch {
+    return {};
+  }
+}
+
+function updateWorkspaceBlob(patch: WorkspaceMemory): void {
+  const next: WorkspaceMemory = {
+    ...readWorkspaceMemory(),
+    ...patch,
+    timeframeBySymbol: {
+      ...readWorkspaceMemory().timeframeBySymbol,
+      ...patch.timeframeBySymbol,
+    },
+  };
+  writeScoped(WORKSPACE_STORAGE_BASE, JSON.stringify(next));
+  markSyncDirty("workspace:last");
+}
+
+/** Record a timeframe choice for a symbol (terminal/context.tsx). */
+export function recordTimeframeForSymbol(symbol: string, timeframe: string): void {
+  writeScoped(`tf_${symbol}`, timeframe);
+  updateWorkspaceBlob({ timeframeBySymbol: { [symbol]: timeframe } });
+}
+
+/** Sync entity `workspace:last` — local value for upload. */
+export function readWorkspaceSyncValue(): string | null {
+  const memory = readWorkspaceMemory();
+  // Seed from the individual keys for users who predate the blob.
+  if (!memory.lastSymbol) {
+    const last = readScoped("kandl_last_symbol")?.trim();
+    if (last) memory.lastSymbol = last;
+  }
+  return Object.keys(memory).length > 0 ? JSON.stringify(memory) : null;
+}
+
+/**
+ * Sync entity `workspace:last` — apply the account copy: scoped keys, the
+ * trading store's selected symbol, and a window event so the terminal
+ * context refreshes its timeframe map live.
+ */
+export function applyWorkspaceSyncValue(value: string): void {
+  let parsed: WorkspaceMemory;
+  try {
+    parsed = JSON.parse(value) as WorkspaceMemory;
+  } catch {
+    return;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
+  const clean: WorkspaceMemory = {
+    lastSymbol: typeof parsed.lastSymbol === "string" ? parsed.lastSymbol : undefined,
+    recentSymbols: Array.isArray(parsed.recentSymbols)
+      ? parsed.recentSymbols.filter((s) => typeof s === "string").slice(0, 8)
+      : undefined,
+    timeframeBySymbol:
+      parsed.timeframeBySymbol && typeof parsed.timeframeBySymbol === "object"
+        ? Object.fromEntries(
+            Object.entries(parsed.timeframeBySymbol).filter(([, v]) => typeof v === "string"),
+          )
+        : undefined,
+  };
+  writeScoped(WORKSPACE_STORAGE_BASE, JSON.stringify(clean));
+  if (clean.lastSymbol) writeScoped("kandl_last_symbol", clean.lastSymbol);
+  if (clean.recentSymbols) {
+    writeScoped("kandl_recent_symbols", JSON.stringify(clean.recentSymbols));
+  }
+  for (const [symbol, tf] of Object.entries(clean.timeframeBySymbol ?? {})) {
+    writeScoped(`tf_${symbol}`, tf);
+  }
+  if (clean.lastSymbol) {
+    useTradingStore.setState({ selectedSymbol: clean.lastSymbol });
+  }
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event(WORKSPACE_UPDATED_EVENT));
+  }
+}
 
 /**
  * Play/pause state after a replay action. Seek and speed changes must not

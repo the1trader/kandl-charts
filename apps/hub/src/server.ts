@@ -763,6 +763,12 @@ export function createHubServer(deps: HubServerDeps) {
             });
             return;
           }
+          // Per-entity size cap: sync blobs are KBs; 512KB is generous and
+          // stops one account filling the shared volume.
+          if (body.value.length > 512 * 1024) {
+            sendJson(res, 413, { error: "Value too large", code: "VALUE_TOO_LARGE" });
+            return;
+          }
           // Enforce tiered layout sync quota (free=1, pro=3, premium=7)
           if (key === "chart_templates" || key.endsWith(":chart_templates")) {
             try {
