@@ -12,6 +12,7 @@ import {
   RefreshCw,
   Settings,
   Star,
+  X,
 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
@@ -322,6 +323,7 @@ export function TradingPage() {
     return Number.isFinite(parsed) && parsed >= 220 && parsed <= 480 ? parsed : 300;
   });
   const [mobilePanelOpen, setMobilePanelOpen] = useState(false);
+  const [mobileAlertsOpen, setMobileAlertsOpen] = useState(false);
   const [showAlertModal, setShowAlertModal] = useState(false);
   const [alertModalPrice, setAlertModalPrice] = useState<number | undefined>(undefined);
   const [showShortcuts, setShowShortcuts] = useState(false);
@@ -371,6 +373,14 @@ export function TradingPage() {
     },
     [showRightPanel, rightPanel, setRightPanel, setShowRightPanel],
   );
+
+  const openTelegramAlerts = useCallback(() => {
+    if (typeof window !== "undefined" && window.innerWidth < 768) {
+      setMobileAlertsOpen((v) => !v);
+      return;
+    }
+    handleSelectRightPanel("alerts");
+  }, [handleSelectRightPanel]);
 
   const openCreateAlert = useCallback(
     (price?: number) => {
@@ -694,6 +704,7 @@ export function TradingPage() {
         onUndoDrawing={undoDrawing}
         onRedoDrawing={redoDrawing}
         onOpenCreateAlert={() => openCreateAlert()}
+        onOpenTelegramAlerts={openTelegramAlerts}
         onOpenShortcuts={() => setShowShortcuts(true)}
         isDark={isDark}
       />
@@ -1060,6 +1071,44 @@ export function TradingPage() {
                 <RefreshCw className="h-3.5 w-3.5" />
                 Reconnect this tab
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ── Mobile Alerts & Telegram Bot Drawer (small screens) ──── */}
+      {mobileAlertsOpen && (
+        <div
+          className="md:hidden fixed inset-0 z-50 flex flex-col justify-end bg-black/60 backdrop-blur-[1px]"
+          onMouseDown={(e) => {
+            if (e.target === e.currentTarget) setMobileAlertsOpen(false);
+          }}
+        >
+          <div className="flex flex-col max-h-[85vh] bg-card border-t border-border rounded-t-2xl shadow-2xl overflow-hidden safe-area-bottom">
+            <div className="flex items-center justify-between px-4 py-2 border-b border-border/70 shrink-0">
+              <span className="text-xs font-semibold text-foreground">
+                Alerts &amp; Telegram Bot
+              </span>
+              <button
+                type="button"
+                onClick={() => setMobileAlertsOpen(false)}
+                aria-label="Close alerts panel"
+                className="p-1 rounded-md text-muted-foreground hover:bg-secondary hover:text-foreground"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="flex-1 min-h-0 overflow-y-auto">
+              <TelegramAlertsPanel
+                symbol={selectedSymbol}
+                currentPrice={tick?.bid}
+                pipDigits={pipDigits}
+                drawings={drawings}
+                onOpenCreateModal={() => {
+                  setMobileAlertsOpen(false);
+                  openCreateAlert();
+                }}
+              />
             </div>
           </div>
         </div>

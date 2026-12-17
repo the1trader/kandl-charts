@@ -2,18 +2,13 @@ import {
   Bell,
   CheckCircle2,
   Clock,
-  ExternalLink,
-  Link2,
   Megaphone,
   Pause,
   Play,
   Plus,
-  RefreshCw,
   RotateCcw,
   Send,
-  ShieldCheck,
   Trash2,
-  Unlink,
   Volume2,
   VolumeX,
   Wifi,
@@ -26,9 +21,8 @@ import {
   subscribeHubFeedStatus,
   type AlertLogItem,
   type PriceAlertItem,
-  type TelegramLinkChallengeItem,
-  type TelegramUserStatus,
 } from "../../adapter/kandl-hub.ts";
+import { useTelegramAccount } from "../../hooks/useTelegramAccount.ts";
 import {
   ALERT_SOUND_OPTIONS,
   getAlertSoundPreference,
@@ -42,6 +36,7 @@ import {
 } from "../../lib/alertSounds.ts";
 import { toast } from "../../services/toast.ts";
 import type { DrawingLine } from "./constants.ts";
+import { TelegramBotSetup } from "./TelegramBotSetup.tsx";
 
 export interface TelegramAlertsPanelProps {
   symbol: string;
@@ -62,10 +57,8 @@ export function TelegramAlertsPanel({
   const [alerts, setAlerts] = useState<PriceAlertItem[]>([]);
   const [logs, setLogs] = useState<AlertLogItem[]>([]);
   const feedStatus = useSyncExternalStore(subscribeHubFeedStatus, getHubFeedStatus);
+  const { status: tgStatus, refresh: refreshTelegram } = useTelegramAccount();
   const [telegramReady, setTelegramReady] = useState<boolean | null>(null);
-  const [tgStatus, setTgStatus] = useState<TelegramUserStatus | null>(null);
-  const [tgHandleInput, setTgHandleInput] = useState("");
-  const [tgChallenge, setTgChallenge] = useState<TelegramLinkChallengeItem | null>(null);
   const [broadcastOpen, setBroadcastOpen] = useState(false);
   const [broadcastMsg, setBroadcastMsg] = useState("");
   const [broadcastTier, setBroadcastTier] = useState<"all" | "free" | "pro" | "premium">("all");
@@ -81,47 +74,34 @@ export function TelegramAlertsPanel({
   const [volume, setVolume] = useState(() => getAlertSoundVolume());
 
   const refreshData = useCallback(() => {
-    Promise.all([
+    void refreshTelegram();
+    void Promise.allSettled([
       kandlAlertsApi.list(),
-      kandlAlertsApi.history(60).catch(() => [] as AlertLogItem[]),
+      kandlAlertsApi.history(60),
       kandlAlertsApi.health(),
-      kandlAlertsApi.telegramStatus().catch(() => null),
-    ])
-      .then(([list, hist, health, tg]) => {
-        setAlerts(list);
-        setLogs(hist);
-        setTelegramReady(health.telegramConfigured);
-        if (tg) {
-          setTgStatus(tg);
-          if (tg.verified) setTgChallenge(null);
-        }
-      })
-      .catch(() => {
-        /* hub offline */
-      });
-  }, []);
+    ]).then(([listRes, histRes, healthRes]) => {
+      if (listRes.status === "fulfilled") setAlerts(listRes.value);
+      if (histRes.status === "fulfilled") setLogs(histRes.value);
+      if (healthRes.status === "fulfilled") {
+        setTelegramReady(healthRes.value.telegramConfigured);
+      }
+    });
+  }, [refreshTelegram]);
 
   useEffect(() => {
     let active = true;
-    Promise.all([
+    void Promise.allSettled([
       kandlAlertsApi.list(),
-      kandlAlertsApi.history(60).catch(() => [] as AlertLogItem[]),
+      kandlAlertsApi.history(60),
       kandlAlertsApi.health(),
-      kandlAlertsApi.telegramStatus().catch(() => null),
-    ])
-      .then(([list, hist, health, tg]) => {
-        if (!active) return;
-        setAlerts(list);
-        setLogs(hist);
-        setTelegramReady(health.telegramConfigured);
-        if (tg) {
-          setTgStatus(tg);
-          if (tg.verified) setTgChallenge(null);
-        }
-      })
-      .catch(() => {
-        /* hub offline */
-      });
+    ]).then(([listRes, histRes, healthRes]) => {
+      if (!active) return;
+      if (listRes.status === "fulfilled") setAlerts(listRes.value);
+      if (histRes.status === "fulfilled") setLogs(histRes.value);
+      if (healthRes.status === "fulfilled") {
+        setTelegramReady(healthRes.value.telegramConfigured);
+      }
+    });
 
     const onChanged = () => refreshData();
     window.addEventListener(ALERTS_CHANGED_EVENT, onChanged);
@@ -182,6 +162,20 @@ export function TelegramAlertsPanel({
     }
   };
 
+  const handleToggleAlertTelegram = async (alert: PriceAlertItem) => {
+    const nextEnabled = alert.telegramEnabled === false;
+    try {
+      const updated = await kandlAlertsApi.update(alert.id, { telegramEnabled: nextEnabled });
+      setAlerts((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
+      toast.info(
+        nextEnabled ? "Telegram delivery ON" : "Telegram delivery OFF",
+        `${updated.symbol} @ ${updated.targetPrice}`,
+      );
+    } catch {
+      toast.error("Update failed", "Could not update Telegram setting for alert");
+    }
+  };
+
   const handleTestTelegram = async () => {
     setBusy(true);
     try {
@@ -191,36 +185,6 @@ export function TelegramAlertsPanel({
       else toast.error("Telegram failed", res.error || "Telegram test failed");
     } catch (err) {
       toast.error("Telegram failed", err instanceof Error ? err.message : "Telegram test failed");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleCreateTelegramLink = async () => {
-    setBusy(true);
-    try {
-      const challenge = await kandlAlertsApi.createTelegramLink(tgHandleInput.trim());
-      setTgChallenge(challenge);
-      toast.info(
-        "Confirm in Telegram",
-        `Open @${challenge.botUsername} and tap Start to verify your account.`,
-      );
-    } catch (err) {
-      toast.error("Invalid Telegram handle", err instanceof Error ? err.message : "Could not create link");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleUnlinkTelegram = async () => {
-    setBusy(true);
-    try {
-      await kandlAlertsApi.unlinkTelegram();
-      setTgChallenge(null);
-      refreshData();
-      toast.info("Telegram unlinked", "Alerts will no longer be sent to Telegram.");
-    } catch {
-      toast.error("Unlink failed", "Could not unlink Telegram");
     } finally {
       setBusy(false);
     }
@@ -342,159 +306,80 @@ export function TelegramAlertsPanel({
           )}
         </div>
 
-        {/* Per-User Verified Telegram Connection */}
-        {tgStatus?.botConfigured && (
-          <div className="rounded border border-border/70 bg-secondary/25 p-2 space-y-1.5">
-            <div className="flex items-center justify-between gap-1">
-              <span className="flex items-center gap-1 text-[11px] font-medium text-foreground">
-                <ShieldCheck
-                  className={`h-3.5 w-3.5 ${tgStatus.verified ? "text-emerald-400" : "text-amber-400"}`}
-                />
-                {tgStatus.verified
-                  ? tgStatus.tgUsername
-                    ? `Verified: @${tgStatus.tgUsername}`
-                    : `Verified ID: ${tgStatus.tgChatId}`
-                  : tgStatus.usingOwnerFallback
-                    ? `Owner ID: ${tgStatus.tgChatId}`
-                    : "Link Telegram for private alerts"}
+        {/* Per-User Verified Telegram Bot Connection & Preferences */}
+        <TelegramBotSetup variant="compact" />
+
+        {/* Owner-only Broadcast / Promo Drawer */}
+        {tgStatus?.botConfigured && tgStatus.isAdmin && (
+          <div className="rounded-lg border border-border/70 bg-secondary/20 px-2.5 py-2 space-y-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                setBroadcastOpen((v) => !v);
+                setBroadcastPreviewCount(null);
+              }}
+              className="w-full flex items-center justify-between text-[11px] text-muted-foreground hover:text-foreground"
+            >
+              <span className="flex items-center gap-1 font-medium">
+                <Megaphone className="h-3 w-3 text-primary" />
+                Admin Broadcast
               </span>
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={refreshData}
-                  title="Refresh Telegram status"
-                  className="p-0.5 text-muted-foreground hover:text-foreground"
-                >
-                  <RefreshCw className="h-3 w-3" />
-                </button>
-                {tgStatus.verified && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void handleUnlinkTelegram()}
-                    title="Unlink Telegram"
-                    className="p-0.5 text-muted-foreground hover:text-destructive"
-                  >
-                    <Unlink className="h-3 w-3" />
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {!tgStatus.verified && (
-              <div className="space-y-1.5">
-                <div className="flex gap-1">
-                  <input
-                    type="text"
-                    placeholder="@username or numeric TG ID"
-                    value={tgHandleInput}
-                    onChange={(e) => setTgHandleInput(e.target.value)}
-                    className="flex-1 min-w-0 bg-background border border-border rounded px-1.5 py-1 text-[11px]"
-                  />
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => void handleCreateTelegramLink()}
-                    className="inline-flex items-center gap-1 px-2 py-1 rounded bg-primary text-primary-foreground text-[11px] font-medium hover:opacity-90 shrink-0"
-                  >
-                    <Link2 className="h-3 w-3" />
-                    Verify
-                  </button>
-                </div>
-                {tgChallenge && (
-                  <div className="rounded bg-background/80 border border-primary/40 p-1.5 space-y-1 text-[10px]">
-                    <div className="text-muted-foreground">
-                      Confirm in Telegram{tgChallenge.expectedHandle ? ` as ${tgChallenge.expectedHandle}` : ""}:
-                    </div>
-                    <div className="flex items-center justify-between gap-1">
-                      <code className="font-mono text-foreground">/verify {tgChallenge.code}</code>
-                      <a
-                        href={tgChallenge.deepLink}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-0.5 text-primary hover:underline font-medium shrink-0"
-                      >
-                        Open Bot <ExternalLink className="h-2.5 w-2.5" />
-                      </a>
-                    </div>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* Owner-only Broadcast / Promo Drawer */}
-            {tgStatus.isAdmin && (
-              <div className="pt-1 border-t border-border/50 space-y-1.5">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setBroadcastOpen((v) => !v);
+              <span className="text-[10px]">
+                {tgStatus.subscriberStats?.totalReachable ?? 0} subscribers
+              </span>
+            </button>
+            {broadcastOpen && (
+              <div className="space-y-1.5 pt-0.5">
+                <select
+                  value={broadcastTier}
+                  onChange={(e) => {
+                    setBroadcastTier(e.target.value as "all" | "free" | "pro" | "premium");
                     setBroadcastPreviewCount(null);
                   }}
-                  className="w-full flex items-center justify-between text-[11px] text-muted-foreground hover:text-foreground"
+                  className="w-full bg-background border border-border rounded px-1.5 py-1 text-[11px]"
                 >
-                  <span className="flex items-center gap-1 font-medium">
-                    <Megaphone className="h-3 w-3 text-primary" />
-                    Admin Broadcast
-                  </span>
-                  <span className="text-[10px]">
-                    {tgStatus.subscriberStats?.totalReachable ?? 0} subscribers
-                  </span>
-                </button>
-                {broadcastOpen && (
-                  <div className="space-y-1.5 pt-0.5">
-                    <select
-                      value={broadcastTier}
-                      onChange={(e) => {
-                        setBroadcastTier(e.target.value as "all" | "free" | "pro" | "premium");
-                        setBroadcastPreviewCount(null);
-                      }}
-                      className="w-full bg-background border border-border rounded px-1.5 py-1 text-[11px]"
+                  <option value="all">All opted-in subscribers</option>
+                  <option value="free">Free tier only</option>
+                  <option value="pro">Pro tier only</option>
+                  <option value="premium">Premium tier only</option>
+                </select>
+                <textarea
+                  rows={3}
+                  placeholder="Promo or announcement text..."
+                  value={broadcastMsg}
+                  onChange={(e) => {
+                    setBroadcastMsg(e.target.value);
+                    setBroadcastPreviewCount(null);
+                  }}
+                  className="w-full bg-background border border-border rounded px-2 py-1 text-[11px] resize-none"
+                />
+                {broadcastPreviewCount === null ? (
+                  <button
+                    type="button"
+                    disabled={busy || !broadcastMsg.trim()}
+                    onClick={() => void handlePreviewBroadcast()}
+                    className="w-full py-1 rounded bg-secondary hover:bg-secondary/80 text-[11px] font-medium"
+                  >
+                    Preview Recipients
+                  </button>
+                ) : (
+                  <div className="flex gap-1">
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => setBroadcastPreviewCount(null)}
+                      className="px-2 py-1 rounded bg-secondary text-[11px]"
                     >
-                      <option value="all">All opted-in subscribers</option>
-                      <option value="free">Free tier only</option>
-                      <option value="pro">Pro tier only</option>
-                      <option value="premium">Premium tier only</option>
-                    </select>
-                    <textarea
-                      rows={3}
-                      placeholder="Promo or announcement text..."
-                      value={broadcastMsg}
-                      onChange={(e) => {
-                        setBroadcastMsg(e.target.value);
-                        setBroadcastPreviewCount(null);
-                      }}
-                      className="w-full bg-background border border-border rounded px-2 py-1 text-[11px] resize-none"
-                    />
-                    {broadcastPreviewCount === null ? (
-                      <button
-                        type="button"
-                        disabled={busy || !broadcastMsg.trim()}
-                        onClick={() => void handlePreviewBroadcast()}
-                        className="w-full py-1 rounded bg-secondary hover:bg-secondary/80 text-[11px] font-medium"
-                      >
-                        Preview Recipients
-                      </button>
-                    ) : (
-                      <div className="flex gap-1">
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => setBroadcastPreviewCount(null)}
-                          className="px-2 py-1 rounded bg-secondary text-[11px]"
-                        >
-                          Cancel
-                        </button>
-                        <button
-                          type="button"
-                          disabled={busy}
-                          onClick={() => void handleConfirmBroadcast()}
-                          className="flex-1 py-1 rounded bg-primary text-primary-foreground text-[11px] font-medium hover:opacity-90"
-                        >
-                          Confirm & Send ({broadcastPreviewCount})
-                        </button>
-                      </div>
-                    )}
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleConfirmBroadcast()}
+                      className="flex-1 py-1 rounded bg-primary text-primary-foreground text-[11px] font-medium hover:opacity-90"
+                    >
+                      Confirm & Send ({broadcastPreviewCount})
+                    </button>
                   </div>
                 )}
               </div>
@@ -706,6 +591,24 @@ export function TelegramAlertsPanel({
                         )}
                       </div>
                       <div className="flex items-center gap-0.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => void handleToggleAlertTelegram(a)}
+                          className="p-1 text-muted-foreground hover:text-foreground"
+                          title={
+                            a.telegramEnabled === false
+                              ? "Telegram delivery OFF — click to enable"
+                              : "Telegram delivery ON — click to mute for this alert"
+                          }
+                        >
+                          <Send
+                            className={`h-3 w-3 ${
+                              a.telegramEnabled === false
+                                ? "text-muted-foreground/40"
+                                : "text-sky-400"
+                            }`}
+                          />
+                        </button>
                         <button
                           type="button"
                           onClick={() => void handleToggleEnabled(a)}

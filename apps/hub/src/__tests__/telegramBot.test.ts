@@ -268,4 +268,65 @@ describe("TelegramBotService — verified linking, per-user isolation & broadcas
     expect(proPreview.totalTargets).toBe(1);
     store.close();
   });
+
+  it("persists pendingChallenge in getUserStatus, invalidates prior codes, and clears after verification", async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "kandl-tg-status-"));
+    dirs.push(dir);
+    const store = new SqliteStore(dir);
+    const transport: TelegramTransport = async () => ({ ok: true, status: 200, result: {} });
+    const bot = new TelegramBotService(store, makeTempConfig(dir), { transport });
+
+    const before = bot.getUserStatus("alice");
+    expect(before.userId).toBe("alice");
+    expect(before.verified).toBe(false);
+    expect(before.pendingChallenge).toBeNull();
+
+    const first = bot.createLinkChallenge("alice", "@alice_fx");
+    const afterFirst = bot.getUserStatus("alice");
+    expect(afterFirst.pendingChallenge?.code).toBe(first.code);
+    expect(afterFirst.pendingChallenge?.expectedHandle).toBe("alice_fx");
+
+    // Creating a second code replaces/invalidates the first
+    const second = bot.createLinkChallenge("alice", "7959300177");
+    const afterSecond = bot.getUserStatus("alice");
+    expect(afterSecond.pendingChallenge?.code).toBe(second.code);
+    expect(afterSecond.pendingChallenge?.expectedHandle).toBe("7959300177");
+
+    // First code is no longer valid
+    await bot.processUpdate({
+      update_id: 10,
+      message: {
+        message_id: 10,
+        text: `/verify ${first.code}`,
+        chat: { id: 7959300177, type: "private" },
+        from: { id: 7959300177, username: "alice_fx", first_name: "Alice" },
+      },
+    });
+    expect(bot.getUserStatus("alice").verified).toBe(false);
+
+    // Second code succeeds and clears pendingChallenge
+    await bot.processUpdate({
+      update_id: 11,
+      message: {
+        message_id: 11,
+        text: `/verify ${second.code}`,
+        chat: { id: 7959300177, type: "private" },
+        from: { id: 7959300177, username: "alice_fx", first_name: "Alice" },
+      },
+    });
+    const verifiedStatus = bot.getUserStatus("alice");
+    expect(verifiedStatus.verified).toBe(true);
+    expect(verifiedStatus.verifiedAt).not.toBeNull();
+    expect(verifiedStatus.pendingChallenge).toBeNull();
+    expect(verifiedStatus.tgChatId).toBe("7959300177");
+    expect(verifiedStatus.alertsEnabled).toBe(true);
+    expect(verifiedStatus.broadcastOptIn).toBe(true);
+
+    // Per-user preferences persist cleanly
+    store.updateTelegramLinkPrefs("alice", { alertsEnabled: false, broadcastOptIn: false });
+    const mutedStatus = bot.getUserStatus("alice");
+    expect(mutedStatus.alertsEnabled).toBe(false);
+    expect(mutedStatus.broadcastOptIn).toBe(false);
+    store.close();
+  });
 });

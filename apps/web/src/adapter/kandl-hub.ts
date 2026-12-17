@@ -365,6 +365,10 @@ export const kandlAlertsApi = {
     hubFetch<{ ok: boolean; unlinked: boolean }>("/api/telegram/link", {
       method: "DELETE",
     }),
+  cancelPendingTelegramLink: () =>
+    hubFetch<TelegramUserStatus>("/api/telegram/link/pending", {
+      method: "DELETE",
+    }),
   updateTelegramPrefs: (patch: { alertsEnabled?: boolean; broadcastOptIn?: boolean }) =>
     hubFetch<TelegramUserStatus>("/api/telegram/preferences", {
       method: "PATCH",
@@ -393,10 +397,12 @@ export const kandlAlertsApi = {
 };
 
 export interface TelegramUserStatus {
+  userId?: string;
   botConfigured: boolean;
   botUsername: string;
   linked: boolean;
   verified: boolean;
+  verifiedAt?: number | null;
   usingOwnerFallback: boolean;
   tgUsername: string;
   tgFirstName: string;
@@ -404,6 +410,7 @@ export interface TelegramUserStatus {
   expectedHandle: string;
   alertsEnabled: boolean;
   broadcastOptIn: boolean;
+  pendingChallenge?: TelegramLinkChallengeItem | null;
   isAdmin: boolean;
   subscriberStats?: {
     totalReachable: number;

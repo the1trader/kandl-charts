@@ -1,6 +1,7 @@
-import { Bell, Send, Volume2, X } from "lucide-react";
+import { Bell, CheckCircle2, Send, ShieldAlert, Volume2, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { kandlAlertsApi } from "../../adapter/kandl-hub.ts";
+import { useTelegramAccount } from "../../hooks/useTelegramAccount.ts";
 import {
   ALERT_SOUND_OPTIONS,
   getAlertSoundPreference,
@@ -11,6 +12,7 @@ import { refreshPlanState, usePlanState } from "../../lib/planLimits.ts";
 import { cn } from "../../lib/utils.ts";
 import { toast } from "../../services/toast.ts";
 import { TvCheckbox, TvSelect } from "./settings/SettingsControls.tsx";
+import { TelegramBotSetup } from "./TelegramBotSetup.tsx";
 
 export interface CreateAlertModalProps {
   open: boolean;
@@ -55,7 +57,9 @@ function CreateAlertModalInner({
   const [telegramEnabled, setTelegramEnabled] = useState(true);
   const [sound, setSound] = useState<AlertSoundId>(() => getAlertSoundPreference());
   const [busy, setBusy] = useState(false);
+  const [showTgSetup, setShowTgSetup] = useState(false);
   const plan = usePlanState();
+  const tg = useTelegramAccount();
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -284,6 +288,59 @@ function CreateAlertModalInner({
                   onChange={setTelegramEnabled}
                   right={<Send className="h-3.5 w-3.5 text-sky-400" />}
                 />
+
+                {telegramEnabled && (
+                  <div className="space-y-2">
+                    {tg.status?.verified ? (
+                      <div className="flex items-center justify-between gap-2 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-[11px]">
+                        <span className="flex items-center gap-1.5 text-emerald-300 min-w-0 truncate">
+                          <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                          <span className="truncate">
+                            Delivering privately to{" "}
+                            <strong className="text-foreground">
+                              {tg.status.tgUsername
+                                ? `@${tg.status.tgUsername}`
+                                : `ID ${tg.status.tgChatId}`}
+                            </strong>
+                            {!tg.status.alertsEnabled && " (Paused)"}
+                          </span>
+                        </span>
+                        {!tg.status.alertsEnabled && (
+                          <button
+                            type="button"
+                            onClick={() => void tg.updatePrefs({ alertsEnabled: true })}
+                            className="shrink-0 rounded bg-emerald-500/20 px-2 py-0.5 text-[10px] font-semibold text-emerald-300 hover:bg-emerald-500/30"
+                          >
+                            Resume
+                          </button>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between gap-2 rounded-md border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 text-[11px]">
+                          <span className="flex items-center gap-1.5 text-amber-200 min-w-0">
+                            <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                            <span className="truncate">
+                              {tg.challenge
+                                ? "Waiting for Telegram confirmation…"
+                                : "Telegram not verified yet — connect to receive alerts"}
+                            </span>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setShowTgSetup((v) => !v)}
+                            className="shrink-0 rounded bg-primary px-2 py-0.5 text-[10px] font-semibold text-primary-foreground hover:opacity-90"
+                          >
+                            {showTgSetup ? "Hide" : tg.challenge ? "Show Link" : "Connect"}
+                          </button>
+                        </div>
+                        {(showTgSetup || Boolean(tg.challenge)) && (
+                          <TelegramBotSetup variant="compact" />
+                        )}
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 <div className="border-t border-border/60 pt-3">
                   <div className="grid grid-cols-[100px_1fr] items-center gap-3">

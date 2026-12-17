@@ -594,8 +594,15 @@ export function createHubServer(deps: HubServerDeps) {
       }
 
       if (pathname === "/api/telegram/link" && req.method === "DELETE") {
+        store.expireUnusedTelegramLinkCodes(userId);
         const unlinked = store.softUnlinkTelegram(userId);
         sendJson(res, 200, { ok: true, unlinked });
+        return;
+      }
+
+      if (pathname === "/api/telegram/link/pending" && req.method === "DELETE") {
+        store.expireUnusedTelegramLinkCodes(userId);
+        sendJson(res, 200, telegramBot.getUserStatus(userId));
         return;
       }
 

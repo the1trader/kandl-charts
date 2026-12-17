@@ -180,11 +180,23 @@ export class TelegramBotService {
     const isAdmin = this.isAdminUser(userId);
     const hasOwnerEnvFallback = !link && isAdmin && Boolean(this.config.telegramChatId);
     const subscriberStats = isAdmin ? this.getSubscriberStats() : undefined;
+    const activeCode = this.store.getActiveTelegramLinkCode(userId);
+    const pendingChallenge: TelegramLinkChallenge | null = activeCode
+      ? {
+          code: activeCode.code,
+          deepLink: `https://t.me/${this.botUsername}?start=verify_${activeCode.code}`,
+          botUsername: this.botUsername,
+          expectedHandle: activeCode.expectedHandle,
+          expiresAt: activeCode.expiresAt,
+        }
+      : null;
     return {
+      userId,
       botConfigured: this.isConfigured(),
       botUsername: this.botUsername,
       linked: Boolean((link && link.verified && link.isActive) || hasOwnerEnvFallback),
       verified: Boolean(link && link.verified && link.isActive),
+      verifiedAt: link?.verifiedAt ?? null,
       usingOwnerFallback: hasOwnerEnvFallback,
       tgUsername: link?.tgUsername || "",
       tgFirstName: link?.tgFirstName || "",
@@ -192,6 +204,7 @@ export class TelegramBotService {
       expectedHandle: link?.expectedHandle || "",
       alertsEnabled: link ? link.alertsEnabled : hasOwnerEnvFallback,
       broadcastOptIn: link ? link.broadcastOptIn : true,
+      pendingChallenge,
       isAdmin,
       subscriberStats,
     };
@@ -229,6 +242,7 @@ export class TelegramBotService {
     const code = crypto.randomBytes(6).toString("hex").toUpperCase();
     const now = Date.now();
     const expiresAt = now + LINK_CODE_TTL_MS;
+    this.store.expireUnusedTelegramLinkCodes(userId);
     this.store.createTelegramLinkCode({
       code,
       userId,
@@ -558,6 +572,7 @@ export class TelegramBotService {
     }
 
     this.store.markTelegramLinkCodeUsed(code);
+    this.store.expireUnusedTelegramLinkCodes(rec.userId);
     const linked = this.store.upsertVerifiedTelegramLink({
       userId: rec.userId,
       chatId,

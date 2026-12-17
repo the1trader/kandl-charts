@@ -517,6 +517,35 @@ export class SqliteStore {
     };
   }
 
+  getActiveTelegramLinkCode(userId: string): TelegramLinkCodeRecord | null {
+    const now = Date.now();
+    const row = this.db
+      .prepare(
+        `SELECT * FROM telegram_link_codes
+         WHERE user_id = ? AND used_at IS NULL AND expires_at > ?
+         ORDER BY created_at DESC
+         LIMIT 1`,
+      )
+      .get(userId, now) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    return {
+      code: String(row.code),
+      userId: String(row.user_id),
+      expectedHandle: String(row.expected_handle ?? ""),
+      expiresAt: Number(row.expires_at),
+      usedAt: row.used_at != null ? Number(row.used_at) : null,
+      createdAt: Number(row.created_at),
+    };
+  }
+
+  expireUnusedTelegramLinkCodes(userId: string): void {
+    this.db
+      .prepare(
+        `UPDATE telegram_link_codes SET used_at = ? WHERE user_id = ? AND used_at IS NULL`,
+      )
+      .run(Date.now(), userId);
+  }
+
   markTelegramLinkCodeUsed(code: string): void {
     this.db
       .prepare(`UPDATE telegram_link_codes SET used_at = ? WHERE code = ?`)
