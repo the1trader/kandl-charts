@@ -1,10 +1,8 @@
 import { useEffect, useState } from "react";
 import type { MagnetMode } from "../pages/trading/constants.ts";
 import { useAuthStore } from "../services/store.tsx";
-import {
-  readTraderPrefs as readScopedTraderPrefs,
-  writeTraderPrefs as writeScopedTraderPrefs,
-} from "./useTraderPreferences.ts";
+import { readTraderPrefs as readLegacyTraderPrefs } from "./useTraderPreferences.ts";
+import { markSyncDirty, readScoped, writeScoped } from "../sync/userSync.ts";
 
 export type ChartStyle =
   | "candles"
@@ -588,9 +586,47 @@ function toClampedNumber(
   return Math.min(max, Math.max(min, Math.round(parsed)));
 }
 
+/** Base key for the chart-prefs blob; userSync scopes it per account. */
+export const CHART_PREFS_STORAGE_BASE = "trader_prefs";
+
+function parseTraderPrefs(raw: string | null): TraderPrefs {
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw) as TraderPrefs;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
 function readTraderPrefs(): TraderPrefs {
-  const userId = useAuthStore.getState().user?.id;
-  return readScopedTraderPrefs(userId);
+  const scoped = parseTraderPrefs(readScoped(CHART_PREFS_STORAGE_BASE));
+  if (Object.keys(scoped).length > 0) return scoped;
+  // Pre-sync data may live under the legacy per-trader key; keep reading it
+  // until the first synced write lands in the scoped key.
+  return readLegacyTraderPrefs(useAuthStore.getState().user?.id);
+}
+
+/** Sync entity `prefs:chart` — local value for upload (null = nothing yet). */
+export function readChartPrefsSyncValue(): string | null {
+  const prefs = readTraderPrefs();
+  return Object.keys(prefs).length > 0 ? JSON.stringify(prefs) : null;
+}
+
+/**
+ * Sync entity `prefs:chart` — apply the account copy. Only string values
+ * are kept (the blob format); getChartPreferencesFromStorage merges the
+ * result over DEFAULT_CHART_PREFS, and the updated event re-renders every
+ * useChartPreferences subscriber live.
+ */
+export function applyChartPrefsSyncValue(value: string): void {
+  const parsed = parseTraderPrefs(value);
+  const clean: TraderPrefs = {};
+  for (const [key, v] of Object.entries(parsed)) {
+    if (typeof v === "string") clean[key] = v;
+  }
+  writeScoped(CHART_PREFS_STORAGE_BASE, JSON.stringify(clean));
+  dispatchChartPrefsUpdated();
 }
 
 function dispatchChartPrefsUpdated(): void {
@@ -711,8 +747,8 @@ export function updateChartPreferences(patch: Partial<ChartPreferences>): Trader
     next.showGrid = JSON.stringify(vert || horz);
   }
 
-  const userId = useAuthStore.getState().user?.id;
-  writeScopedTraderPrefs(next, userId);
+  writeScoped(CHART_PREFS_STORAGE_BASE, JSON.stringify(next));
+  markSyncDirty("prefs:chart");
   dispatchChartPrefsUpdated();
   return next;
 }

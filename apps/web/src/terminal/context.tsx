@@ -37,7 +37,13 @@ import {
   useUpdateJournalEntry,
 } from "../services/queries.ts";
 import type { Order, PlaceOrderInput, Position, Symbol } from "../services/schemas.ts";
-import { useTradingStore } from "../services/store.tsx";
+import {
+  WORKSPACE_UPDATED_EVENT,
+  readWorkspaceMemory,
+  recordTimeframeForSymbol,
+  useTradingStore,
+} from "../services/store.tsx";
+import { readScoped } from "../sync/userSync.ts";
 import { toast } from "../services/toast.ts";
 import {
   type DrawingTool,
@@ -64,7 +70,7 @@ import { getPipDigits } from "../pages/trading/utils.ts";
 
 /** Stored timeframe for a symbol, or the 15m default. */
 function readStoredTimeframe(symbol: string): Timeframe {
-  const saved = safeStorage.getItem(`tf_${symbol}`);
+  const saved = readScoped(`tf_${symbol}`) ?? readWorkspaceMemory().timeframeBySymbol?.[symbol];
   return saved && TIMEFRAMES.includes(saved as Timeframe) ? (saved as Timeframe) : "15m";
 }
 
@@ -122,10 +128,23 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
   const setTimeframe = useCallback(
     (tf: Timeframe) => {
       setTimeframeBySymbol((prev) => ({ ...prev, [selectedSymbol]: tf }));
-      safeStorage.setItem(`tf_${selectedSymbol}`, tf);
+      recordTimeframeForSymbol(selectedSymbol, tf);
     },
     [selectedSymbol],
   );
+
+  // Account workspace applied from sync (another device): refresh timeframes.
+  useEffect(() => {
+    const refresh = () => {
+      const map = readWorkspaceMemory().timeframeBySymbol ?? {};
+      const valid = Object.fromEntries(
+        Object.entries(map).filter(([, tf]) => TIMEFRAMES.includes(tf as Timeframe)),
+      ) as Partial<Record<string, Timeframe>>;
+      setTimeframeBySymbol(valid);
+    };
+    window.addEventListener(WORKSPACE_UPDATED_EVENT, refresh);
+    return () => window.removeEventListener(WORKSPACE_UPDATED_EVENT, refresh);
+  }, []);
 
   // ── Chart configuration
   const chartPrefs = useChartPreferences();
