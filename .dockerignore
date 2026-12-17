@@ -1,0 +1,17 @@
+# Never bake local secrets, databases, git history, or host node_modules into Docker images
+.git
+.gitignore
+.vercel
+.env
+.env.*
+!.env.example
+data/
+mt5/
+docs/
+scripts/
+node_modules/
+**/node_modules/
+apps/web/dist/
+apps/web/dist-lib/
+**/.DS_Store
+*.log

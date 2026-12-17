@@ -238,13 +238,41 @@ function CreateAlertModalInner({
 
                 <div className="grid grid-cols-[100px_1fr] items-start gap-3 pt-1">
                   <span className="pt-1.5 text-[12.5px] text-muted-foreground">Message</span>
-                  <textarea
-                    rows={3}
-                    value={note}
-                    onChange={(e) => setNote(e.target.value)}
-                    placeholder={`${selectedSymbol} crossing ${targetPrice || "price"}`}
-                    className="w-full resize-none rounded-md border border-border/90 bg-background/80 px-2.5 py-2 text-xs text-foreground placeholder:text-muted-foreground/50 focus:border-primary focus:outline-none"
-                  />
+                  <div className="space-y-1.5 min-w-0">
+                    <textarea
+                      rows={3}
+                      value={note}
+                      onChange={(e) => setNote(e.target.value)}
+                      placeholder={`${selectedSymbol} crossing {{target}} (price {{close}})`}
+                      className="w-full resize-none rounded-md border border-border/90 bg-background/80 px-2.5 py-2 text-xs text-foreground placeholder:text-muted-foreground/50 focus:border-primary focus:outline-none"
+                    />
+                    <div className="flex flex-wrap items-center gap-1">
+                      {(
+                        [
+                          ["{{ticker}}", "Symbol ticker"],
+                          ["{{close}}", "Current price"],
+                          ["{{bid}}", "Live bid"],
+                          ["{{ask}}", "Live ask"],
+                          ["{{target}}", "Trigger level"],
+                          ["{{time}}", "UTC timestamp"],
+                        ] as const
+                      ).map(([token, hint]) => (
+                        <button
+                          key={token}
+                          type="button"
+                          title={`Insert ${hint}`}
+                          onClick={() =>
+                            setNote((prev) =>
+                              prev && !prev.endsWith(" ") ? `${prev} ${token}` : `${prev}${token}`,
+                            )
+                          }
+                          className="rounded border border-border/70 bg-secondary/40 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground hover:bg-secondary hover:text-foreground transition-colors"
+                        >
+                          {token}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                 </div>
               </>
             ) : (

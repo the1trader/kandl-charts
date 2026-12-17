@@ -5,11 +5,12 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
   {
     title: "Navigation & Layout",
     items: [
-      ["⌘ / Ctrl + K", "Quick symbol search"],
+      ["A–Z / ⌘K", "Type pair name to switch symbol"],
+      ["0–9 + Enter", "Type number to switch timeframe"],
+      ["↑ / ↓", "Previous / Next watchlist symbol"],
       ["/", "Open indicators menu"],
-      ["1, 5, 15, 60, 240, D, W", "Type timeframe + Enter"],
+      ["Alt / ⌥ + 1–8", "Switch chart style (Bars…Step)"],
       ["Alt / ⌥ + R", "Reset chart view"],
-      ["Alt / ⌥ + L", "Toggle Logarithmic scale"],
       ["Alt / ⌥ + P", "Toggle Percentage scale"],
       ["Alt / ⌥ + I", "Invert price scale"],
       ["Alt / ⌥ + D", "Hide / Show drawing toolbar"],
@@ -18,10 +19,10 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
     ],
   },
   {
-    title: "Alerts & Snapshots",
+    title: "Alerts & Context",
     items: [
       ["Alt / ⌥ + A", "Create price alert"],
-      ["Alt / ⌥ + S", "Copy chart snapshot to clipboard"],
+      ["⌘ / Ctrl + Shift + S", "Copy chart snapshot"],
       ["Price scale +", "Alert, horizontal line, or order at price"],
       ["Right-click title", "Hide/show OHLC, % change, indicator titles"],
       ["Right-click axis", "Scale modes, invert, countdown & lines"],
@@ -31,9 +32,11 @@ const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
     title: "Drawing Tools",
     items: [
       ["Alt / ⌥ + T", "Trend Line"],
-      ["Alt / ⌥ + H", "Horizontal Line"],
-      ["Alt / ⌥ + F", "Fibonacci Retracement"],
-      ["Alt / ⌥ + M", "Measure Tool"],
+      ["Alt / ⌥ + H / J", "Horizontal Line / Ray"],
+      ["Alt / ⌥ + V / B", "Vertical Line / Brush"],
+      ["Alt / ⌥ + F / M", "Fibonacci / Measure"],
+      ["Alt / ⌥ + L / S", "Long / Short Position"],
+      ["⌘ / Ctrl + Drag", "Marquee select multiple drawings"],
       ["⌘ / Ctrl + Z / Y", "Undo / Redo drawing"],
       ["⌘ / Ctrl + C / V / D", "Copy / Paste / Duplicate"],
       ["Shift + Drag", "45° angle snap"],

@@ -17,6 +17,7 @@ import {
   type FanoutBus,
   type FeedSource,
 } from "./services/fanoutBus.ts";
+import { TelegramBotService, type BroadcastTargetTier } from "./services/telegramBot.ts";
 import type { SqliteStore } from "./store/sqliteStore.ts";
 
 const TF_SET = new Set<string>(TIMEFRAMES);
@@ -52,6 +53,7 @@ export interface HubServerDeps {
   aggregator: BarAggregator;
   bus: FanoutBus;
   alerts: AlertEngine;
+  telegramBot?: TelegramBotService;
   bridge: FeedStatusProvider;
   getFeedSource: () => FeedSource;
   onRemoteIngest?: (payload: RemoteIngestPayload) => void;
@@ -89,6 +91,7 @@ function safeTokenEqual(provided: string, expected: string): boolean {
 
 export function createHubServer(deps: HubServerDeps) {
   const { config, registry, store, aggregator, bus, alerts, bridge, getFeedSource, onRemoteIngest } = deps;
+  const telegramBot = deps.telegramBot ?? new TelegramBotService(store, config);
 
   const resolveUserId = (req: http.IncomingMessage, url: URL): string | null => {
     const authHeader = req.headers.authorization;
@@ -185,7 +188,8 @@ export function createHubServer(deps: HubServerDeps) {
         lastHeartbeatAt: bridgeStatus.lastHeartbeatAt,
         subscribers: bus.count(),
         symbols: symbolNames,
-        telegramConfigured: Boolean(config.telegramBotToken && config.telegramChatId),
+        telegramConfigured: Boolean(config.telegramBotToken),
+        telegramBotUsername: telegramBot.getBotUsername(),
         lastTickAgeMs: tickHealth.lastTickAgeMs,
         staleCount: tickHealth.staleCount,
         totalSymbols: tickHealth.totalSymbols,
@@ -456,8 +460,88 @@ export function createHubServer(deps: HubServerDeps) {
       }
 
       if (pathname === "/api/alerts/test" && req.method === "POST") {
-        const result = await alerts.sendTelegramTest();
+        const result = await alerts.sendTelegramTest(userId);
         sendJson(res, result.ok ? 200 : 400, result);
+        return;
+      }
+
+      // ── Per-user verified Telegram Bot linking & preferences ──
+      if (pathname === "/api/telegram/status" && req.method === "GET") {
+        sendJson(res, 200, telegramBot.getUserStatus(userId));
+        return;
+      }
+
+      if (pathname === "/api/telegram/link" && req.method === "POST") {
+        const body = await readBodyJson<{ handle?: string }>(req);
+        try {
+          const challenge = telegramBot.createLinkChallenge(userId, body?.handle);
+          sendJson(res, 200, challenge);
+        } catch (err) {
+          sendJson(res, 400, { error: err instanceof Error ? err.message : "Invalid Telegram handle or ID" });
+        }
+        return;
+      }
+
+      if (pathname === "/api/telegram/link" && req.method === "DELETE") {
+        const unlinked = store.softUnlinkTelegram(userId);
+        sendJson(res, 200, { ok: true, unlinked });
+        return;
+      }
+
+      if (pathname === "/api/telegram/preferences" && req.method === "PATCH") {
+        const body = await readBodyJson<{ alertsEnabled?: boolean; broadcastOptIn?: boolean }>(req);
+        if (!body) {
+          sendJson(res, 400, { error: "Invalid JSON body" });
+          return;
+        }
+        const updated = store.updateTelegramLinkPrefs(userId, {
+          ...(body.alertsEnabled !== undefined ? { alertsEnabled: Boolean(body.alertsEnabled) } : {}),
+          ...(body.broadcastOptIn !== undefined ? { broadcastOptIn: Boolean(body.broadcastOptIn) } : {}),
+        });
+        if (!updated) {
+          sendJson(res, 404, { error: "No verified Telegram link found for this account." });
+          return;
+        }
+        sendJson(res, 200, telegramBot.getUserStatus(userId));
+        return;
+      }
+
+      // ── Owner/Admin-only Telegram Broadcast endpoints (for promos & announcements) ──
+      if (pathname === "/api/admin/telegram/broadcast" && req.method === "POST") {
+        if (!telegramBot.isAdminUser(userId)) {
+          sendJson(res, 403, { error: "Admin permission required for broadcasts." });
+          return;
+        }
+        const body = await readBodyJson<{
+          message?: string;
+          targetTier?: BroadcastTargetTier;
+          dryRun?: boolean;
+        }>(req);
+        const message = typeof body?.message === "string" ? body.message : "";
+        const rawTier = body?.targetTier ?? "all";
+        if (!["all", "free", "pro", "premium"].includes(rawTier)) {
+          sendJson(res, 400, { error: "Invalid targetTier (expected all, free, pro, or premium)." });
+          return;
+        }
+        const result = await telegramBot.sendBroadcast({
+          senderUserId: userId,
+          message,
+          targetTier: rawTier as BroadcastTargetTier,
+          dryRun: Boolean(body?.dryRun),
+        });
+        sendJson(res, result.ok ? 200 : 400, result);
+        return;
+      }
+
+      if (pathname === "/api/admin/telegram/broadcasts" && req.method === "GET") {
+        if (!telegramBot.isAdminUser(userId)) {
+          sendJson(res, 403, { error: "Admin permission required." });
+          return;
+        }
+        sendJson(res, 200, {
+          stats: telegramBot.getSubscriberStats(),
+          history: store.listTelegramBroadcasts(30),
+        });
         return;
       }
 
@@ -527,6 +611,7 @@ export function createHubServer(deps: HubServerDeps) {
           seq: bus.currentSeq(),
           bridgeConnected: bridgeStatus.connected,
           feedSource: toPublicFeedStatus(getFeedSource()),
+          sessionAlignment: aggregator.getAlignment(),
           quotes: aggregator.getAllQuotes(),
           candles: activeCandles,
         }),

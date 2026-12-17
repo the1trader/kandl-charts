@@ -16,6 +16,7 @@ import { toast } from "../services/toast.ts";
 export interface HubFeedStatus {
   bridgeConnected: boolean;
   feedSource: "live" | "exness-mt5" | "ctrader" | "simulated" | "disconnected";
+  sessionAlignment?: "ny_close" | "utc";
 }
 
 export interface SessionTerminatedInfo {
@@ -301,8 +302,96 @@ export const kandlAlertsApi = {
       lastTickAt: number | null;
       subscribers: number;
       telegramConfigured: boolean;
+      telegramBotUsername?: string;
     }>("/api/health"),
+  telegramStatus: () =>
+    hubFetch<TelegramUserStatus>("/api/telegram/status"),
+  createTelegramLink: (handle?: string) =>
+    hubFetch<TelegramLinkChallengeItem>("/api/telegram/link", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ handle: handle ?? "" }),
+    }),
+  unlinkTelegram: () =>
+    hubFetch<{ ok: boolean; unlinked: boolean }>("/api/telegram/link", {
+      method: "DELETE",
+    }),
+  updateTelegramPrefs: (patch: { alertsEnabled?: boolean; broadcastOptIn?: boolean }) =>
+    hubFetch<TelegramUserStatus>("/api/telegram/preferences", {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    }),
+  sendBroadcast: (input: {
+    message: string;
+    targetTier?: "all" | "free" | "pro" | "premium";
+    dryRun?: boolean;
+  }) =>
+    hubFetch<TelegramBroadcastResult>("/api/admin/telegram/broadcast", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    }),
+  broadcastHistory: () =>
+    hubFetch<{
+      stats: {
+        totalReachable: number;
+        verifiedLinked: number;
+        byTier: Record<"free" | "pro" | "premium", number>;
+      };
+      history: TelegramBroadcastLogItem[];
+    }>("/api/admin/telegram/broadcasts"),
 };
+
+export interface TelegramUserStatus {
+  botConfigured: boolean;
+  botUsername: string;
+  linked: boolean;
+  verified: boolean;
+  usingOwnerFallback: boolean;
+  tgUsername: string;
+  tgFirstName: string;
+  tgChatId: string;
+  expectedHandle: string;
+  alertsEnabled: boolean;
+  broadcastOptIn: boolean;
+  isAdmin: boolean;
+  subscriberStats?: {
+    totalReachable: number;
+    verifiedLinked: number;
+    byTier: Record<"free" | "pro" | "premium", number>;
+  };
+}
+
+export interface TelegramLinkChallengeItem {
+  code: string;
+  deepLink: string;
+  botUsername: string;
+  expectedHandle: string;
+  expiresAt: number;
+}
+
+export interface TelegramBroadcastResult {
+  ok: boolean;
+  dryRun?: boolean;
+  id?: string;
+  targetTier: "all" | "free" | "pro" | "premium";
+  totalTargets: number;
+  sentCount: number;
+  failedCount: number;
+  error?: string;
+}
+
+export interface TelegramBroadcastLogItem {
+  id: string;
+  senderUserId: string;
+  targetTier: "all" | "free" | "pro" | "premium";
+  message: string;
+  totalTargets: number;
+  sentCount: number;
+  failedCount: number;
+  createdAt: number;
+}
 
 export const kandlPlanApi = {
   get: () => hubFetch<HubPlanResponse>("/api/plan"),
@@ -375,6 +464,10 @@ export function createKandlHubAdapter(): OpenChartsAdapter {
           setFeedStatus({
             bridgeConnected: Boolean(data.bridgeConnected),
             feedSource: (data.feedSource as HubFeedStatus["feedSource"]) ?? "disconnected",
+            sessionAlignment:
+              data.sessionAlignment === "ny_close" || data.sessionAlignment === "utc"
+                ? data.sessionAlignment
+                : currentFeedStatus.sessionAlignment,
           });
           const quotes = Array.isArray(data.quotes) ? data.quotes : [];
           for (const q of quotes as Array<Record<string, unknown>>) {
@@ -424,6 +517,7 @@ export function createKandlHubAdapter(): OpenChartsAdapter {
           setFeedStatus({
             bridgeConnected: Boolean(data.bridgeConnected),
             feedSource: (data.feedSource as HubFeedStatus["feedSource"]) ?? "disconnected",
+            sessionAlignment: currentFeedStatus.sessionAlignment,
           });
         } else if (type === "session_terminated") {
           cutOffForMaxTabs = true;
@@ -545,11 +639,16 @@ export function createKandlHubAdapter(): OpenChartsAdapter {
         const h = await hubFetch<Record<string, unknown> & {
           feedSource?: HubFeedStatus["feedSource"];
           bridgeConnected?: boolean;
+          sessionAlignment?: "ny_close" | "utc";
         }>("/api/health");
         if (h.feedSource) {
           setFeedStatus({
             bridgeConnected: Boolean(h.bridgeConnected),
             feedSource: h.feedSource,
+            sessionAlignment:
+              h.sessionAlignment === "ny_close" || h.sessionAlignment === "utc"
+                ? h.sessionAlignment
+                : currentFeedStatus.sessionAlignment,
           });
         }
         return h;

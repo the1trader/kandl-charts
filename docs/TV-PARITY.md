@@ -10,20 +10,26 @@ Kandl visual column still pending click-through on Vercel preview.
   ellipse, triangle, arrow, brush (Alt+B), highlighter, path, arc, text (Alt+Shift+T),
   callout, price label, long position (Alt+L), short position (Alt+S), measure,
   date range, price range
-- Placement: single-click tools, click-move-click + drag-release two-point tools,
-  magnet, Shift 45°, object snapping, undo/redo, marquee select, copy/paste/duplicate,
-  object tree, price-axis + alert
+- Placement & multi-select: single-click tools, click-move-click + drag-release two-point
+  tools, magnet, Shift 45°, object snapping, undo/redo, Cmd/Ctrl+Drag marquee select +
+  bulk toolbar edits/delete, copy/paste/duplicate, per-tool drawing templates with delete,
+  auto-remembered style per tool, object tree, price-axis + alert
+- Keyboard navigation: ↑/↓ watchlist symbol switch, type digits for Change Interval,
+  type letters for Symbol Search, Alt+1..8 chart styles (Bars…Step line)
 - Indicators: built-ins + custom script studio + templates incl. Sessions by ONE club
-  (Asian 20:00-00:00, London 02:00-05:30, NY 07:30-11:00 America/New_York, fill 0.15)
-- Alerts: server-side hub alerts, Telegram, line alerts (h-ray from start time)
-- Chart: candle styles, canvas settings, watchlist, multi-device fan-out (one upstream)
+  (Asian 20:00-00:00, London 02:00-05:30, NY 07:30-11:00 America/New_York, fill 0.15),
+  Market Sessions (Leviathan), and candle-following ICT Killzones
+- Alerts: server-side hub alerts, Telegram, line alerts (horizontal + h-ray from start
+  time + trendline), message placeholders ({{ticker}}, {{close}}, {{bid}}, {{ask}},
+  {{target}}, {{time}}), 6 distinct synthesized alert sounds
+- Chart: 10 candle/series styles, 7-tab TradingView settings (0 overflow), 10×7 color
+  palette, floating & collapse state persistence, watchlist dividers/flags/search,
+  multi-device fan-out (one upstream) + 3-tab hard limit + plan tiers
 
-## Partial / unverified visually
-- Floating toolbar + settings dialogs (colour picker, width 1-4, style/text/coordinates/
-  visibility tabs) vs TV spec
-- Alert message editor placeholders parity
-- Chart-type shortcuts Alt+1..8, typography/UI card cleanliness, touch click-feel
-- Per-tool drawing templates (TV Templates pill)
+## Verified visually on localhost:3000
+- Floating toolbar + 7-tab settings dialogs + 10×7 color picker + per-tool templates
+- Alert message placeholders + 6 distinct alert sounds + price-axis + quick actions
+- Chart-type shortcuts Alt+1..8, marquee Cmd/Ctrl+Drag, Watchlist ↑/↓, instant digit/letter typing
 
 ## Missing (exotic, build on demand)
 - Gann tools, Schiff/inside pitchforks, Elliott/XABCD patterns, regression trend,

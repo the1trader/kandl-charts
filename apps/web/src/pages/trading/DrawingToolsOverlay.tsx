@@ -27,7 +27,9 @@ import {
   type DrawingLineStyle,
 } from "./constants.ts";
 import {
+  DRAWING_STYLES_EVENT,
   type DrawingTemplate,
+  deleteTemplate,
   getTemplates,
   saveTemplate,
   setTypeDefault,
@@ -75,7 +77,13 @@ export function DrawingFloatingToolbar({
   onAddAlert,
 }: DrawingToolbarProps) {
   const [openPopover, setOpenPopover] = useState<ToolbarPopover>(null);
-  const [templates, setTemplates] = useState<DrawingTemplate[]>(() => getTemplates());
+  const [allTemplates, setAllTemplates] = useState<DrawingTemplate[]>(() => getTemplates());
+  useEffect(() => {
+    const sync = () => setAllTemplates(getTemplates());
+    window.addEventListener(DRAWING_STYLES_EVENT, sync);
+    return () => window.removeEventListener(DRAWING_STYLES_EVENT, sync);
+  }, []);
+  const templates = allTemplates.filter((t) => !t.toolType || t.toolType === drawing.type);
   const drag = useDragOffset("kandl_pos_drawing_toolbar");
   const isMulti = selectedCount > 1;
   const patch = (p: Partial<DrawingLine>) => {
@@ -133,7 +141,7 @@ export function DrawingFloatingToolbar({
                 const name = window.prompt("Template name")?.trim();
                 if (name) {
                   saveTemplate(name, drawing);
-                  setTemplates(getTemplates());
+                  setAllTemplates(getTemplates());
                 }
                 setOpenPopover(null);
               }}
@@ -155,17 +163,33 @@ export function DrawingFloatingToolbar({
               <>
                 <div className="my-1 border-t border-border" />
                 {templates.map((t) => (
-                  <button
-                    key={t.name}
-                    type="button"
-                    onClick={() => {
-                      patch(t.style);
-                      setOpenPopover(null);
-                    }}
-                    className="flex w-full items-center justify-between px-3 py-1.5 text-left hover:bg-secondary"
+                  <div
+                    key={`${t.toolType ?? "any"}:${t.name}`}
+                    className="group flex w-full items-center hover:bg-secondary"
                   >
-                    <span className="truncate">{t.name}</span>
-                  </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        patch(t.style);
+                        setOpenPopover(null);
+                      }}
+                      className="flex-1 truncate px-3 py-1.5 text-left"
+                    >
+                      {t.name}
+                    </button>
+                    <button
+                      type="button"
+                      title={`Delete template "${t.name}"`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        deleteTemplate(t.name, t.toolType);
+                        setAllTemplates(getTemplates());
+                      }}
+                      className="mr-1.5 rounded p-0.5 text-muted-foreground/60 opacity-0 group-hover:opacity-100 hover:bg-background hover:text-[#f23645]"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </div>
                 ))}
               </>
             )}
@@ -502,7 +526,13 @@ function DrawingSettingsDialogInner({
   const [snapshot] = useState<DrawingLine>(() => ({ ...drawing }));
   const [tab, setTab] = useState<SettingsTab>(drawing.type === "text" ? "text" : "style");
   const [templateMenuOpen, setTemplateMenuOpen] = useState(false);
-  const [templates, setTemplates] = useState<DrawingTemplate[]>(() => getTemplates());
+  const [allTemplates, setAllTemplates] = useState<DrawingTemplate[]>(() => getTemplates());
+  useEffect(() => {
+    const sync = () => setAllTemplates(getTemplates());
+    window.addEventListener(DRAWING_STYLES_EVENT, sync);
+    return () => window.removeEventListener(DRAWING_STYLES_EVENT, sync);
+  }, []);
+  const templates = allTemplates.filter((t) => !t.toolType || t.toolType === drawing.type);
   const drag = useDragOffset("kandl_pos_drawing_settings");
   const patch = (p: Partial<DrawingLine>) => {
     const next = { ...drawing, ...p };
@@ -881,7 +911,7 @@ function DrawingSettingsDialogInner({
                     const name = window.prompt("Template name")?.trim();
                     if (name) {
                       saveTemplate(name, drawing);
-                      setTemplates(getTemplates());
+                      setAllTemplates(getTemplates());
                     }
                     setTemplateMenuOpen(false);
                   }}
@@ -903,17 +933,33 @@ function DrawingSettingsDialogInner({
                   <>
                     <div className="my-1 border-t border-border" />
                     {templates.map((t) => (
-                      <button
-                        key={t.name}
-                        type="button"
-                        onClick={() => {
-                          patch(t.style);
-                          setTemplateMenuOpen(false);
-                        }}
-                        className="flex w-full items-center px-3 py-1.5 text-left hover:bg-secondary"
+                      <div
+                        key={`${t.toolType ?? "any"}:${t.name}`}
+                        className="group flex w-full items-center hover:bg-secondary"
                       >
-                        {t.name}
-                      </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            patch(t.style);
+                            setTemplateMenuOpen(false);
+                          }}
+                          className="flex-1 truncate px-3 py-1.5 text-left"
+                        >
+                          {t.name}
+                        </button>
+                        <button
+                          type="button"
+                          title={`Delete template "${t.name}"`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            deleteTemplate(t.name, t.toolType);
+                            setAllTemplates(getTemplates());
+                          }}
+                          className="mr-1.5 rounded p-0.5 text-muted-foreground/60 opacity-0 group-hover:opacity-100 hover:bg-background hover:text-[#f23645]"
+                        >
+                          <X className="h-3 w-3" />
+                        </button>
+                      </div>
                     ))}
                   </>
                 )}

@@ -8,6 +8,7 @@ import { createHubServer, type FeedStatusProvider, type RemoteIngestPayload } fr
 import { AlertEngine } from "./services/alertEngine.ts";
 import { BarAggregator, TIMEFRAMES, type Timeframe } from "./services/barAggregator.ts";
 import { FanoutBus, type FeedSource } from "./services/fanoutBus.ts";
+import { TelegramBotService } from "./services/telegramBot.ts";
 import { SqliteStore, type StoredCandle } from "./store/sqliteStore.ts";
 
 const VALID_TFS = new Set<string>(TIMEFRAMES);
@@ -46,7 +47,8 @@ async function main() {
   aggregator.seedFromStore(config.symbols);
 
   const bus = new FanoutBus({ coalesceMs: config.fanoutCoalesceMs });
-  const alerts = new AlertEngine(store, config);
+  const telegramBot = new TelegramBotService(store, config);
+  const alerts = new AlertEngine(store, config, telegramBot);
 
   let usingSim = false;
   let sim: SimProvider | null = null;
@@ -265,6 +267,7 @@ async function main() {
     aggregator,
     bus,
     alerts,
+    telegramBot,
     bridge: feed,
     getFeedSource,
     onRemoteIngest: handleRemoteIngest,
@@ -272,6 +275,7 @@ async function main() {
 
   await startFeed();
   await httpServer.start();
+  await telegramBot.start();
 
   if (config.simFallback && !feedConnected()) {
     console.log("[KandlHub] SIM_FALLBACK=1 active until MT5 KandlBridge publishes data");
@@ -286,6 +290,7 @@ async function main() {
 
   const shutdown = async () => {
     console.log("[KandlHub] Shutting down...");
+    telegramBot.stop();
     sim?.stop();
     aggregator.close();
     await stopFeed();

@@ -182,6 +182,7 @@ export function ChartToolbar({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const symbolMenuRef = useRef<HTMLDivElement>(null);
   const symbolInputRef = useRef<HTMLInputElement>(null);
+  const symbolHadInputKeyRef = useRef(true);
   const indicatorMenuRef = useRef<HTMLDivElement>(null);
   const feedStatus = useSyncExternalStore(subscribeHubFeedStatus, getHubFeedStatus);
   const chartPrefs = useChartPreferences();
@@ -190,17 +191,12 @@ export function ChartToolbar({
     const onOpenSearch = (ev: Event) => {
       const detail = (ev as CustomEvent<{ initialQuery?: string }>).detail;
       const initial = typeof detail?.initialQuery === "string" ? detail.initialQuery : "";
+      // When opened via typing a letter on the chart, ignore any stray char/input event
+      // from that opening keystroke until a fresh keydown fires inside the search input.
+      symbolHadInputKeyRef.current = initial.length === 0;
       setSymbolFilter(initial);
       setActiveSearchIdx(0);
       setShowSymbolSearch(true);
-      window.requestAnimationFrame(() => {
-        const input = symbolInputRef.current;
-        if (input) {
-          input.focus();
-          const len = input.value.length;
-          input.setSelectionRange(len, len);
-        }
-      });
     };
     const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
     window.addEventListener("kandl:open-symbol-search", onOpenSearch);
@@ -213,13 +209,21 @@ export function ChartToolbar({
 
   useEffect(() => {
     if (!showSymbolSearch) return;
+    const input = symbolInputRef.current;
+    if (input) {
+      input.focus();
+      const len = input.value.length;
+      input.setSelectionRange(len, len);
+    }
     const onDown = (e: MouseEvent) => {
       if (symbolMenuRef.current && !symbolMenuRef.current.contains(e.target as Node)) {
         setShowSymbolSearch(false);
       }
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setShowSymbolSearch(false);
+      if (e.key === "Escape") {
+        setShowSymbolSearch(false);
+      }
     };
     document.addEventListener("mousedown", onDown);
     document.addEventListener("keydown", onKey);
@@ -426,14 +430,21 @@ export function ChartToolbar({
                 <Search className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
                 <input
                   ref={symbolInputRef}
-                  autoFocus
                   placeholder="Type pair name… (Enter to switch)"
                   value={symbolFilter}
+                  onPaste={() => {
+                    symbolHadInputKeyRef.current = true;
+                  }}
                   onChange={(e) => {
+                    if (!symbolHadInputKeyRef.current) {
+                      symbolHadInputKeyRef.current = true;
+                      return;
+                    }
                     setSymbolFilter(e.target.value);
                     setActiveSearchIdx(0);
                   }}
                   onKeyDown={(e) => {
+                    symbolHadInputKeyRef.current = true;
                     if (e.key === "ArrowDown") {
                       e.preventDefault();
                       if (filteredSymbols.length > 0) {

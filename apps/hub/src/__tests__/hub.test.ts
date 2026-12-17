@@ -49,8 +49,11 @@ function makeConfig(dataDir: string, overrides?: Partial<HubConfig>): HubConfig 
     allowOpenAccess: false,
     fanoutCoalesceMs: 0,
     telegramBotToken: "",
+    telegramBotUsername: "kandlchartsbot",
     telegramChatId: "",
     telegramCooldownSec: 60,
+    telegramPollEnabled: false,
+    adminUsers: new Set(["owner", "thomas"]),
     ...overrides,
   };
 }
@@ -765,6 +768,73 @@ describe("NY-Close 4H/1D Alignment & cTrader Open API Adapter", () => {
     expect(stored4h[0]).toMatchObject({ time: h1Start, open: 2650, high: 2660, low: 2645, close: 2653, volume: 420 });
     expect(stored4h[1]).toMatchObject({ time: h1Start + 14400, open: 2653, close: 2661 });
 
+    agg.close();
+    store.close();
+  });
+
+  it("heals the forming 1w candle from 1d history even if ticks arrived before 1w or broker omits forming W1", () => {
+    const store = new SqliteStore(tmpDir());
+    const agg = new BarAggregator(store, "ny_close");
+
+    const sunOpen = Date.UTC(2026, 11, 13, 22, 0, 0) / 1000; // Sun Dec 13 22:00 UTC (Mon trading day)
+    const monOpen = Date.UTC(2026, 11, 14, 22, 0, 0) / 1000;
+    const tueOpen = Date.UTC(2026, 11, 15, 22, 0, 0) / 1000;
+    const wedOpen = Date.UTC(2026, 11, 16, 22, 0, 0) / 1000;
+
+    // Live tick arrives mid-week before 1d/1w history loads
+    agg.onTick({
+      symbol: "XAUUSD",
+      bid: 3688.5,
+      ask: 3688.9,
+      timestamp: Date.UTC(2026, 11, 17, 13, 0, 0),
+    });
+
+    // Upstream 1d history arrives with full Mon-Thu daily bars
+    agg.ingestHistory("XAUUSD", "1d", [
+      { time: sunOpen, open: 3731.34, high: 3747.73, low: 3654.4, close: 3665.83, volume: 346000 },
+      { time: monOpen, open: 3664.83, high: 3726.61, low: 3652.89, close: 3703.29, volume: 335000 },
+      { time: tueOpen, open: 3701.53, high: 3706.73, low: 3613.53, close: 3658.1, volume: 340000 },
+      { time: wedOpen, open: 3657.32, high: 3698.79, low: 3653.16, close: 3688.5, volume: 100000 },
+    ]);
+
+    // Upstream 1w history omits the still-forming week (only returns previous closed week)
+    agg.ingestHistory("XAUUSD", "1w", [
+      {
+        time: Date.UTC(2026, 11, 6, 22, 0, 0) / 1000,
+        open: 3787.94,
+        high: 3854.19,
+        low: 3641.54,
+        close: 3731.21,
+        volume: 1821618,
+      },
+    ]);
+
+    const active1w = agg.getActiveCandle("XAUUSD", "1w");
+    expect(active1w).toMatchObject({
+      time: sunOpen,
+      open: 3731.34,
+      high: 3747.73,
+      low: 3613.53,
+      close: 3688.5,
+      volume: 1121000,
+    });
+
+    // Also verify seedFromStore heals a previously corrupted 1w row in SQLite
+    store.upsertCandles("XAUUSD", "1w", [
+      { time: sunOpen, open: 3655.26, high: 3698.79, low: 3653.16, close: 3688.5, volume: 100000 },
+    ]);
+    const agg2 = new BarAggregator(store, "ny_close");
+    agg2.seedFromStore(["XAUUSD"]);
+    expect(agg2.getActiveCandle("XAUUSD", "1w")).toMatchObject({
+      time: sunOpen,
+      open: 3731.34,
+      high: 3747.73,
+      low: 3613.53,
+      close: 3688.5,
+      volume: 1121000,
+    });
+
+    agg2.close();
     agg.close();
     store.close();
   });

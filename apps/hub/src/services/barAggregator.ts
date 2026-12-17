@@ -193,6 +193,10 @@ export class BarAggregator {
           }
         }
       }
+      // Always heal the current in-progress weekly bar from stored daily bars on startup
+      // so a mid-week restart or omitted forming W1 bar from the upstream feed never
+      // leaves 1w missing earlier days of the week.
+      this.syncLatestWeeklyFromDaily(sym);
       for (const tf of TIMEFRAMES) {
         const latest = this.store.getLatestCandle(sym, tf);
         if (latest) {
@@ -239,9 +243,62 @@ export class BarAggregator {
           this.upsertAndMergeActive(sym, "1d", d1);
         }
       }
+      this.syncLatestWeeklyFromDaily(sym);
+    } else if (tf === "1d" || tf === "1w") {
+      // Keep the forming weekly bar in sync with authoritative daily bars even if
+      // the upstream broker omits the still-forming W1 candle from history responses.
+      this.syncLatestWeeklyFromDaily(sym);
     }
 
     return result;
+  }
+
+  private syncLatestWeeklyFromDaily(sym: string): void {
+    const recentDaily = this.store.getCandles(sym, "1d", { limit: 14 });
+    const activeDaily = this.active.get(`${sym}:1d`);
+    const combined = [...recentDaily];
+    if (activeDaily) {
+      const last = combined[combined.length - 1];
+      if (!last || activeDaily.time > last.time) {
+        combined.push(activeDaily);
+      } else if (activeDaily.time === last.time) {
+        combined[combined.length - 1] = activeDaily;
+      }
+    }
+    if (combined.length === 0) return;
+
+    const newestDaily = combined[combined.length - 1]!;
+    const latestWeekTime = bucketTimeSec(newestDaily.time * 1000, "1w", this.alignment);
+    const weekDailies = combined.filter(
+      (b) => bucketTimeSec(b.time * 1000, "1w", this.alignment) === latestWeekTime,
+    );
+    if (weekDailies.length === 0) return;
+
+    // Only synthesize the weekly bar when we know we have the opening day of the week
+    // (either the first bar lands on the week start or we also have bars from the prior week).
+    const hasWeekStart =
+      weekDailies[0]!.time === latestWeekTime ||
+      combined.some((b) => b.time < latestWeekTime);
+    if (!hasWeekStart) return;
+
+    let high = weekDailies[0]!.high;
+    let low = weekDailies[0]!.low;
+    let volume = 0;
+    for (const d of weekDailies) {
+      if (d.high > high) high = d.high;
+      if (d.low < low) low = d.low;
+      volume += d.volume;
+    }
+
+    const weekBar: StoredCandle = {
+      time: latestWeekTime,
+      open: weekDailies[0]!.open,
+      high,
+      low,
+      close: weekDailies[weekDailies.length - 1]!.close,
+      volume,
+    };
+    this.upsertAndMergeActive(sym, "1w", [weekBar]);
   }
 
   private upsertAndMergeActive(

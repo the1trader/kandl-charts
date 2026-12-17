@@ -29,7 +29,7 @@ import { checkIndicatorQuota, usePlanState } from "../lib/planLimits.ts";
 import { safeStorage } from "../lib/safe-storage.ts";
 import { cn } from "../lib/utils.ts";
 import type { PlaceOrderInput } from "../services/schemas.ts";
-import { updateChartPreferences } from "../hooks/useChartPreferences.ts";
+import { type ChartStyle, updateChartPreferences } from "../hooks/useChartPreferences.ts";
 import { useTradingStore } from "../services/store.tsx";
 import { toast } from "../services/toast.ts";
 import { useTerminal } from "../terminal/use-terminal.ts";
@@ -73,6 +73,17 @@ const QUICK_TF_MAP: Record<string, Timeframe> = {
   "1d": "1d",
   w: "1w",
   "1w": "1w",
+};
+
+const ALT_CHART_STYLE_MAP: Record<string, ChartStyle> = {
+  Digit1: "bars",
+  Digit2: "candles",
+  Digit3: "hollow",
+  Digit4: "line",
+  Digit5: "area",
+  Digit6: "baseline",
+  Digit7: "heikin-ashi",
+  Digit8: "step-line",
 };
 
 const QUICK_TF_LABELS: Record<Timeframe, string> = {
@@ -316,16 +327,18 @@ export function TradingPage() {
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [quickTfInput, setQuickTfInput] = useState("");
   const quickTfInputRef = useRef<HTMLInputElement>(null);
+  const quickTfHadInputKeyRef = useRef(false);
+  const quickTfOpen = quickTfInput.length > 0;
 
   useEffect(() => {
-    if (!quickTfInput) return;
+    if (!quickTfOpen) return;
     const el = quickTfInputRef.current;
     if (el) {
       el.focus();
       const len = el.value.length;
       el.setSelectionRange(len, len);
     }
-  }, [quickTfInput]);
+  }, [quickTfOpen]);
 
   const toggleBottomCollapsed = useCallback(() => {
     setBottomCollapsed((prev) => {
@@ -415,6 +428,12 @@ export function TradingPage() {
       }
       if (e.altKey && !mod) {
         const code = e.code;
+        const chartStyleShortcut = ALT_CHART_STYLE_MAP[code];
+        if (chartStyleShortcut) {
+          e.preventDefault();
+          updateChartPreferences({ chartStyle: chartStyleShortcut });
+          return;
+        }
         if (code === "KeyA") {
           e.preventDefault();
           openCreateAlert();
@@ -447,13 +466,35 @@ export function TradingPage() {
 
       if (mod || e.altKey) return;
 
+      // If Change Interval just opened (before the deferred focus tick), handle rapid follow-up keys.
+      if (quickTfInput) {
+        if (e.key === "Escape") {
+          e.preventDefault();
+          setQuickTfInput("");
+          return;
+        }
+        if (e.key === "Enter") {
+          e.preventDefault();
+          const matched = QUICK_TF_MAP[quickTfInput.trim().toLowerCase()];
+          if (matched && !isReplaying) handleTimeframeChange(matched);
+          setQuickTfInput("");
+          return;
+        }
+        if (e.key === "Backspace") {
+          e.preventDefault();
+          setQuickTfInput((prev) => prev.slice(0, -1));
+          return;
+        }
+        if (/^[0-9mhdwMHDW]$/.test(e.key)) {
+          e.preventDefault();
+          setQuickTfInput((prev) => (prev + e.key).slice(0, 5));
+          return;
+        }
+        return;
+      }
+
       // Never intercept navigation or typing shortcuts while a modal dialog is open.
-      if (
-        showAlertModal ||
-        showShortcuts ||
-        quickTfInput ||
-        document.querySelector('[role="dialog"]')
-      ) {
+      if (showAlertModal || showShortcuts || document.querySelector('[role="dialog"]')) {
         return;
       }
 
@@ -490,6 +531,7 @@ export function TradingPage() {
       // TradingView instant typing: digits open Change Interval; letters open Symbol Search
       if (/^[0-9]$/.test(e.key) && !isReplaying) {
         e.preventDefault();
+        quickTfHadInputKeyRef.current = false;
         setQuickTfInput(e.key);
         return;
       }
@@ -511,6 +553,7 @@ export function TradingPage() {
     chartPrefs.priceScaleMode,
     chartPrefs.priceScaleInverted,
     chartPrefs.showDrawingRail,
+    handleTimeframeChange,
     isReplaying,
     openCreateAlert,
     quickTfInput,
@@ -727,11 +770,20 @@ export function TradingPage() {
                       ref={quickTfInputRef}
                       type="text"
                       value={quickTfInput}
+                      onPaste={() => {
+                        quickTfHadInputKeyRef.current = true;
+                      }}
                       onChange={(e) => {
+                        // Swallow a stray char/input event left over from the opening global keydown.
+                        if (!quickTfHadInputKeyRef.current) {
+                          quickTfHadInputKeyRef.current = true;
+                          return;
+                        }
                         const clean = e.target.value.replace(/[^0-9mhdwMHDW]/g, "").slice(0, 5);
                         setQuickTfInput(clean);
                       }}
                       onKeyDown={(e) => {
+                        quickTfHadInputKeyRef.current = true;
                         if (e.key === "Escape") {
                           e.preventDefault();
                           setQuickTfInput("");
