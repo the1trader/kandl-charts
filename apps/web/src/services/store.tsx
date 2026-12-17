@@ -334,7 +334,9 @@ export const useTradingStore = create<TradingState>((set, get) => ({
   positions: [],
   orders: [],
   symbols: [],
-  selectedSymbol: "BTCUSD",
+  // Symbol memory: reopen on the pair the user last watched (timeframe is
+  // already remembered per symbol in terminal/context.tsx).
+  selectedSymbol: safeStorage.getItem("kandl_last_symbol")?.trim() || "BTCUSD",
   ticks: {},
   liveTicks: {},
   liveCandleUpdates: {},
@@ -496,12 +498,19 @@ export const useTradingStore = create<TradingState>((set, get) => ({
     }));
   },
 
-  setSelectedSymbol: (symbol) =>
+  setSelectedSymbol: (symbol) => {
+    safeStorage.setItem("kandl_last_symbol", symbol);
+    const recent = safeStorage.getJSON<string[]>("kandl_recent_symbols", []);
+    safeStorage.setItem(
+      "kandl_recent_symbols",
+      JSON.stringify([symbol, ...recent.filter((s) => s !== symbol)].slice(0, 8)),
+    );
     set((state) =>
       state.selectedSymbol === symbol
         ? { selectedSymbol: symbol }
         : { selectedSymbol: symbol, liveCandleUpdates: {} },
-    ),
+    );
+  },
   setPositions: (positions) => set({ positions }),
   setOrders: (orders) => set({ orders }),
   setReplaySessionDate: (date) => set({ replaySessionDate: date }),
