@@ -302,27 +302,75 @@ if (showSignals) {
 
 
 const ONE_CLUB_SESSIONS_CODE = `// Sessions by ONE club
-// Asian 20:00-00:00, London 02:00-05:30, New York 07:30-11:00 (America/New_York).
-// High/Low-bounded session boxes, no border, titles off by default.
+// Ported 1:1 from the thefreechart.com original: Asian 20:00-00:00,
+// London 02:00-05:30, New York 07:30-11:00 in America/New_York time
+// (DST-aware). High/Low-bounded session boxes, fill only, no border,
+// titles off by default. All 15 settings are customizable below.
 
-const showAsian = input.bool("showAsian", "Asian", true, { group: "Sessions" });
-const asianColor = input.color("asianColor", "Asian Color", "#4b79a1", { group: "Sessions" });
-const showLondon = input.bool("showLondon", "London", true, { group: "Sessions" });
-const londonColor = input.color("londonColor", "London Color", "#1f8a8a", { group: "Sessions" });
-const showNy = input.bool("showNy", "New York", true, { group: "Sessions" });
-const nyColor = input.color("nyColor", "New York Color", "#b0534f", { group: "Sessions" });
-const fillOpacity = input.number("fillOpacity", "Fill Opacity", 0.15, {
-  min: 0,
-  max: 1,
-  step: 0.05,
+const showAsian = input.bool("showAsian", "Show Asian Session", true, { group: "Asian" });
+const asianSess = input.session("asianSess", "Asian Session", "20:00-00:00", { group: "Asian" });
+const asianColor = input.color("asianColor", "Asian Color", "#4b79a1", { group: "Asian" });
+const showLondon = input.bool("showLondon", "Show London Session", true, { group: "London" });
+const londonSess = input.session("londonSess", "London Session", "02:00-05:30", { group: "London" });
+const londonColor = input.color("londonColor", "London Color", "#4b8781", { group: "London" });
+const showNy = input.bool("showNy", "Show New York Session", true, { group: "New York" });
+const nySess = input.session("nySess", "New York Session", "07:30-11:00", { group: "New York" });
+const nyColor = input.color("nyColor", "New York Color", "#8d6267", { group: "New York" });
+const sessionTz = input.select("timezone", "Session Timezone", "America/New_York", [
+  "America/New_York",
+  "Europe/London",
+  "UTC",
+  "Asia/Tokyo",
+  "Asia/Bangkok",
+], { group: "Timezone" });
+const useUtcOffset = input.bool("useUtcOffset", "Use Fixed UTC Offset", false, { group: "Timezone" });
+const utcOffsetHours = input.number("utcOffsetHours", "UTC Offset Hours (only if Use Fixed UTC Offset is on)", 0, {
+  min: -12,
+  max: 14,
+  step: 1,
+  group: "Timezone",
+});
+const maxBoxes = input.number("maxBoxes", "Sessions Count", 51, {
+  min: 1,
+  max: 200,
+  step: 1,
   group: "Appearance",
 });
-const showTitles = input.bool("showTitles", "Show Titles", false, { group: "Appearance" });
+const fillAlpha = input.number("fillAlpha", "Fill Opacity", 0.15, {
+  min: 0.01,
+  max: 1,
+  step: 0.01,
+  group: "Appearance",
+});
+const showTitles = input.bool("showTitles", "Show Session Titles", false, { group: "Appearance" });
+
+// Fixed UTC offset mode: shift the wall-clock session window into UTC
+// and read it in UTC, so the offset stays fixed all year (no DST).
+// e.g. Asian 20:00-00:00 at UTC+7 becomes 13:00-17:00 UTC.
+function shiftRange(range, offsetMin) {
+  const parts = String(range || "").split("-");
+  if (parts.length !== 2) return range;
+  function shift(t) {
+    const p = String(t).split(":");
+    if (p.length !== 2) return t;
+    const h0 = Number(p[0]);
+    const m0 = Number(p[1]);
+    if (isNaN(h0) || isNaN(m0)) return t;
+    const mins = ((h0 * 60 + m0 - offsetMin) % 1440 + 1440) % 1440;
+    const hh = "0" + Math.floor(mins / 60);
+    const mm = "0" + (mins % 60);
+    return hh.slice(-2) + ":" + mm.slice(-2);
+  }
+  return shift(parts[0]) + "-" + shift(parts[1]);
+}
+
+const tz = useUtcOffset ? "UTC" : sessionTz;
+const offsetMin = Number(utcOffsetHours || 0) * 60;
 
 const defs = [
-  { enabled: showAsian, spec: "20:00-00:00", color: asianColor, name: "Asian" },
-  { enabled: showLondon, spec: "02:00-05:30", color: londonColor, name: "London" },
-  { enabled: showNy, spec: "07:30-11:00", color: nyColor, name: "New York" },
+  { enabled: showAsian, spec: asianSess, color: asianColor, name: "Asian" },
+  { enabled: showLondon, spec: londonSess, color: londonColor, name: "London" },
+  { enabled: showNy, spec: nySess, color: nyColor, name: "New York" },
 ];
 
 function withAlpha(hex, alpha) {
@@ -335,23 +383,34 @@ function withAlpha(hex, alpha) {
   return hex;
 }
 
+const all = [];
 for (const def of defs) {
   if (!def.enabled) continue;
-  const ranges = sessions.sessionRanges(candles, def.spec, "America/New_York");
+  const spec = useUtcOffset ? shiftRange(def.spec, offsetMin) : def.spec;
+  const ranges = sessions.sessionRanges(candles, spec, tz);
   for (const r of ranges) {
-    box({
-      startTime: r.startTime,
-      endTime: r.endTime,
-      high: r.high,
-      low: r.low,
-      fillColor: withAlpha(def.color, fillOpacity),
-      borderColor: "transparent",
-      borderWidth: 0,
-      label: showTitles ? def.name : undefined,
-      labelColor: def.color,
-      labelPosition: "top",
-    });
+    all.push({ def: def, range: r });
   }
+}
+
+// Sessions Count is the total across all three sessions (51 = 17 days),
+// newest kept — same as the original.
+all.sort(function (a, b) { return a.range.startTime - b.range.startTime; });
+const picked = all.slice(-Math.max(1, Math.floor(maxBoxes)));
+
+for (const item of picked) {
+  box({
+    startTime: item.range.startTime,
+    endTime: item.range.endTime,
+    high: item.range.high,
+    low: item.range.low,
+    fillColor: withAlpha(item.def.color, fillAlpha),
+    borderColor: "transparent",
+    borderWidth: 0,
+    label: showTitles ? item.def.name : undefined,
+    labelColor: item.def.color,
+    labelPosition: "top",
+  });
 }
 `;
 
@@ -365,12 +424,19 @@ export const BUILT_IN_TEMPLATES: readonly BuiltInScriptTemplate[] = [
     code: ONE_CLUB_SESSIONS_CODE,
     defaultInputs: {
       showAsian: true,
+      asianSess: "20:00-00:00",
       asianColor: "#4b79a1",
       showLondon: true,
-      londonColor: "#1f8a8a",
+      londonSess: "02:00-05:30",
+      londonColor: "#4b8781",
       showNy: true,
-      nyColor: "#b0534f",
-      fillOpacity: 0.15,
+      nySess: "07:30-11:00",
+      nyColor: "#8d6267",
+      timezone: "America/New_York",
+      useUtcOffset: false,
+      utcOffsetHours: 0,
+      maxBoxes: 51,
+      fillAlpha: 0.15,
       showTitles: false,
     },
   },
@@ -591,11 +657,12 @@ export function getBuiltInTemplate(templateId: string): BuiltInScriptTemplate | 
 }
 
 /**
- * Default starter scripts pre-populated on first visit (both disabled by
- * default so the chart stays uncluttered until the trader 1-click toggles one).
+ * Default starter scripts pre-populated on first visit. Sessions by ONE
+ * club starts enabled (it is the house session indicator); the rest stay
+ * disabled so the chart stays uncluttered until 1-click toggled.
  */
 export function createDefaultSeedScripts(now = Date.now()): ScriptDefinition[] {
-  const seedIds = ["ict-sessions", "midnight-pdhl"] as const;
+  const seedIds = ["one-club-sessions", "ict-sessions", "midnight-pdhl"] as const;
   const out: ScriptDefinition[] = [];
 
   for (const id of seedIds) {
@@ -606,11 +673,20 @@ export function createDefaultSeedScripts(now = Date.now()): ScriptDefinition[] {
       name: tpl.name,
       description: tpl.description,
       code: tpl.code,
-      enabled: false,
+      enabled: tpl.id === "one-club-sessions",
       inputs: { ...tpl.defaultInputs },
       updatedAt: now,
       builtInTemplateId: tpl.id,
     });
   }
   return out;
+}
+
+/**
+ * Sessions by ONE club is the house session indicator: seeded enabled and
+ * exempt from the custom-indicator plan quota, so it never eats the free
+ * plan's single custom slot.
+ */
+export function isOneClubScript(s: ScriptDefinition): boolean {
+  return s.builtInTemplateId === "one-club-sessions" || s.id === "seed-one-club-sessions";
 }

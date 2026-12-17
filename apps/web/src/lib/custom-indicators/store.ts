@@ -12,10 +12,12 @@ import { toast } from "../../services/toast.ts";
 import { getPlanState } from "../planLimits.ts";
 import { safeStorage } from "../safe-storage.ts";
 import { uid } from "../uid.ts";
-import { createDefaultSeedScripts, getBuiltInTemplate } from "./templates.ts";
+import { createDefaultSeedScripts, getBuiltInTemplate, isOneClubScript } from "./templates.ts";
 import type { ScriptDefinition, ScriptInputValue } from "./types.ts";
 
 export const CUSTOM_SCRIPTS_STORAGE_KEY = "kandl_custom_scripts_v1";
+/** Set once Sessions by ONE club has been seeded, so deleting it sticks. */
+export const ONE_CLUB_SEEDED_KEY = "kandl_one_club_seeded_v1";
 
 type Listener = () => void;
 
@@ -70,6 +72,59 @@ function migrateLegacySessionExtension(scripts: ScriptDefinition[]): ScriptDefin
   return changed ? out : scripts;
 }
 
+/**
+ * Upgrade a stored Sessions by ONE club instance from the old 8-input
+ * template (hardcoded session times/timezone) to the full 15-input port
+ * of the thefreechart.com original, preserving enabled state and any
+ * values the trader changed. Old default colours map to the originals.
+ */
+function migrateOneClubSessions(scripts: ScriptDefinition[]): ScriptDefinition[] {
+  const tpl = getBuiltInTemplate("one-club-sessions");
+  if (!tpl) return scripts;
+  let changed = false;
+  const out = scripts.map((s) => {
+    if (s.builtInTemplateId !== "one-club-sessions" && s.id !== "seed-one-club-sessions") return s;
+    if (s.code.includes('input.session("asianSess"')) return s;
+    if (!s.code.includes('input.number("fillOpacity"')) return s;
+    changed = true;
+    const inputs: Record<string, ScriptInputValue> = { ...tpl.defaultInputs };
+    for (const [k, v] of Object.entries(s.inputs)) {
+      if (k === "fillOpacity") inputs.fillAlpha = v;
+      else if (k in inputs) inputs[k] = v;
+    }
+    if (inputs.londonColor === "#1f8a8a") inputs.londonColor = "#4b8781";
+    if (inputs.nyColor === "#b0534f") inputs.nyColor = "#8d6267";
+    return { ...s, code: tpl.code, description: tpl.description, inputs };
+  });
+  return changed ? out : scripts;
+}
+
+function hasOneClub(scripts: ScriptDefinition[]): boolean {
+  return scripts.some(isOneClubScript);
+}
+
+/**
+ * Seed Sessions by ONE club (enabled) into a stored list that predates it,
+ * exactly once per device: the flag is set whenever the indicator is
+ * present, so deleting it later does not bring it back on reload.
+ */
+function ensureOneClubSeed(
+  scripts: ScriptDefinition[],
+  forceInsert = false,
+): { scripts: ScriptDefinition[]; changed: boolean } {
+  if (hasOneClub(scripts)) {
+    safeStorage.setItem(ONE_CLUB_SEEDED_KEY, "1");
+    return { scripts, changed: false };
+  }
+  if (!forceInsert && safeStorage.getItem(ONE_CLUB_SEEDED_KEY) === "1") {
+    return { scripts, changed: false };
+  }
+  const seed = createDefaultSeedScripts().find((s) => s.builtInTemplateId === "one-club-sessions");
+  if (!seed) return { scripts, changed: false };
+  safeStorage.setItem(ONE_CLUB_SEEDED_KEY, "1");
+  return { scripts: [seed, ...scripts], changed: true };
+}
+
 function parseScriptsJson(raw: string | null): ScriptDefinition[] | null {
   if (raw == null) return null;
   try {
@@ -80,7 +135,7 @@ function parseScriptsJson(raw: string | null): ScriptDefinition[] | null {
       const s = sanitizeScript(item);
       if (s) valid.push(s);
     }
-    return migrateLegacySessionExtension(valid);
+    return migrateOneClubSessions(migrateLegacySessionExtension(valid));
   } catch {
     return null;
   }
@@ -117,10 +172,15 @@ function ensureLoaded(): ScriptDefinition[] {
   if (cache !== null) return cache;
   const fromLocal = parseScriptsJson(safeStorage.getItem(CUSTOM_SCRIPTS_STORAGE_KEY));
   if (fromLocal !== null) {
-    cache = fromLocal;
+    const ensured = ensureOneClubSeed(fromLocal);
+    cache = ensured.scripts;
+    if (ensured.changed) {
+      safeStorage.setItem(CUSTOM_SCRIPTS_STORAGE_KEY, JSON.stringify(cache));
+    }
     return cache;
   }
   const seeded = createDefaultSeedScripts();
+  safeStorage.setItem(ONE_CLUB_SEEDED_KEY, "1");
   cache = seeded;
   safeStorage.setItem(CUSTOM_SCRIPTS_STORAGE_KEY, JSON.stringify(seeded));
   return cache;
@@ -157,10 +217,21 @@ export async function hydrateCustomScriptsFromAdapter(): Promise<ScriptDefinitio
     const raw = await storage.get(CUSTOM_SCRIPTS_STORAGE_KEY);
     const parsed = parseScriptsJson(raw);
     if (parsed !== null) {
-      cache = parsed;
-      safeStorage.setItem(CUSTOM_SCRIPTS_STORAGE_KEY, JSON.stringify(parsed));
+      // Keep a locally seeded Sessions by ONE club the adapter copy
+      // predates, instead of dropping it on hydrate.
+      const localHasOneClub = cache !== null && hasOneClub(cache);
+      const ensured = ensureOneClubSeed(parsed, localHasOneClub);
+      cache = ensured.scripts;
+      safeStorage.setItem(CUSTOM_SCRIPTS_STORAGE_KEY, JSON.stringify(cache));
+      if (ensured.changed) {
+        Promise.resolve(storage.set(CUSTOM_SCRIPTS_STORAGE_KEY, JSON.stringify(cache))).catch(
+          () => {
+            // Non-fatal: local safeStorage already holds the latest snapshot.
+          },
+        );
+      }
       emit();
-      return parsed;
+      return cache;
     }
   } catch {
     // Keep local state if remote storage is temporarily unavailable.
@@ -204,9 +275,9 @@ export function toggleCustomScript(id: string, enabled?: boolean): ScriptDefinit
   const target = current.find((s) => s.id === id);
   if (!target) return null;
   const targetEnabled = enabled ?? !target.enabled;
-  if (targetEnabled && !target.enabled) {
+  if (targetEnabled && !target.enabled && !isOneClubScript(target)) {
     const { limits } = getPlanState();
-    const enabledCount = current.filter((s) => s.enabled).length;
+    const enabledCount = current.filter((s) => s.enabled && !isOneClubScript(s)).length;
     if (limits.maxCustomIndicators != null && enabledCount >= limits.maxCustomIndicators) {
       toast.warning(
         "Custom indicator limit reached",

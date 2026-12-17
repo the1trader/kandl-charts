@@ -325,6 +325,19 @@ describe("TradingView UX parity", () => {
       fireEvent.mouseEnter(markerBtn.parentElement!);
       expect(screen.getByText("XAUUSD Crossing 3675.00")).toBeInTheDocument();
       expect(screen.getByText("3675.00")).toBeInTheDocument();
+
+      // Cursor back out on the chart: pill + preview line collapse to the
+      // arrow alone, even if mouseleave was swallowed (pan pointer-capture)
+      fireEvent.pointerMove(document.body);
+      expect(screen.queryByText("XAUUSD Crossing 3675.00")).not.toBeInTheDocument();
+      expect(screen.queryByText("3675.00")).not.toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Alert at 3675.00" })).toBeInTheDocument();
+
+      // Plain mouseleave collapses too
+      fireEvent.mouseEnter(screen.getByRole("button", { name: "Alert at 3675.00" }).parentElement!);
+      expect(screen.getByText("XAUUSD Crossing 3675.00")).toBeInTheDocument();
+      fireEvent.mouseLeave(screen.getByText("XAUUSD Crossing 3675.00").closest("[data-alert-marker]")!);
+      expect(screen.queryByText("XAUUSD Crossing 3675.00")).not.toBeInTheDocument();
     });
 
     it("parses and formats per-color opacity cleanly for every TradingView color swatch", () => {
