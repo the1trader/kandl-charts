@@ -24,7 +24,7 @@ import { MobileAccountBar, MobileTradingPanel } from "../components/MobileTradin
 import { NewsFeed as MarketNewsFeed } from "../components/TradingPowerFeatures.tsx";
 import { TradingViewTechnicalAnalysis } from "../components/TradingViewWidgets.tsx";
 import { isHyperliquidMode } from "../hyperliquid/ui/mode.ts";
-import { useCustomScripts } from "../lib/custom-indicators/index.ts";
+import { isOneClubScript, useCustomScripts } from "../lib/custom-indicators/index.ts";
 import type { IndicatorType } from "../lib/indicators.ts";
 import { checkIndicatorQuota, usePlanState } from "../lib/planLimits.ts";
 import { safeStorage } from "../lib/safe-storage.ts";
@@ -749,7 +749,7 @@ export function TradingPage() {
     [bottomPanelHeight],
   );
 
-  const enabledCustomCount = customScripts.filter((s) => s.enabled).length;
+  const enabledCustomCount = customScripts.filter((s) => s.enabled && !isOneClubScript(s)).length;
 
   const handleToggleIndicator = useCallback(
     (type: IndicatorType) => {
