@@ -188,11 +188,51 @@ async function main() {
   let feedConnected: () => boolean;
 
   if (config.feedMode === "ctrader") {
-    const ctrader = new CTraderBridgeSource(config.ctrader, config.symbols, {
+    // Load previously refreshed cTrader OAuth tokens from SQLite if they match the active clientId
+    let effectiveCtraderCfg = config.ctrader;
+    try {
+      const savedRaw = store.getStorage("__system__", "ctrader_oauth_tokens");
+      if (savedRaw) {
+        const saved = JSON.parse(savedRaw) as {
+          clientId?: string;
+          accessToken?: string;
+          refreshToken?: string;
+        };
+        if (
+          saved.clientId === config.ctrader.clientId &&
+          saved.accessToken &&
+          saved.refreshToken
+        ) {
+          effectiveCtraderCfg = {
+            ...config.ctrader,
+            accessToken: saved.accessToken,
+            refreshToken: saved.refreshToken,
+          };
+          console.log("[KandlHub] Loaded persisted cTrader OAuth tokens from SQLite");
+        }
+      }
+    } catch {
+      /* ignore malformed saved token cache */
+    }
+
+    const ctrader = new CTraderBridgeSource(effectiveCtraderCfg, config.symbols, {
       onHello: (info) => announceConnected(info),
       onDisconnect: announceDisconnected,
       onTick: handleTick,
       onBars: handleBars,
+      onTokenRefreshed: ({ accessToken, refreshToken }) => {
+        store.setStorage(
+          "__system__",
+          "ctrader_oauth_tokens",
+          JSON.stringify({
+            clientId: config.ctrader.clientId,
+            accessToken,
+            refreshToken,
+            updatedAt: Date.now(),
+          }),
+        );
+        console.log("[KandlHub] Persisted refreshed cTrader OAuth tokens to SQLite");
+      },
     });
     feed = ctrader;
     startFeed = () => ctrader.start();
