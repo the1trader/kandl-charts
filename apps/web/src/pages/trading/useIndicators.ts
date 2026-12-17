@@ -327,6 +327,7 @@ export function useIndicators(
   chartEpoch = 0,
   hiddenIndicators?: ReadonlySet<string>,
   hideAllIndicators = false,
+  showPriceLabels = true,
 ): UseIndicatorsResult {
   const indicatorOverrides = useIndicatorOverrides();
   const indicatorSeriesRef = useRef<Map<string, IndicatorSeriesApi>>(new Map());
@@ -413,8 +414,16 @@ export function useIndicators(
     }
     indicatorMetaRef.current = meta;
 
-    // Apply current visibility immediately after attaching series.
+    // Apply current visibility + price-label setting immediately after attaching.
     for (const [key, series] of seriesMap) {
+      try {
+        series.applyOptions({
+          lastValueVisible: showPriceLabels,
+          priceLineVisible: showPriceLabels,
+        });
+      } catch {
+        /* ignore detached series */
+      }
       const isHidden =
         hiddenRef.current.all ||
         (hiddenRef.current.set
@@ -438,6 +447,7 @@ export function useIndicators(
     colors.down,
     indicatorOverrides,
     chartEpoch,
+    showPriceLabels,
   ]);
 
   // Toggle series visibility in place without recomputing indicator data.

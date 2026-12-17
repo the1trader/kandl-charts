@@ -40,6 +40,7 @@ export function useSlTpDrag(
   pipDigits: number,
   symbolInfo: SymbolInfo | null | undefined,
   chartEpoch: number,
+  enabled = true,
 ): DragPriceState | null {
   const dragRef = useRef<{
     active: boolean;
@@ -66,6 +67,8 @@ export function useSlTpDrag(
   }, [onModifyPosition, pipDigits, symbolInfo]);
 
   useEffect(() => {
+    // Trading settings > Drag SL/TP on chart: when off, lines are display-only.
+    if (!enabled) return;
     const container = containerRef.current;
     const chart = chartRef.current;
     const series = candleSeriesRef.current;
@@ -208,7 +211,7 @@ export function useSlTpDrag(
       window.removeEventListener("mouseup", handleMouseUp);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- chart/series/container live in refs; chartEpoch re-binds after every chart (re)create so the listeners never capture a destroyed instance
-  }, [drawingTool, chartEpoch]);
+  }, [drawingTool, chartEpoch, enabled]);
 
   return dragPrice;
 }

@@ -31,26 +31,35 @@ export function ReplayHUD({ accountId }: { accountId: string }) {
     safeSession.setItem(storageKey, date);
   };
 
+  const [error, setError] = useState<string | null>(null);
+  const run = (action: string, p: Promise<unknown>) => {
+    setError(null);
+    p.catch((err: unknown) => {
+      const msg = err instanceof Error ? err.message : "request failed";
+      setError(`Session replay ${action} failed: ${msg}`);
+    });
+  };
+
   const handleStart = () => {
     setReplaySessionDate(sessionDate);
-    api.replayStart(accountId, sessionDate, replaySpeed).catch(() => null);
+    run("start", api.replayStart(accountId, sessionDate, replaySpeed));
   };
 
   const handlePause = () => {
-    api.replayPause(accountId, sessionDate).catch(() => null);
+    run("pause", api.replayPause(accountId, sessionDate));
   };
 
   const handleResume = () => {
-    api.replayResume(accountId, sessionDate).catch(() => null);
+    run("resume", api.replayResume(accountId, sessionDate));
   };
 
   const handleStop = () => {
-    api.replayStop(accountId, sessionDate).catch(() => null);
+    run("stop", api.replayStop(accountId, sessionDate));
   };
 
   const handleSpeed = (speed: Speed) => {
     if (!isReplaying) return;
-    api.replaySetSpeed(accountId, sessionDate, speed).catch(() => null);
+    run("speed", api.replaySetSpeed(accountId, sessionDate, speed));
   };
 
   return (
@@ -128,6 +137,11 @@ export function ReplayHUD({ accountId }: { accountId: string }) {
           </button>
         ))}
       </div>
+      {error && (
+        <span role="alert" title={error} className="max-w-40 truncate text-[10px] text-red-400">
+          {error}
+        </span>
+      )}
     </div>
   );
 }

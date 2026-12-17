@@ -28,9 +28,10 @@ import { SymbolTab } from "./settings/SymbolTab.tsx";
 import { TradingTab } from "./settings/TradingTab.tsx";
 
 // ── TradingView-parity 7-Tab Chart Settings Dialog ───────────────────────────
-// Live-previews every change as you edit; "Cancel" (or Escape) cleanly restores
-// the exact preference snapshot captured when the dialog opened, while "Ok"
-// commits your changes.
+// Live-previews every change as you edit. "Ok", the X button, and clicking
+// the backdrop commit your changes (what you clicked is what you get —
+// hiding bid/ask then closing with X must stay hidden). Only the explicit
+// "Cancel" button (or Escape) restores the snapshot from when it opened.
 
 export interface ChartSettingsDialogProps {
   open: boolean;
@@ -233,12 +234,12 @@ function ChartSettingsDialogInner(props: ChartSettingsDialogProps) {
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-[1px]"
-      onClick={handleCancel}
+      onClick={handleOk}
     >
       <div
         role="dialog"
         aria-label="Chart settings"
-        className="flex h-[560px] max-h-[88vh] w-[720px] max-w-[95vw] flex-col overflow-hidden rounded-xl border border-border/90 bg-card shadow-2xl"
+        className="flex h-[620px] max-h-[92vh] w-[760px] max-w-[96vw] flex-col overflow-hidden rounded-xl border border-border/90 bg-card shadow-2xl"
         style={drag.style}
         onClick={(e) => e.stopPropagation()}
       >
@@ -253,7 +254,7 @@ function ChartSettingsDialogInner(props: ChartSettingsDialogProps) {
           </div>
           <button
             type="button"
-            onClick={handleCancel}
+            onClick={handleOk}
             aria-label="Close chart settings"
             className="rounded-md p-1 text-muted-foreground hover:bg-secondary hover:text-foreground transition-colors"
           >
@@ -265,7 +266,7 @@ function ChartSettingsDialogInner(props: ChartSettingsDialogProps) {
         <div className="flex min-h-0 flex-1">
           <nav
             aria-label="Settings categories"
-            className="w-[176px] shrink-0 border-r border-border/70 p-2.5 space-y-0.5 select-none"
+            className="w-[196px] shrink-0 border-r border-border/70 p-2.5 space-y-0.5 select-none"
           >
             {TABS.map((t) => {
               const active = tab === t.id;

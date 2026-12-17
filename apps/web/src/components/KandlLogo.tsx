@@ -1,6 +1,14 @@
 import { cn } from "../lib/utils.ts";
 
-/** Geometric candlestick mark for Kandl — used in the toolbar and chart canvas badge. */
+/**
+ * Kandl mark — a geometric "K" built from candlesticks.
+ *
+ * The stem is a candle (body + wick through it); the upper arm breaks out
+ * into a small bullish candle in brand green (#089981); the lower leg is a
+ * plain diagonal. Ink parts use currentColor so the mark adapts to light
+ * and dark surfaces; only the breakout candle carries the accent.
+ * Source artwork: public/logo-mark.svg (see docs/brand/kandl-logo.md).
+ */
 export function KandlMark({ className }: { className?: string }) {
   return (
     <svg
@@ -9,15 +17,16 @@ export function KandlMark({ className }: { className?: string }) {
       aria-hidden="true"
       className={cn("h-4 w-4 shrink-0", className)}
     >
-      {/* Left bearish candle */}
-      <line x1="6.5" y1="4" x2="6.5" y2="20" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" opacity="0.65" />
-      <rect x="4.5" y="8" width="4" height="7.5" rx="1" fill="currentColor" opacity="0.7" />
-      {/* Center tall bullish candle */}
-      <line x1="12.5" y1="2.5" x2="12.5" y2="21.5" stroke="#089981" strokeWidth="1.8" strokeLinecap="round" />
-      <rect x="10.2" y="5.5" width="4.6" height="11" rx="1.1" fill="#089981" />
-      {/* Right breakout candle */}
-      <line x1="18.5" y1="4.5" x2="18.5" y2="17" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" opacity="0.85" />
-      <rect x="16.5" y="6.5" width="4" height="6.5" rx="1" fill="currentColor" />
+      {/* Stem wick (behind the candle body) */}
+      <line x1="6" y1="2" x2="6" y2="22" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" opacity="0.55" />
+      {/* K arms */}
+      <line x1="8" y1="11.5" x2="14.8" y2="5.8" stroke="currentColor" strokeWidth="3.4" strokeLinecap="round" />
+      <line x1="8.2" y1="12.8" x2="16.5" y2="20.5" stroke="currentColor" strokeWidth="3.4" strokeLinecap="round" />
+      {/* Stem candle body */}
+      <rect x="3.5" y="6" width="5" height="12" rx="1.4" fill="currentColor" />
+      {/* Breakout candle at the tip of the upper arm */}
+      <line x1="18.3" y1="1.6" x2="18.3" y2="9.6" stroke="#089981" strokeWidth="1.5" strokeLinecap="round" />
+      <rect x="16.3" y="3.4" width="4" height="4.8" rx="1" fill="#089981" />
     </svg>
   );
 }

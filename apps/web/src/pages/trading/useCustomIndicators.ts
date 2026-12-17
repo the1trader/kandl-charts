@@ -38,6 +38,8 @@ export interface UseCustomIndicatorsOptions {
   showVolume: boolean;
   hiddenIndicators?: ReadonlySet<string>;
   hideAllIndicators?: boolean;
+  /** Scales and lines > Indicators and financials: axis value labels on/off. */
+  showPriceLabels?: boolean;
 }
 
 interface EnabledPlotItem {
@@ -112,6 +114,7 @@ export function useCustomIndicators(opts: UseCustomIndicatorsOptions): {
     showVolume,
     hiddenIndicators,
     hideAllIndicators = false,
+    showPriceLabels = true,
   } = opts;
 
   useEffect(() => {
@@ -248,6 +251,7 @@ export function useCustomIndicators(opts: UseCustomIndicatorsOptions): {
             priceScaleId,
             title: plot.title,
             priceLineVisible: false,
+            lastValueVisible: showPriceLabels,
             ...(isOsc && autoscaleInfoProvider ? { autoscaleInfoProvider } : {}),
           });
           lineSeries.setData(toSortedLineData(plot.data));
@@ -268,6 +272,7 @@ export function useCustomIndicators(opts: UseCustomIndicatorsOptions): {
             priceScaleId,
             title: hist.title,
             priceLineVisible: false,
+            lastValueVisible: showPriceLabels,
             ...(isOsc && autoscaleInfoProvider ? { autoscaleInfoProvider } : {}),
           });
           histSeries.setData(toSortedHistogramData(hist.data));
@@ -310,7 +315,7 @@ export function useCustomIndicators(opts: UseCustomIndicatorsOptions): {
         }
       }
     };
-  }, [chartRef, chartEpoch, enabledPlotItems, activeBuiltInSubPanes, activeCustomSubPanes, showVolume]);
+  }, [chartRef, chartEpoch, enabledPlotItems, activeBuiltInSubPanes, activeCustomSubPanes, showVolume, showPriceLabels]);
 
   return {
     activeCustomSubPanes,

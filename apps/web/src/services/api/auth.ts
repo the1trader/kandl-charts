@@ -1,10 +1,30 @@
 import { request } from "./request";
 import type { User } from "../schemas";
 
-type AuthPayload = {
+/**
+ * Hub account contract (apps/hub/src/services/auth.ts). The live sign-up
+ * flow uses src/auth/ (authClient + AuthGateProvider); these shapes are
+ * kept aligned so legacy callers typecheck against the real hub API.
+ * There is no refresh token: the session token is long-lived (30 days)
+ * and revocable via POST /api/auth/logout. Email verification, password
+ * reset, MFA and device management below are NOT implemented by the hub.
+ */
+export type AuthPayload = {
+  /** Canonical session bearer token. */
+  token: string;
+  /** Mirror of `token` for pre-existing client shapes. */
   accessToken: string;
-  refreshToken: string;
-  user: User;
+  tokenType: "Bearer";
+  /** Session expiry, epoch ms. */
+  expiresAt: number;
+  user: User & { name: string };
+};
+
+export type MePayload = {
+  user: (User & { name: string }) | null;
+  identity: string;
+  via: "access-token" | "session" | "loopback" | "open-access";
+  expiresAt?: number;
 };
 
 type ChangePasswordResponse = {
@@ -82,25 +102,22 @@ export const authApi = {
   register: (data: {
     email: string;
     password: string;
-    firstName: string;
-    lastName: string;
-    firmSlug?: string;
+    name?: string;
+    firstName?: string;
+    lastName?: string;
   }) =>
     request<AuthPayload>("/auth/register", {
       method: "POST",
       body: JSON.stringify(data),
     }),
 
-  refreshToken: (refreshToken: string) =>
-    request<{ accessToken: string; refreshToken: string }>("/auth/refresh", {
-      method: "POST",
-      body: JSON.stringify({ refreshToken }),
-    }),
+  me: () => request<MePayload>("/auth/me"),
 
-  logout: (refreshToken?: string) =>
-    request<void>("/auth/logout", {
+  /** Revokes the session token sent in the Authorization header. */
+  logout: () =>
+    request<{ ok: boolean }>("/auth/logout", {
       method: "POST",
-      body: refreshToken ? JSON.stringify({ refreshToken }) : undefined,
+      body: JSON.stringify({}),
     }),
 
   forgotPassword: (email: string) =>

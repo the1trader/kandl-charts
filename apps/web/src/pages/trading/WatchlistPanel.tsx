@@ -1,3 +1,4 @@
+import { useAuthGate } from "../../auth/index.ts";
 import {
   lazy,
   Suspense,
@@ -216,12 +217,14 @@ function GenericWatchlistPanel({
     return set;
   }, [orderedItems]);
 
+  const { requireAuth } = useAuthGate();
   const commitItems = useCallback((next: WatchlistItem[]) => {
     setPersistedItems(next);
     saveWatchlistItems(next);
   }, []);
 
   const toggleFavorite = useCallback((name: string) => {
+    requireAuth("Sign up to save favorites", () => {
     setFavorites((prev) => {
       const next = new Set(prev);
       if (next.has(name)) next.delete(name);
@@ -229,7 +232,8 @@ function GenericWatchlistPanel({
       safeStorage.setItem("watchlist_favorites", JSON.stringify([...next]));
       return next;
     });
-  }, []);
+    });
+  }, [requireAuth]);
 
   const setSymbolFlag = useCallback((name: string, color: WatchlistFlagColor | null) => {
     setFlags((prev) => {

@@ -16,6 +16,7 @@ import {
   chartTemplatesApi,
 } from "../../services/api/chart-templates.ts";
 import { toast } from "../../services/toast.ts";
+import { useAuthGate } from "../../auth/index.ts";
 
 // ── Chart templates (TradingView/TradeLocker-style layout templates) ─────────
 // Save/load named snapshots of chart appearance (colors, element visibility,
@@ -248,6 +249,7 @@ export function ChartTemplatesMenu(props: ChartTemplatesMenuProps) {
   const prefs = useChartPreferences();
   const plan = usePlanState();
   const { templates, save, remove } = useChartTemplates();
+  const { requireAuth } = useAuthGate();
   const [open, setOpen] = useState(false);
   const [manageMode, setManageMode] = useState(false);
 
@@ -264,6 +266,9 @@ export function ChartTemplatesMenu(props: ChartTemplatesMenuProps) {
   useTemplateAutosave(autosave, activeName, content, saveFn);
 
   const applyTemplate = (t: ChartTemplate) => {
+    requireAuth("Sign up to use chart templates", () => applyTemplateInner(t));
+  };
+  const applyTemplateInner = (t: ChartTemplate) => {
     const c = t.panels[0];
     if (!c) return;
     updateChartPreferences({ ...contentToPrefsPatch(c), activeChartTemplate: t.name });
@@ -274,6 +279,9 @@ export function ChartTemplatesMenu(props: ChartTemplatesMenuProps) {
   };
 
   const addTemplate = (name: string) => {
+    requireAuth("Sign up to save chart templates", () => addTemplateInner(name));
+  };
+  const addTemplateInner = (name: string) => {
     const exists = templates.some((t) => t.name === name);
     if (!exists && templates.length >= plan.limits.maxLayoutSyncs) {
       toast.warning(
@@ -288,8 +296,10 @@ export function ChartTemplatesMenu(props: ChartTemplatesMenuProps) {
   };
 
   const deleteTemplate = (t: ChartTemplate) => {
+    requireAuth("Sign up to save chart templates", () => {
     remove.mutate(t.id);
     if (t.name === activeName) updateChartPreferences({ activeChartTemplate: "" });
+    });
   };
 
   return (

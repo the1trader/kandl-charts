@@ -30,6 +30,24 @@ export interface PriceAlert {
   createdAt: number;
 }
 
+export interface StoredUser {
+  id: string;
+  email: string; // normalized lowercase, unique
+  name: string;
+  /** `scrypt$N$r$p$saltB64$hashB64` — never a plaintext password. */
+  passwordHash: string;
+  createdAt: number;
+}
+
+export interface StoredSession {
+  /** SHA-256 hex of the bearer token — the raw token is never stored. */
+  tokenHash: string;
+  userId: string;
+  createdAt: number;
+  expiresAt: number;
+  lastSeenAt: number;
+}
+
 export interface AlertLogEntry {
   id: string;
   userId: string;
@@ -108,6 +126,27 @@ export class SqliteStore {
 
       CREATE INDEX IF NOT EXISTS idx_alert_logs_user
         ON alert_logs(user_id, timestamp DESC);
+
+      CREATE TABLE IF NOT EXISTS users (
+        id TEXT PRIMARY KEY,
+        email TEXT NOT NULL UNIQUE,
+        name TEXT NOT NULL DEFAULT '',
+        password_hash TEXT NOT NULL,
+        created_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS auth_sessions (
+        token_hash TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        last_seen_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_auth_sessions_user
+        ON auth_sessions(user_id);
+      CREATE INDEX IF NOT EXISTS idx_auth_sessions_expiry
+        ON auth_sessions(expires_at);
     `);
 
     // Safe forward migrations for existing SQLite files
@@ -396,9 +435,87 @@ export class SqliteStore {
     return Number(row?.cnt ?? 0);
   }
 
+  // ── Accounts + sessions (auth) ──────────────────────────────
+
+  createUser(user: StoredUser): void {
+    this.db
+      .prepare(
+        `INSERT INTO users (id, email, name, password_hash, created_at)
+         VALUES (?, ?, ?, ?, ?)`,
+      )
+      .run(user.id, user.email, user.name, user.passwordHash, user.createdAt);
+  }
+
+  getUserByEmail(email: string): StoredUser | null {
+    const row = this.db
+      .prepare(`SELECT * FROM users WHERE email = ?`)
+      .get(email) as Record<string, unknown> | undefined;
+    return row ? mapUserRow(row) : null;
+  }
+
+  getUserById(id: string): StoredUser | null {
+    const row = this.db
+      .prepare(`SELECT * FROM users WHERE id = ?`)
+      .get(id) as Record<string, unknown> | undefined;
+    return row ? mapUserRow(row) : null;
+  }
+
+  createSession(session: StoredSession): void {
+    this.db
+      .prepare(
+        `INSERT INTO auth_sessions (token_hash, user_id, created_at, expires_at, last_seen_at)
+         VALUES (?, ?, ?, ?, ?)`,
+      )
+      .run(session.tokenHash, session.userId, session.createdAt, session.expiresAt, session.lastSeenAt);
+  }
+
+  getSessionByTokenHash(tokenHash: string): StoredSession | null {
+    const row = this.db
+      .prepare(`SELECT * FROM auth_sessions WHERE token_hash = ?`)
+      .get(tokenHash) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    return {
+      tokenHash: String(row.token_hash),
+      userId: String(row.user_id),
+      createdAt: Number(row.created_at),
+      expiresAt: Number(row.expires_at),
+      lastSeenAt: Number(row.last_seen_at),
+    };
+  }
+
+  touchSession(tokenHash: string, nowMs: number): void {
+    this.db
+      .prepare(`UPDATE auth_sessions SET last_seen_at = ? WHERE token_hash = ?`)
+      .run(nowMs, tokenHash);
+  }
+
+  deleteSession(tokenHash: string): boolean {
+    const res = this.db
+      .prepare(`DELETE FROM auth_sessions WHERE token_hash = ?`)
+      .run(tokenHash);
+    return res.changes > 0;
+  }
+
+  deleteExpiredSessions(nowMs: number): number {
+    const res = this.db
+      .prepare(`DELETE FROM auth_sessions WHERE expires_at <= ?`)
+      .run(nowMs);
+    return Number(res.changes);
+  }
+
   close(): void {
     this.db.close();
   }
+}
+
+function mapUserRow(r: Record<string, unknown>): StoredUser {
+  return {
+    id: String(r.id),
+    email: String(r.email),
+    name: String(r.name ?? ""),
+    passwordHash: String(r.password_hash),
+    createdAt: Number(r.created_at ?? 0),
+  };
 }
 
 function mapAlertRow(r: Record<string, unknown>): PriceAlert {

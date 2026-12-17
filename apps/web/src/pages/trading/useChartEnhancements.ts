@@ -60,6 +60,8 @@ export interface AlertOverlayPrefs {
   visible: boolean;
   color: string;
   style: LinePatternStyle;
+  /** True: only enabled alerts draw lines. False: paused alerts draw dimmed too. */
+  onlyActive?: boolean;
 }
 
 /**
@@ -79,6 +81,7 @@ export function useChartAlertsOverlay(
   const lineColor = alertPrefs?.color || "#f59e0b";
   const axisColor = alertPrefs?.color || "#d97706";
   const lineStylePref = alertPrefs?.style ?? "dashed";
+  const onlyActive = alertPrefs?.onlyActive ?? true;
 
   useEffect(() => {
     let active = true;
@@ -120,19 +123,21 @@ export function useChartAlertsOverlay(
 
     const resolvedStyle = toLineStyle(lineStylePref);
     const matching = alerts.filter(
-      (a) => a.enabled && a.symbol.toUpperCase() === selectedSymbol.toUpperCase(),
+      (a) =>
+        (a.enabled || !onlyActive) && a.symbol.toUpperCase() === selectedSymbol.toUpperCase(),
     );
     for (const a of matching) {
       const tag = a.condition === "above" ? "▲" : a.condition === "below" ? "▼" : "◆";
-      const label = a.note ? `🔔 ${tag} ${a.note}` : `🔔 ${tag} Alert`;
+      const baseLabel = a.note ? `🔔 ${tag} ${a.note}` : `🔔 ${tag} Alert`;
+      const label = a.enabled ? baseLabel : `${baseLabel} (paused)`;
       const pl = series.createPriceLine({
         price: a.targetPrice,
-        color: lineColor,
+        color: a.enabled ? lineColor : "#64748b",
         lineWidth: 1,
-        lineStyle: resolvedStyle,
+        lineStyle: a.enabled ? resolvedStyle : LineStyle.Dotted,
         axisLabelVisible: true,
         title: label,
-        axisLabelColor: axisColor,
+        axisLabelColor: a.enabled ? axisColor : "#64748b",
         axisLabelTextColor: "#ffffff",
       });
       linesRef.current.push(pl);
@@ -151,6 +156,7 @@ export function useChartAlertsOverlay(
     lineColor,
     axisColor,
     lineStylePref,
+    onlyActive,
   ]);
 }
 
@@ -398,7 +404,7 @@ function findVisibleHighLow(
   return { high, low };
 }
 
-function findPrevDayClose(data: readonly CandlestickData<Time>[]): number | null {
+export function findPrevDayClose(data: readonly CandlestickData<Time>[]): number | null {
   if (data.length === 0) return null;
   const todayUtcStartSec = Math.floor(Date.now() / 86_400_000) * 86_400;
   const lastSec = data[data.length - 1]!.time as number;
