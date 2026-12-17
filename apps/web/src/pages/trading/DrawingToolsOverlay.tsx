@@ -92,7 +92,7 @@ export function DrawingFloatingToolbar({
   const lineStyle = drawing.lineStyle ?? "solid";
   const currentDash = LINE_STYLES.find((s) => s.style === lineStyle)?.dash ?? "";
   const isFillable = isMulti || FILLABLE.has(drawing.type);
-  const canAlert = !isMulti && (drawing.type === "horizontal" || drawing.type === "trendline");
+  const canAlert = !isMulti && (drawing.type === "horizontal" || drawing.type === "horizontal-ray" || drawing.type === "trendline");
 
   return (
     <div
@@ -996,7 +996,7 @@ export function DrawingContextMenu({
   onToggleAlert,
   onRemove,
 }: DrawingContextMenuProps) {
-  const canAlert = drawing.type === "horizontal" || drawing.type === "trendline";
+  const canAlert = drawing.type === "horizontal" || drawing.type === "horizontal-ray" || drawing.type === "trendline";
   const act = (fn: () => void) => () => {
     fn();
     onClose();

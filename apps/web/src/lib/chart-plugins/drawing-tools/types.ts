@@ -38,6 +38,8 @@ export interface ResolvedEntry {
   /** Third anchor (parallel channel offset line). */
   x3?: number | null;
   y3?: number | null;
+  /** Path tool vertices resolved to pane pixels (nulls where off-data). */
+  pathPts?: Array<{ x: number | null; y: number | null }>;
   state: EntryState;
 }
 
@@ -63,6 +65,8 @@ export type HitRegion =
       timeKey: TimeKey | null;
       priceKey: PriceKey | null;
       cursor?: HitCursor;
+      /** Path tool: index into DrawingLine.points being dragged. */
+      pointIndex?: number;
     }
   | { kind: "body" };
 

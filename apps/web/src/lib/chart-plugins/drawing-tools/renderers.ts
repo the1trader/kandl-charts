@@ -98,8 +98,33 @@ export function renderEntry(
     case "horizontal":
       renderHorizontal(scope, e);
       break;
+    case "horizontal-ray":
+      renderHorizontalRay(scope, e);
+      break;
+    case "path":
+    case "brush":
+    case "highlighter":
+      renderPath(scope, e);
+      break;
+    case "callout":
+      renderCallout(scope, e);
+      break;
+    case "price-label":
+      renderPriceLabel(scope, e, info);
+      break;
     case "rectangle":
       renderRectangle(scope, e);
+      break;
+    case "cross-line":
+      renderCrossLine(scope, e);
+      break;
+    case "info-line":
+    case "trend-angle":
+      renderInfoLine(scope, e, info);
+      break;
+    case "date-range":
+    case "price-range":
+      renderRange(scope, e, info);
       break;
     case "fibonacci":
       renderFibonacci(scope, e);
@@ -112,6 +137,15 @@ export function renderEntry(
       break;
     case "channel":
       renderChannel(scope, e);
+      break;
+    case "flat-channel":
+      renderFlatChannel(scope, e);
+      break;
+    case "arc":
+      renderArc(scope, e);
+      break;
+    case "pitchfork":
+      renderPitchfork(scope, e);
       break;
     case "ellipse":
       renderEllipse(scope, e);
@@ -564,6 +598,227 @@ function renderHorizontal(scope: BitmapCoordinatesRenderingScope, e: ResolvedEnt
     drawHandle(scope, { x: Math.round(scope.bitmapSize.width / 2), y }, stroke);
   if (e.d.alertEnabled) {
     drawAlertBadge(scope, scope.bitmapSize.width - 14 * scope.horizontalPixelRatio, y);
+  }
+}
+
+// One-sided horizontal ray: starts at its anchor, extends to the right edge.
+function renderHorizontalRay(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntry): void {
+  if (e.x1 === null || e.y1 === null) return;
+  const y = Math.round(e.y1 * scope.verticalPixelRatio);
+  const x = Math.round(e.x1 * scope.horizontalPixelRatio);
+  const stroke = lineColor(e.d);
+  strokeLine(
+    scope,
+    { x, y },
+    { x: scope.bitmapSize.width, y },
+    stroke,
+    e.d.width ?? LINE_WIDTH,
+    dashFor(e.d.lineStyle),
+  );
+  if (e.d.text?.trim()) {
+    drawInlineLineLabel(scope, Math.min(scope.bitmapSize.width - 40, x + 48), y - 6 * scope.verticalPixelRatio, e.d);
+  }
+  if (showHandles(e)) drawHandle(scope, { x, y }, stroke);
+  if (e.d.alertEnabled) {
+    drawAlertBadge(scope, scope.bitmapSize.width - 14 * scope.horizontalPixelRatio, y);
+  }
+}
+
+// Path: polyline through every clicked vertex, in click order.
+function renderPath(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntry): void {
+  const pts = (e.pathPts ?? []).filter(
+    (pt): pt is { x: number; y: number } => pt.x !== null && pt.y !== null,
+  );
+  if (pts.length === 0) return;
+  const dash = dashFor(e.d.lineStyle);
+  const width =
+    e.d.type === "highlighter" ? (e.d.width ?? 12) : e.d.type === "brush" ? (e.d.width ?? 2) : (e.d.width ?? LINE_WIDTH);
+  const color =
+    e.d.type === "highlighter" && e.d.opacity == null
+      ? hexToRgba(e.d.color, 0.35)
+      : lineColor(e.d);
+  for (let i = 1; i < pts.length; i++) {
+    strokeLine(
+      scope,
+      toBitmap(scope, pts[i - 1]!.x, pts[i - 1]!.y),
+      toBitmap(scope, pts[i]!.x, pts[i]!.y),
+      color,
+      width,
+      dash,
+    );
+  }
+  if (e.d.type === "path" && (e.state === "preview" || showHandles(e))) {
+    for (const pt of pts) drawHandle(scope, toBitmap(scope, pt.x, pt.y), e.d.color);
+  }
+}
+
+// Callout: leader line from anchor point to a text box.
+function renderCallout(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntry): void {
+  if (e.x1 === null || e.y1 === null || e.x2 === null || e.y2 === null) return;
+  const a = toBitmap(scope, e.x1, e.y1);
+  const b = toBitmap(scope, e.x2, e.y2);
+  strokeLine(scope, a, b, lineColor(e.d), e.d.width ?? LINE_WIDTH, dashFor(e.d.lineStyle));
+  drawHandle(scope, a, e.d.color);
+  const lines = (e.d.text ?? "Text").split("\n");
+  drawLabelBox(scope, b.x, b.y, lines, e.d.color);
+  if (showHandles(e)) drawHandle(scope, b, e.d.color);
+}
+
+// Price label: pill tag pinned at the clicked price.
+function renderPriceLabel(
+  scope: BitmapCoordinatesRenderingScope,
+  e: ResolvedEntry,
+  info: DrawCtxInfo,
+): void {
+  if (e.x1 === null || e.y1 === null) return;
+  const at = toBitmap(scope, e.x1, e.y1);
+  drawLabelBox(scope, at.x, at.y - 10 * scope.verticalPixelRatio, [info.priceFormat(e.d.price)], e.d.color);
+  if (showHandles(e)) drawHandle(scope, at, e.d.color);
+}
+
+// Date / price range: TV-style measured box with readout label.
+function renderRange(
+  scope: BitmapCoordinatesRenderingScope,
+  e: ResolvedEntry,
+  info: DrawCtxInfo,
+): void {
+  if (e.x1 === null || e.y1 === null || e.x2 === null || e.y2 === null) return;
+  renderRectangle(scope, e);
+  const d = e.d;
+  let lines: string[];
+  if (d.type === "price-range" && d.price2 != null) {
+    const diff = d.price2 - d.price;
+    const pct = d.price !== 0 ? (diff / d.price) * 100 : 0;
+    lines = [
+      `${diff >= 0 ? "+" : "-"}${info.priceFormat(Math.abs(diff))} (${pct >= 0 ? "+" : ""}${pct.toFixed(2)}%)`,
+    ];
+  } else {
+    const secs = Math.abs((d.time2 ?? 0) - (d.time ?? 0));
+    const days = secs / 86400;
+    lines = [days >= 1 ? `${days.toFixed(days >= 10 ? 0 : 1)} days` : `${(secs / 3600).toFixed(1)} hours`];
+  }
+  const at = toBitmap(scope, Math.min(e.x1, e.x2), Math.min(e.y1, e.y2));
+  drawLabelBox(scope, at.x, at.y - 22 * scope.verticalPixelRatio, lines, d.color);
+}
+
+function renderCrossLine(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntry): void {
+  if (e.x1 === null || e.y1 === null) return;
+  const x = Math.round(e.x1 * scope.horizontalPixelRatio);
+  const y = Math.round(e.y1 * scope.verticalPixelRatio);
+  const dash = dashFor(e.d.lineStyle);
+  strokeLine(scope, { x: 0, y }, { x: scope.bitmapSize.width, y }, lineColor(e.d), e.d.width ?? LINE_WIDTH, dash);
+  strokeLine(scope, { x, y: 0 }, { x, y: scope.bitmapSize.height }, lineColor(e.d), e.d.width ?? LINE_WIDTH, dash);
+  if (showHandles(e)) drawHandle(scope, { x, y }, e.d.color);
+}
+
+function renderInfoLine(
+  scope: BitmapCoordinatesRenderingScope,
+  e: ResolvedEntry,
+  info: DrawCtxInfo,
+): void {
+  if (e.x1 === null || e.y1 === null || e.x2 === null || e.y2 === null) return;
+  const a = toBitmap(scope, e.x1, e.y1);
+  const b = toBitmap(scope, e.x2, e.y2);
+  strokeLine(scope, a, b, lineColor(e.d), e.d.width ?? LINE_WIDTH, dashFor(e.d.lineStyle));
+  const d = e.d;
+  let lines: string[];
+  if (d.type === "trend-angle") {
+    const ang = (Math.atan2(e.y1 - e.y2, e.x2 - e.x1) * 180) / Math.PI;
+    lines = [`${ang.toFixed(1)}°`];
+  } else {
+    const diff = (d.price2 ?? d.price) - d.price;
+    const pct = d.price !== 0 ? (diff / d.price) * 100 : 0;
+    const secs = Math.abs((d.time2 ?? 0) - (d.time ?? 0));
+    const span = secs >= 86400 ? `${(secs / 86400).toFixed(1)}d` : `${(secs / 3600).toFixed(1)}h`;
+    lines = [
+      `${diff >= 0 ? "+" : "-"}${info.priceFormat(Math.abs(diff))} (${pct >= 0 ? "+" : ""}${pct.toFixed(2)}%)`,
+      span,
+    ];
+  }
+  drawLabelBox(scope, (a.x + b.x) / 2, (a.y + b.y) / 2 - 14 * scope.verticalPixelRatio, lines, d.color);
+  if (showHandles(e)) {
+    drawHandle(scope, a, d.color);
+    drawHandle(scope, b, d.color);
+  }
+}
+
+// Flat top/bottom: diagonal line + horizontal line, filled between.
+function renderFlatChannel(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntry): void {
+  if (e.x1 === null || e.y1 === null || e.x2 === null || e.y2 === null || e.y3 == null) return;
+  const a = toBitmap(scope, e.x1, e.y1);
+  const b = toBitmap(scope, e.x2, e.y2);
+  const c = toBitmap(scope, e.x1, e.y3);
+  const dpt = toBitmap(scope, e.x2, e.y3);
+  const ctx = scope.context;
+  ctx.save();
+  ctx.fillStyle = hexToRgba(e.d.fillColor ?? e.d.color, e.d.fillOpacity ?? 0.1);
+  ctx.beginPath();
+  ctx.moveTo(a.x, a.y);
+  ctx.lineTo(b.x, b.y);
+  ctx.lineTo(dpt.x, dpt.y);
+  ctx.lineTo(c.x, c.y);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+  const dash = dashFor(e.d.lineStyle);
+  strokeLine(scope, a, b, lineColor(e.d), e.d.width ?? LINE_WIDTH, dash);
+  strokeLine(scope, c, dpt, lineColor(e.d), e.d.width ?? LINE_WIDTH, dash);
+  if (showHandles(e)) {
+    drawHandle(scope, a, e.d.color);
+    drawHandle(scope, b, e.d.color);
+    drawHandle(scope, c, e.d.color);
+  }
+}
+
+// Arc: quadratic curve through start, control (3rd anchor), end.
+function renderArc(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntry): void {
+  if (e.x1 === null || e.y1 === null || e.x2 === null || e.y2 === null || e.x3 == null || e.y3 == null) return;
+  const a = toBitmap(scope, e.x1, e.y1);
+  const b = toBitmap(scope, e.x2, e.y2);
+  const c = toBitmap(scope, e.x3, e.y3);
+  const ctx = scope.context;
+  ctx.save();
+  ctx.strokeStyle = lineColor(e.d);
+  ctx.lineWidth = Math.max(1, Math.round((e.d.width ?? LINE_WIDTH) * scope.verticalPixelRatio));
+  applyDash(scope, dashFor(e.d.lineStyle));
+  ctx.beginPath();
+  ctx.moveTo(a.x, a.y);
+  ctx.quadraticCurveTo(c.x, c.y, b.x, b.y);
+  ctx.stroke();
+  ctx.restore();
+  if (showHandles(e)) {
+    drawHandle(scope, a, e.d.color);
+    drawHandle(scope, b, e.d.color);
+    drawHandle(scope, c, e.d.color);
+  }
+}
+
+// Pitchfork: median line from handle (p1) through midpoint of tine anchors
+// (p2, p3 at x1), tines parallel to median through each anchor, extended right.
+function renderPitchfork(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntry): void {
+  if (e.x1 === null || e.y1 === null || e.x2 === null || e.y2 === null || e.y3 == null) return;
+  const midY = (e.y2 + e.y3) / 2;
+  const dx = e.x2 - e.x1;
+  const dy = midY - e.y1;
+  const ext = dx !== 0 ? Math.max(0, (scope.bitmapSize.width / scope.horizontalPixelRatio - e.x2) / dx) : 0;
+  const dash = dashFor(e.d.lineStyle);
+  const line = (x: number, y: number) =>
+    strokeLine(
+      scope,
+      toBitmap(scope, x, y),
+      toBitmap(scope, x + dx * (1 + ext), y + dy * (1 + ext)),
+      lineColor(e.d),
+      e.d.width ?? LINE_WIDTH,
+      dash,
+    );
+  line(e.x1, e.y1);
+  line(e.x1, e.y2);
+  line(e.x1, e.y3);
+  strokeLine(scope, toBitmap(scope, e.x1, e.y2), toBitmap(scope, e.x1, e.y3), lineColor(e.d), e.d.width ?? LINE_WIDTH, dash);
+  if (showHandles(e)) {
+    drawHandle(scope, toBitmap(scope, e.x1, e.y1), e.d.color);
+    drawHandle(scope, toBitmap(scope, e.x1, e.y2), e.d.color);
+    drawHandle(scope, toBitmap(scope, e.x1, e.y3), e.d.color);
   }
 }
 

@@ -29,7 +29,25 @@ function hitEntry(e: ResolvedEntry, p: Pt, tol: Tol): Hit | null {
       return hitTrendline(e, p, tol);
     case "horizontal":
       return hitHorizontal(e, p, tol);
+    case "horizontal-ray":
+      return hitHorizontalRay(e, p, tol);
+    case "path":
+      return hitPath(e, p, tol);
+    case "brush":
+    case "highlighter":
+      return hitBrush(e, p, tol);
+    case "callout":
+      return hitCallout(e, p, tol);
+    case "cross-line":
+      return hitCrossLine(e, p, tol);
+    case "info-line":
+    case "trend-angle":
+      return hitTrendline(e, p, tol);
+    case "price-label":
+      return hitPriceLabel(e, p, tol);
     case "rectangle":
+    case "date-range":
+    case "price-range":
       return hitRectangle(e, p, tol);
     case "fibonacci":
       return hitFibonacci(e, p, tol);
@@ -42,6 +60,9 @@ function hitEntry(e: ResolvedEntry, p: Pt, tol: Tol): Hit | null {
     case "vertical":
       return hitVertical(e, p, tol);
     case "channel":
+    case "flat-channel":
+    case "arc":
+    case "pitchfork":
       return hitChannel(e, p, tol);
     case "ellipse":
     case "triangle":
@@ -161,6 +182,78 @@ function hitTrendline(e: ResolvedEntry, p: Pt, tol: Tol): Hit | null {
 function hitHorizontal(e: ResolvedEntry, p: Pt, tol: Tol): Hit | null {
   if (e.y1 === null || Math.abs(p.y - e.y1) > tol.line) return null;
   return { id: e.d.id, region: { kind: "point", timeKey: null, priceKey: "price" } };
+}
+
+// Horizontal ray: anchor handle drags start time+price; the ray body
+// (right of the anchor only) drags the whole drawing.
+function hitHorizontalRay(e: ResolvedEntry, p: Pt, tol: Tol): Hit | null {
+  if (e.x1 === null || e.y1 === null) return null;
+  if (dist(p, { x: e.x1, y: e.y1 }) <= tol.handle) {
+    return { id: e.d.id, region: { kind: "point", timeKey: "time", priceKey: "price" } };
+  }
+  if (p.x < e.x1 - tol.line || Math.abs(p.y - e.y1) > tol.line) return null;
+  return bodyHit(e);
+}
+
+// Path: vertex handles drag that vertex; segments drag the whole path.
+function hitPath(e: ResolvedEntry, p: Pt, tol: Tol): Hit | null {
+  const pts = e.pathPts ?? [];
+  for (let i = 0; i < pts.length; i++) {
+    const pt = pts[i]!;
+    if (pt.x === null || pt.y === null) continue;
+    if (dist(p, { x: pt.x, y: pt.y }) <= tol.handle) {
+      return {
+        id: e.d.id,
+        region: { kind: "point", timeKey: "time", priceKey: "price", pointIndex: i },
+      };
+    }
+  }
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1]!;
+    const b = pts[i]!;
+    if (a.x === null || a.y === null || b.x === null || b.y === null) continue;
+    if (distToSegment(p, { x: a.x, y: a.y }, { x: b.x, y: b.y }) <= tol.line) return bodyHit(e);
+  }
+  return null;
+}
+
+function hitBrush(e: ResolvedEntry, p: Pt, tol: Tol): Hit | null {
+  const pts = e.pathPts ?? [];
+  const lineTol = e.d.type === "highlighter" ? Math.max(tol.line, 8) : tol.line;
+  for (let i = 1; i < pts.length; i++) {
+    const a = pts[i - 1]!;
+    const b = pts[i]!;
+    if (a.x === null || a.y === null || b.x === null || b.y === null) continue;
+    if (distToSegment(p, { x: a.x, y: a.y }, { x: b.x, y: b.y }) <= lineTol) return bodyHit(e);
+  }
+  return null;
+}
+
+function hitCallout(e: ResolvedEntry, p: Pt, tol: Tol): Hit | null {
+  const anchor = anchorHit(e, p, tol);
+  if (anchor) return anchor;
+  if (e.x1 === null || e.y1 === null || e.x2 === null || e.y2 === null) return null;
+  const nearLine = distToSegment(p, { x: e.x1, y: e.y1 }, { x: e.x2, y: e.y2 }) <= tol.line;
+  const nearBox = p.x >= e.x2 - tol.line && p.x <= e.x2 + 120 && Math.abs(p.y - e.y2) <= 24;
+  return nearLine || nearBox ? bodyHit(e) : null;
+}
+
+function hitPriceLabel(e: ResolvedEntry, p: Pt, tol: Tol): Hit | null {
+  if (e.x1 === null || e.y1 === null) return null;
+  const inside = p.x >= e.x1 - tol.line && p.x <= e.x1 + 90 && Math.abs(p.y - e.y1) <= 14;
+  return inside
+    ? { id: e.d.id, region: { kind: "point", timeKey: "time", priceKey: "price" } }
+    : null;
+}
+
+function hitCrossLine(e: ResolvedEntry, p: Pt, tol: Tol): Hit | null {
+  if (e.x1 === null || e.y1 === null) return null;
+  if (dist(p, { x: e.x1, y: e.y1 }) <= tol.handle) {
+    return { id: e.d.id, region: { kind: "point", timeKey: "time", priceKey: "price" } };
+  }
+  return Math.abs(p.y - e.y1) <= tol.line || Math.abs(p.x - e.x1) <= tol.line
+    ? bodyHit(e)
+    : null;
 }
 
 function hitRectangle(e: ResolvedEntry, p: Pt, tol: Tol): Hit | null {

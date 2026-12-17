@@ -141,7 +141,21 @@ export function resolveEntry(d: DrawingLine, ctx: ResolveCtx, state: EntryState)
     entry.yStop = d.stopPrice != null ? ctx.series.priceToCoordinate(d.stopPrice) : null;
     entry.yTarget = d.targetPrice != null ? ctx.series.priceToCoordinate(d.targetPrice) : null;
   }
-  if (d.type === "channel") {
+  if (d.type === "horizontal-ray" && entry.x1 !== null && entry.y1 !== null) {
+    entry.seg = {
+      x1: entry.x1,
+      y1: entry.y1,
+      x2: ctx.chart.timeScale().width(),
+      y2: entry.y1,
+    };
+  }
+  if ((d.type === "path" || d.type === "brush" || d.type === "highlighter") && d.points) {
+    entry.pathPts = d.points.map((pt) => ({
+      x: timeToX(ctx, pt.time),
+      y: ctx.series.priceToCoordinate(pt.price),
+    }));
+  }
+  if (d.type === "channel" || d.type === "flat-channel" || d.type === "arc" || d.type === "pitchfork") {
     entry.x3 = d.time3 != null ? timeToX(ctx, d.time3) : null;
     entry.y3 = d.price3 != null ? ctx.series.priceToCoordinate(d.price3) : null;
   }

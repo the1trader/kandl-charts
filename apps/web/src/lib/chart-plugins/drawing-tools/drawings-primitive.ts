@@ -132,7 +132,7 @@ function appendAxisViews(
   selectedIds: ReadonlySet<string>,
   source: DrawingsPrimitive,
 ): void {
-  if (d.type === "horizontal") {
+  if (d.type === "horizontal" || d.type === "horizontal-ray") {
     views.push(new PriceAxisLabelView(source, d.price, d.color));
     return;
   }

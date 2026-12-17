@@ -118,6 +118,29 @@ function TvHorzLineIcon({ className }: { className?: string }) {
   );
 }
 
+/** TradingView Horizontal Ray icon: anchor circle with line extending right only. */
+function TvHorzRayIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <circle cx="5.5" cy="12" r="2.25" />
+      <line x1="7.75" y1="12" x2="21" y2="12" />
+    </svg>
+  );
+}
+
+/** TradingView Path icon: polyline through three anchor circles. */
+function TvPathIcon({ className }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <circle cx="4.5" cy="18.5" r="2" />
+      <circle cx="12" cy="6.5" r="2" />
+      <circle cx="19.5" cy="15.5" r="2" />
+      <line x1="6" y1="16.9" x2="10.7" y2="8.3" />
+      <line x1="13.7" y1="7.9" x2="17.9" y2="13.9" />
+    </svg>
+  );
+}
+
 /** TradingView-authentic Vertical Line icon: crisp vertical line with center anchor circle. */
 function TvVertLineIcon({ className }: { className?: string }) {
   return (
@@ -176,8 +199,14 @@ const DRAWING_TOOL_GROUPS: ToolGroup[] = [
       { tool: "ray", icon: TvRayIcon, label: "Ray" },
       { tool: "extended", icon: TvExtendedLineIcon, label: "Extended Line" },
       { tool: "horizontal", icon: TvHorzLineIcon, label: "Horizontal Line", shortcut: "Alt+H" },
+      { tool: "horizontal-ray", icon: TvHorzRayIcon, label: "Horizontal Ray", shortcut: "Alt+J" },
+      { tool: "path", icon: TvPathIcon, label: "Path" },
       { tool: "vertical", icon: TvVertLineIcon, label: "Vertical Line", shortcut: "Alt+V" },
+      { tool: "info-line", icon: TvTrendLineIcon, label: "Info Line" },
+      { tool: "trend-angle", icon: TvTrendLineIcon, label: "Trend Angle" },
+      { tool: "cross-line", icon: TvHorzLineIcon, label: "Cross Line" },
       { tool: "channel", icon: Equal, label: "Parallel Channel", section: "Channels" },
+      { tool: "flat-channel", icon: Equal, label: "Flat Top/Bottom" },
     ],
   },
   {
@@ -187,6 +216,7 @@ const DRAWING_TOOL_GROUPS: ToolGroup[] = [
     tools: [
       { tool: "fibonacci", icon: Layers, label: "Fib Retracement", shortcut: "Alt+F" },
       { tool: "fibextension", icon: Layers3, label: "Fib Extension" },
+      { tool: "pitchfork", icon: Layers3, label: "Pitchfork" },
     ],
   },
   {
@@ -194,26 +224,35 @@ const DRAWING_TOOL_GROUPS: ToolGroup[] = [
     icon: Square,
     label: "Geometric Shapes",
     tools: [
-      { tool: "rectangle", icon: Square, label: "Rectangle", shortcut: "Alt+R" },
+      { tool: "rectangle", icon: Square, label: "Rectangle", shortcut: "Alt+Shift+R" },
       { tool: "ellipse", icon: Circle, label: "Ellipse" },
       { tool: "triangle", icon: Triangle, label: "Triangle" },
       { tool: "arrow", icon: ArrowRight, label: "Arrow" },
+      { tool: "brush", icon: PenTool, label: "Brush", shortcut: "Alt+B" },
+      { tool: "arc", icon: Circle, label: "Arc" },
+      { tool: "highlighter", icon: PenTool, label: "Highlighter" },
     ],
   },
   {
     id: "annotation",
     icon: Type,
     label: "Annotation Tools",
-    tools: [{ tool: "text", icon: Type, label: "Text" }],
+    tools: [
+      { tool: "text", icon: Type, label: "Text" },
+      { tool: "callout", icon: Type, label: "Callout" },
+      { tool: "price-label", icon: Type, label: "Price Label" },
+    ],
   },
   {
     id: "measure",
     icon: ArrowUpRight,
     label: "Prediction & Measurement",
     tools: [
-      { tool: "long-position", icon: ArrowUpRight, label: "Long Position" },
-      { tool: "short-position", icon: ArrowDownRight, label: "Short Position" },
+      { tool: "long-position", icon: ArrowUpRight, label: "Long Position", shortcut: "Alt+L" },
+      { tool: "short-position", icon: ArrowDownRight, label: "Short Position", shortcut: "Alt+S" },
       { tool: "measure", icon: Ruler, label: "Measure", shortcut: "Alt+M" },
+      { tool: "date-range", icon: Ruler, label: "Date Range" },
+      { tool: "price-range", icon: Ruler, label: "Price Range" },
     ],
   },
 ];

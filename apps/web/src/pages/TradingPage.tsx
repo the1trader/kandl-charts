@@ -420,21 +420,9 @@ export function TradingPage() {
           openCreateAlert();
           return;
         }
-        if (code === "KeyS") {
-          e.preventDefault();
-          window.dispatchEvent(new CustomEvent("kandl:snapshot-copy"));
-          return;
-        }
         if (code === "KeyR") {
           e.preventDefault();
           window.dispatchEvent(new CustomEvent("kandl:reset-view"));
-          return;
-        }
-        if (code === "KeyL") {
-          e.preventDefault();
-          updateChartPreferences({
-            priceScaleMode: chartPrefs.priceScaleMode === "log" ? "normal" : "log",
-          });
           return;
         }
         if (code === "KeyP") {

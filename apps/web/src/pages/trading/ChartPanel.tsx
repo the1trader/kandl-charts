@@ -2033,7 +2033,7 @@ export function ChartPanel({
 
     const chart = createChart(containerRef.current, {
       layout: {
-        attributionLogo: false,
+        attributionLogo: true,
         background: { type: ColorType.Solid, color: initColors.background },
         textColor: initColors.text,
         fontFamily: "'JetBrains Mono', 'SF Mono', 'Fira Code', 'Cascadia Code', monospace",
@@ -2439,7 +2439,7 @@ export function ChartPanel({
 
     chartRef.current?.applyOptions({
       layout: {
-        attributionLogo: false,
+        attributionLogo: true,
         background: bgOpt,
         textColor: colors.text,
         fontSize: chartPrefs.scaleFontSize,

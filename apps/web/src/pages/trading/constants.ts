@@ -117,6 +117,20 @@ export type DrawingTool =
   | "none"
   | "trendline"
   | "horizontal"
+  | "horizontal-ray"
+  | "path"
+  | "brush"
+  | "highlighter"
+  | "callout"
+  | "price-label"
+  | "date-range"
+  | "price-range"
+  | "cross-line"
+  | "info-line"
+  | "trend-angle"
+  | "flat-channel"
+  | "arc"
+  | "pitchfork"
   | "fibonacci"
   | "rectangle"
   | "vertical"
@@ -154,6 +168,9 @@ export interface DrawingLine {
   /** Third anchor — parallel-channel offset line. */
   price3?: number;
   time3?: number;
+  /** Path tool vertices in click order (price/time mirror the first,
+   * price2/time2 mirror the last, for labels and legacy readers). */
+  points?: Array<{ time: number; price: number }>;
   color: string;
   // v2 style/behavior fields — all optional so v1 drawings load unchanged
   /** Line width in px (default 2). */

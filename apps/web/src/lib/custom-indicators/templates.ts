@@ -300,7 +300,80 @@ if (showSignals) {
 }
 `;
 
+
+const ONE_CLUB_SESSIONS_CODE = `// Sessions by ONE club
+// Asian 20:00-00:00, London 02:00-05:30, New York 07:30-11:00 (America/New_York).
+// High/Low-bounded session boxes, no border, titles off by default.
+
+const showAsian = input.bool("showAsian", "Asian", true, { group: "Sessions" });
+const asianColor = input.color("asianColor", "Asian Color", "#4b79a1", { group: "Sessions" });
+const showLondon = input.bool("showLondon", "London", true, { group: "Sessions" });
+const londonColor = input.color("londonColor", "London Color", "#1f8a8a", { group: "Sessions" });
+const showNy = input.bool("showNy", "New York", true, { group: "Sessions" });
+const nyColor = input.color("nyColor", "New York Color", "#b0534f", { group: "Sessions" });
+const fillOpacity = input.number("fillOpacity", "Fill Opacity", 0.15, {
+  min: 0,
+  max: 1,
+  step: 0.05,
+  group: "Appearance",
+});
+const showTitles = input.bool("showTitles", "Show Titles", false, { group: "Appearance" });
+
+const defs = [
+  { enabled: showAsian, spec: "20:00-00:00", color: asianColor, name: "Asian" },
+  { enabled: showLondon, spec: "02:00-05:30", color: londonColor, name: "London" },
+  { enabled: showNy, spec: "07:30-11:00", color: nyColor, name: "New York" },
+];
+
+function withAlpha(hex, alpha) {
+  if (typeof hex === "string" && hex.startsWith("#") && hex.length === 7) {
+    const a = Math.round(Math.max(0, Math.min(1, alpha)) * 255)
+      .toString(16)
+      .padStart(2, "0");
+    return hex + a;
+  }
+  return hex;
+}
+
+for (const def of defs) {
+  if (!def.enabled) continue;
+  const ranges = sessions.sessionRanges(candles, def.spec, "America/New_York");
+  for (const r of ranges) {
+    box({
+      startTime: r.startTime,
+      endTime: r.endTime,
+      high: r.high,
+      low: r.low,
+      fillColor: withAlpha(def.color, fillOpacity),
+      borderColor: "transparent",
+      borderWidth: 0,
+      label: showTitles ? def.name : undefined,
+      labelColor: def.color,
+      labelPosition: "top",
+    });
+  }
+}
+`;
+
 export const BUILT_IN_TEMPLATES: readonly BuiltInScriptTemplate[] = [
+  {
+    id: "one-club-sessions",
+    name: "Sessions by ONE club",
+    description:
+      "Asian 20:00-00:00, London 02:00-05:30, New York 07:30-11:00 (America/New_York) high/low session boxes.",
+    category: "sessions",
+    code: ONE_CLUB_SESSIONS_CODE,
+    defaultInputs: {
+      showAsian: true,
+      asianColor: "#4b79a1",
+      showLondon: true,
+      londonColor: "#1f8a8a",
+      showNy: true,
+      nyColor: "#b0534f",
+      fillOpacity: 0.15,
+      showTitles: false,
+    },
+  },
   {
     id: "ict-sessions",
     name: "ICT Killzones & Trading Sessions",

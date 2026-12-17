@@ -33,9 +33,19 @@ const LONG_PRESS_CANCEL_PX = 10;
 const TOOL_SHORTCUTS: Record<string, DrawingTool> = {
   KeyT: "trendline",
   KeyH: "horizontal",
+  KeyJ: "horizontal-ray",
+  KeyV: "vertical",
   KeyF: "fibonacci",
-  KeyR: "rectangle",
   KeyM: "measure",
+  KeyB: "brush",
+  KeyL: "long-position",
+  KeyS: "short-position",
+};
+
+/** Alt+Shift+key tools (TradingView: rectangle, text). Alt+R alone resets the view. */
+const TOOL_SHIFT_SHORTCUTS: Record<string, DrawingTool> = {
+  KeyR: "rectangle",
+  KeyT: "text",
 };
 
 interface OhlcBar {
@@ -105,6 +115,8 @@ interface PlacingState {
   p1: DataPoint;
   startX: number;
   startY: number;
+  /** Path tool: vertices clicked so far (p1 is the first). */
+  pathPoints?: DataPoint[];
 }
 
 export interface DrawingToolsManagerOptions {
@@ -339,6 +351,24 @@ export class DrawingToolsManager {
       createdTf: this.timeframe,
     };
     if (tool === "horizontal") return { ...base, type: "horizontal", price: p1.price };
+    if (tool === "horizontal-ray")
+      return { ...base, type: "horizontal-ray", price: p1.price, time: p1.time };
+    if (tool === "path" || tool === "brush" || tool === "highlighter")
+      return this.makePath([p1, p2], tool);
+    if (tool === "callout")
+      return {
+        ...base,
+        type: "callout",
+        price: p1.price,
+        time: p1.time,
+        price2: p2.price,
+        time2: p2.time,
+        text: "Text",
+      };
+    if (tool === "cross-line")
+      return { ...base, type: "cross-line", price: p1.price, time: p1.time };
+    if (tool === "price-label")
+      return { ...base, type: "price-label", price: p1.price, time: p1.time };
     if (tool === "vertical") return { ...base, type: "vertical", price: p1.price, time: p1.time };
     const two = { ...base, price: p1.price, time: p1.time, price2: p2.price, time2: p2.time };
     if (tool === "ray") return { ...two, type: "trendline", extendRight: true };
@@ -346,12 +376,35 @@ export class DrawingToolsManager {
       return { ...two, type: "trendline", extendLeft: true, extendRight: true };
     if (tool === "measure")
       return { ...two, type: "trendline", color: "#b2b5be", lineStyle: "dashed" };
+    if (tool === "flat-channel" || tool === "arc" || tool === "pitchfork") {
+      return { ...two, type: tool, time3: p1.time, price3: 2 * p1.price - p2.price };
+    }
     if (tool === "channel") {
       // Offset line defaults parallel and mirrored below so it's visible/draggable.
       return { ...two, type: "channel", time3: p1.time, price3: 2 * p1.price - p2.price };
     }
     if (tool === "text") return { ...two, type: "text", text: "Text" };
     return { ...two, type: tool as DrawingType };
+  }
+
+  private makePath(
+    points: DataPoint[],
+    type: "path" | "brush" | "highlighter" = "path",
+  ): DrawingLine {
+    const first = points[0]!;
+    const last = points[points.length - 1]!;
+    return {
+      id: crypto.randomUUID(),
+      type,
+      color: type === "highlighter" ? "#f0b90b" : "#2962ff",
+      width: type === "highlighter" ? 12 : 2,
+      createdTf: this.timeframe,
+      price: first.price,
+      time: first.time,
+      price2: last.price,
+      time2: last.time,
+      points: points.map((pt) => ({ ...pt })),
+    };
   }
 
   // Position tool: entry = first anchor price; the drag's release price becomes
@@ -473,6 +526,12 @@ export class DrawingToolsManager {
   };
 
   private handleDblClick = (e: MouseEvent): void => {
+    if (this.tool === "path" && this.placing?.pathPoints) {
+      e.preventDefault();
+      e.stopPropagation();
+      this.finishPath();
+      return;
+    }
     if (this.tool !== "none") return;
     const pos = this.eventPos(e);
     if (!pos) return;
@@ -562,6 +621,11 @@ export class DrawingToolsManager {
     if (isTextInputTarget(e.target)) return;
     if (this.handleHistoryShortcut(e) || this.handleToolShortcut(e)) return;
     if (this.handleClipboardShortcut(e) || this.handleArrowNudge(e)) return;
+    if (e.key === "Enter" && this.tool === "path" && this.placing?.pathPoints) {
+      e.preventDefault();
+      this.finishPath();
+      return;
+    }
     if (e.key === "Escape") {
       this.handleEscape();
       return;
@@ -596,7 +660,7 @@ export class DrawingToolsManager {
   /** Alt+T/H/F/R arms the matching drawing tool. */
   private handleToolShortcut(e: KeyboardEvent): boolean {
     if (!e.altKey || e.ctrlKey || e.metaKey) return false;
-    const tool = TOOL_SHORTCUTS[e.code];
+    const tool = e.shiftKey ? TOOL_SHIFT_SHORTCUTS[e.code] : TOOL_SHORTCUTS[e.code];
     if (!tool) return false;
     e.preventDefault();
     this.cb.onSelectTool?.(tool);
@@ -643,7 +707,7 @@ export class DrawingToolsManager {
   private copySelected(): void {
     this.clipboard = this.drawings
       .filter((d) => this.selectedIds.includes(d.id))
-      .map((d) => ({ ...d }));
+      .map((d) => ({ ...d, points: d.points?.map((v) => ({ ...v })) }));
   }
 
   private pasteClipboard(): void {
@@ -663,6 +727,7 @@ export class DrawingToolsManager {
       time: d.time != null ? d.time + dt : undefined,
       time2: d.time2 != null ? d.time2 + dt : undefined,
       time3: d.time3 != null ? d.time3 + dt : undefined,
+      points: d.points?.map((v) => ({ time: v.time + dt, price: v.price })),
     };
   }
 
@@ -708,8 +773,24 @@ export class DrawingToolsManager {
     // Take the event over so the chart doesn't pan while drawing.
     e.preventDefault();
     e.stopPropagation();
-    if (this.tool === "horizontal" || this.tool === "vertical" || this.tool === "text") {
+    if (
+      this.tool === "horizontal" ||
+      this.tool === "horizontal-ray" ||
+      this.tool === "vertical" ||
+      this.tool === "text" ||
+      this.tool === "price-label" ||
+      this.tool === "cross-line"
+    ) {
       this.commitDrawing(this.makeNew(this.tool, pt, pt));
+      return;
+    }
+    if (this.tool === "path") {
+      this.pathClick(pos, pt);
+      return;
+    }
+    if (this.tool === "brush" || this.tool === "highlighter") {
+      this.placing = { p1: pt, startX: pos.x, startY: pos.y, pathPoints: [pt] };
+      this.primitive.setPreview(this.makePath([pt, pt], this.tool));
       return;
     }
     if (this.placing) {
@@ -718,6 +799,43 @@ export class DrawingToolsManager {
     }
     this.placing = { p1: pt, startX: pos.x, startY: pos.y };
     this.primitive.setPreview(this.makeNew(this.tool, pt, pt));
+  }
+
+  // Path tool: every click drops a vertex. Clicking the last vertex again,
+  // double-clicking, or pressing Enter finishes (TradingView behavior).
+  private pathClick(pos: Pt, pt: DataPoint): void {
+    if (!this.placing?.pathPoints) {
+      this.placing = { p1: pt, startX: pos.x, startY: pos.y, pathPoints: [pt] };
+      this.primitive.setPreview(this.makePath([pt, pt]));
+      return;
+    }
+    const points = this.placing.pathPoints;
+    const last = points[points.length - 1]!;
+    const lastX = timeToX(this.ctx(), last.time);
+    const lastY = this.series.priceToCoordinate(last.price);
+    if (
+      points.length >= 2 &&
+      lastX !== null &&
+      lastY !== null &&
+      dist(pos, { x: lastX, y: lastY }) <= 6
+    ) {
+      this.finishPath();
+      return;
+    }
+    points.push(pt);
+    this.primitive.setPreview(this.makePath(points));
+  }
+
+  private finishPath(): void {
+    const points = this.placing?.pathPoints;
+    if (!points || points.length < 2) {
+      this.cancelPlacement();
+      return;
+    }
+    // Style defaults for path drawings, like every other tool.
+    const d = this.makePath(points);
+    const def = this.styleDefaults[d.type];
+    this.commitDrawing(def ? { ...d, ...definedOnly(def), points: d.points } : d);
   }
 
   // Branches the measure tool (a throwaway readout) away from the persist path.
@@ -756,10 +874,33 @@ export class DrawingToolsManager {
   private placingMove(pos: Pt, shiftKey: boolean): void {
     const pt = this.pointFor(pos, shiftKey, this.placementAnchorPx());
     if (!pt || !this.placing) return;
+    if (this.tool === "path" && this.placing.pathPoints) {
+      this.primitive.setPreview(this.makePath([...this.placing.pathPoints, pt]));
+      return;
+    }
+    if ((this.tool === "brush" || this.tool === "highlighter") && this.placing.pathPoints) {
+      const points = this.placing.pathPoints;
+      const last = points[points.length - 1]!;
+      const lastX = timeToX(this.ctx(), last.time);
+      const lastY = this.series.priceToCoordinate(last.price);
+      if (lastX === null || lastY === null || dist(pos, { x: lastX, y: lastY }) >= 3) {
+        points.push(pt);
+      }
+      this.primitive.setPreview(this.makePath(points, this.tool));
+      return;
+    }
     this.primitive.setPreview(this.makeNew(this.tool, this.placing.p1, pt));
   }
 
   private maybeCommitPlacement(pos: Pt | null, shiftKey: boolean): void {
+    if (this.tool === "path") return; // vertices commit on click, finish explicitly
+    if (this.tool === "brush" || this.tool === "highlighter") {
+      const points = this.placing?.pathPoints ?? [];
+      const d = this.makePath(points.length >= 2 ? points : [points[0]!, points[0]!], this.tool);
+      const def = this.styleDefaults[d.type];
+      this.commitDrawing(def ? { ...d, ...definedOnly(def), points: d.points } : d);
+      return;
+    }
     const placing = this.placing!;
     if (!pos || dist(pos, { x: placing.startX, y: placing.startY }) < DRAG_COMMIT_THRESHOLD_PX) {
       return;
@@ -878,6 +1019,20 @@ export class DrawingToolsManager {
     if (drag.hit.region.kind !== "point") return null;
     const pt = this.pointFor(pos, shiftKey, this.dragAnchorPx(drag));
     if (!pt) return null;
+    const pointIndex = drag.hit.region.kind === "point" ? drag.hit.region.pointIndex : undefined;
+    if (drag.origin.type === "path" && pointIndex != null && drag.origin.points) {
+      const points = drag.origin.points.map((v, i) => (i === pointIndex ? pt : v));
+      const first = points[0]!;
+      const last = points[points.length - 1]!;
+      return {
+        ...drag.origin,
+        points,
+        time: first.time,
+        price: first.price,
+        time2: last.time,
+        price2: last.price,
+      };
+    }
     const updated: DrawingLine = { ...drag.origin };
     const { timeKey, priceKey } = drag.hit.region;
     if (timeKey) updated[timeKey] = pt.time;
@@ -901,8 +1056,34 @@ export class DrawingToolsManager {
       const p = this.shiftPoint(entry.x1, entry.y1, dx, 0);
       return p ? { ...origin, time: p.time } : null;
     }
+    if (origin.type === "cross-line") {
+      const p = this.shiftPoint(entry.x1, entry.y1, dx, dy);
+      return p ? { ...origin, time: p.time, price: p.price } : null;
+    }
+    if (origin.type === "horizontal-ray") {
+      const p = this.shiftPoint(entry.x1, entry.y1, dx, dy);
+      return p ? { ...origin, time: p.time, price: p.price } : null;
+    }
+    if ((origin.type === "path" || origin.type === "brush" || origin.type === "highlighter") && origin.points) {
+      const p = this.shiftPoint(entry.x1, entry.y1, dx, dy);
+      if (!p) return null;
+      const dTime = p.time - (origin.time ?? p.time);
+      const dPrice = p.price - origin.price;
+      const points = origin.points.map((v) => ({ time: v.time + dTime, price: v.price + dPrice }));
+      const first = points[0]!;
+      const last = points[points.length - 1]!;
+      return {
+        ...origin,
+        points,
+        time: first.time,
+        price: first.price,
+        time2: last.time,
+        price2: last.price,
+      };
+    }
     if (origin.type === "position") return this.shiftPosition(origin, entry, dx, dy);
-    if (origin.type === "channel") return this.shiftChannel(origin, entry, dx, dy);
+    if (origin.type === "channel" || origin.type === "flat-channel" || origin.type === "arc" || origin.type === "pitchfork")
+      return this.shiftChannel(origin, entry, dx, dy);
     const p1 = this.shiftPoint(entry.x1, entry.y1, dx, dy);
     const p2 = this.shiftPoint(entry.x2, entry.y2, dx, dy);
     if (!p1 || !p2) return null;
@@ -1005,6 +1186,14 @@ export class DrawingToolsManager {
     }
     if (e.x2 != null && e.y2 != null && d.time2 != null && d.price2 != null) {
       out.push({ x: e.x2, y: e.y2, time: d.time2, price: d.price2 });
+    }
+    if (d.type === "path" && d.points && e.pathPts) {
+      d.points.forEach((v, i) => {
+        const px = e.pathPts![i];
+        if (px && px.x !== null && px.y !== null) {
+          out.push({ x: px.x, y: px.y, time: v.time, price: v.price });
+        }
+      });
     }
     if (e.x3 != null && e.y3 != null && d.time3 != null && d.price3 != null) {
       out.push({ x: e.x3, y: e.y3, time: d.time3, price: d.price3 });
@@ -1154,6 +1343,20 @@ function entryIntersectsMarquee(
   const { d } = e;
   if (d.type === "horizontal") {
     return e.y1 !== null && e.y1 >= minY && e.y1 <= maxY;
+  }
+  if (d.type === "horizontal-ray") {
+    return (
+      e.y1 !== null && e.x1 !== null && e.y1 >= minY && e.y1 <= maxY && e.x1 <= maxX
+    );
+  }
+  if ((d.type === "path" || d.type === "brush" || d.type === "highlighter") && e.pathPts) {
+    for (let i = 1; i < e.pathPts.length; i++) {
+      const a = e.pathPts[i - 1]!;
+      const b = e.pathPts[i]!;
+      if (a.x === null || a.y === null || b.x === null || b.y === null) continue;
+      if (segIntersectsBox(a.x, a.y, b.x, b.y, minX, minY, maxX, maxY)) return true;
+    }
+    return false;
   }
   if (d.type === "vertical") {
     return e.x1 !== null && e.x1 >= minX && e.x1 <= maxX;

@@ -431,6 +431,16 @@ describe("runtime: sandbox security & execution guarantees", () => {
 describe("built-in templates: all 5 execute cleanly on multi-day candles", () => {
   const candles = makeMultiDayCandles(5, 900); // 480 bars (covers EMA 200 + 5 NY sessions)
 
+  it("runs Sessions by ONE club template with his exact windows, titles off", () => {
+    const tpl = BUILT_IN_TEMPLATES.find((t) => t.id === "one-club-sessions")!;
+    expect(tpl.name).toBe("Sessions by ONE club");
+    const res = executeCustomScript(tpl.code, candles, tpl.defaultInputs);
+    expect(res.ok).toBe(true);
+    expect(res.scene.boxes.length).toBeGreaterThanOrEqual(9);
+    expect(res.scene.boxes.every((b) => b.label === undefined)).toBe(true);
+    expect(res.scene.boxes.every((b) => b.borderColor === "transparent")).toBe(true);
+  });
+
   it("runs ICT Killzones & Trading Sessions template", () => {
     const tpl = BUILT_IN_TEMPLATES.find((t) => t.id === "ict-sessions")!;
     const res = executeCustomScript(tpl.code, candles, tpl.defaultInputs);

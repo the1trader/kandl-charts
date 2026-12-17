@@ -31,6 +31,7 @@ import {
   Minimize2,
   Minus,
   Moon,
+  MoveRight,
   MoveUpRight,
   MoveVertical,
   PanelRight,
@@ -45,6 +46,7 @@ import {
   Square,
   Sun,
   Trash2,
+  PenTool,
   TrendingUp,
   Triangle,
   Type,
@@ -1018,9 +1020,11 @@ function PluginsDropdown({
 
 const DRAWING_TOOLS = [
   { tool: "horizontal" as const, icon: Minus, label: "Horizontal Line", shortcut: "Alt+H" },
+  { tool: "horizontal-ray" as const, icon: MoveRight, label: "Horizontal Ray", shortcut: "Alt+J" },
+  { tool: "path" as const, icon: Spline, label: "Path", shortcut: "" },
   { tool: "trendline" as const, icon: TrendingUp, label: "Trendline", shortcut: "Alt+T" },
   { tool: "fibonacci" as const, icon: Layers, label: "Fibonacci", shortcut: "Alt+F" },
-  { tool: "rectangle" as const, icon: Square, label: "Rectangle", shortcut: "Alt+R" },
+  { tool: "rectangle" as const, icon: Square, label: "Rectangle", shortcut: "Alt+Shift+R" },
   { tool: "ray" as const, icon: MoveUpRight, label: "Ray", shortcut: "" },
   { tool: "extended" as const, icon: Spline, label: "Extended Line", shortcut: "" },
   { tool: "vertical" as const, icon: MoveVertical, label: "Vertical Line", shortcut: "" },
@@ -1030,8 +1034,12 @@ const DRAWING_TOOLS = [
   { tool: "arrow" as const, icon: ArrowRight, label: "Arrow", shortcut: "" },
   { tool: "triangle" as const, icon: Triangle, label: "Triangle", shortcut: "" },
   { tool: "text" as const, icon: Type, label: "Text", shortcut: "" },
-  { tool: "long-position" as const, icon: ArrowUpRight, label: "Long Position", shortcut: "" },
-  { tool: "short-position" as const, icon: ArrowDownRight, label: "Short Position", shortcut: "" },
+  { tool: "callout" as const, icon: Type, label: "Callout", shortcut: "" },
+  { tool: "price-label" as const, icon: Type, label: "Price Label", shortcut: "" },
+  { tool: "brush" as const, icon: PenTool, label: "Brush", shortcut: "Alt+B" },
+  { tool: "highlighter" as const, icon: PenTool, label: "Highlighter", shortcut: "" },
+  { tool: "long-position" as const, icon: ArrowUpRight, label: "Long Position", shortcut: "Alt+L" },
+  { tool: "short-position" as const, icon: ArrowDownRight, label: "Short Position", shortcut: "Alt+S" },
   { tool: "measure" as const, icon: Ruler, label: "Measure", shortcut: "Alt+M" },
 ] satisfies Array<{ tool: DrawingTool; icon: LucideIcon; label: string; shortcut: string }>;
 
