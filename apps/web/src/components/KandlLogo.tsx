@@ -36,13 +36,11 @@ export function KandlCanvasBadge({ isDark }: { isDark: boolean }) {
   return (
     <div
       className={cn(
-        "pointer-events-none select-none inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[10px] font-bold tracking-[0.14em] uppercase backdrop-blur-[2px]",
-        isDark
-          ? "bg-[#131722]/75 text-white/65 border border-white/10"
-          : "bg-white/80 text-slate-800/70 border border-slate-900/10",
+        "pointer-events-none select-none inline-flex items-center gap-1.5 text-[13px] font-semibold tracking-tight",
+        isDark ? "text-white/85" : "text-slate-900/80",
       )}
     >
-      <KandlMark className="h-3.5 w-3.5" />
+      <KandlMark className="h-4 w-4" />
       <span>Kandl</span>
     </div>
   );

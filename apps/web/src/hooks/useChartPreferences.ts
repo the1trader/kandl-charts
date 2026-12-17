@@ -64,7 +64,6 @@ export interface ChartPreferences {
   showPrevDayCloseLine: boolean;
   colorPrevDayCloseLine: string;
   // ── Status line granularity ──
-  showToolbarQuote: boolean;
   showStatusOhlc: boolean;
   showStatusChange: boolean;
   showStatusVolume: boolean;
@@ -209,7 +208,6 @@ export const DEFAULT_CHART_PREFS: ChartPreferences = {
   showHighLowLines: false,
   showPrevDayCloseLine: false,
   colorPrevDayCloseLine: "",
-  showToolbarQuote: false,
   showStatusOhlc: false,
   showStatusChange: false,
   showStatusVolume: false,
@@ -276,8 +274,8 @@ export const DEFAULT_CHART_PREFS: ChartPreferences = {
   favoritesToolbarX: -1,
   favoritesToolbarY: -1,
   showStatusLogo: true,
-  statusTitleMode: "ticker",
-  showOpenMarketStatus: false,
+  statusTitleMode: "description",
+  showOpenMarketStatus: true,
   showLastDayChange: false,
   showBuySellButtons: false,
   statusBackgroundOpacity: 60,
@@ -316,7 +314,6 @@ const BOOL_PREF_KEYS = [
   "showCountdownOnScale",
   "showHighLowLines",
   "showPrevDayCloseLine",
-  "showToolbarQuote",
   "showStatusOhlc",
   "showStatusChange",
   "showStatusVolume",
@@ -446,7 +443,6 @@ export const TEMPLATE_PREF_KEYS = [
   "showCountdown",
   "showCountdownOnScale",
   "showOhlcLegend",
-  "showToolbarQuote",
   "showStatusOhlc",
   "showStatusChange",
   "showStatusVolume",

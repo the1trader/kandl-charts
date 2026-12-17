@@ -25,6 +25,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import { KandlCanvasBadge } from "../../components/KandlLogo.tsx";
 import {
@@ -111,7 +112,11 @@ import { type IndicatorReadout, useIndicators } from "./useIndicators.ts";
 import { useNewsOverlay } from "./useNewsOverlay.ts";
 import { formatPositionPnlLabel } from "./positionPnlLabel.ts";
 import { useSlTpDrag } from "./useSlTpDrag.ts";
-import { getHubFeedStatus, type PriceAlertItem } from "../../adapter/kandl-hub.ts";
+import {
+  getHubFeedStatus,
+  subscribeHubFeedStatus,
+  type PriceAlertItem,
+} from "../../adapter/kandl-hub.ts";
 import {
   detectSeriesAlignment,
   formatCountdown,
@@ -1454,6 +1459,15 @@ export function ChartPanel({
   const legendRestoredRef = useRef(true);
 
   const chartPrefs = useChartPreferences();
+  const feedStatus = useSyncExternalStore(subscribeHubFeedStatus, getHubFeedStatus);
+  const marketStatus =
+    feedStatus.feedSource === "live" ||
+    feedStatus.feedSource === "exness-mt5" ||
+    feedStatus.feedSource === "ctrader"
+      ? "live"
+      : feedStatus.feedSource === "simulated"
+        ? "demo"
+        : "offline";
   const { requireAuth } = useAuthGate();
   // Theme palette with the user's Chart Settings color overrides applied.
   // Everything downstream (chart options, bid/ask lines, position overlays,
@@ -3123,6 +3137,7 @@ export function ChartPanel({
         showStatusTitle={chartPrefs.showStatusTitle}
         statusTitleMode={chartPrefs.statusTitleMode}
         showOpenMarketStatus={chartPrefs.showOpenMarketStatus}
+        marketStatus={marketStatus}
         showStatusOhlc={chartPrefs.showStatusOhlc}
         showStatusChange={chartPrefs.showStatusChange}
         showLastDayChange={chartPrefs.showLastDayChange}
@@ -3131,7 +3146,6 @@ export function ChartPanel({
         showStatusBidAsk={
           chartPrefs.showStatusBidAsk && (chartPrefs.showBidLine || chartPrefs.showAskLine)
         }
-        showToolbarQuote={chartPrefs.showToolbarQuote}
         showBuySellButtons={chartPrefs.showBuySellButtons}
         showStatusIndicators={chartPrefs.showStatusIndicators}
         showStatusIndicatorTitles={chartPrefs.showStatusIndicatorTitles}
