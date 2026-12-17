@@ -1,4 +1,27 @@
-# Replace charts.yourdomain.com with your domain (A record pointing to VPS IP)
-charts.yourdomain.com {
-    reverse_proxy kandl-hub:3000
+# Kandl Charts Hub — Production Caddyfile (Oracle Cloud ARM / Linux VPS)
+# Replace {$HUB_DOMAIN:hub.kandlcharts.com} via env or directly with your domain.
+# When proxied behind Cloudflare (orange cloud), lock VM ingress on ports 80/443
+# strictly to Cloudflare IP ranges and set TRUST_CLOUDFLARE=1 in .env.
+
+{$HUB_DOMAIN:hub.kandlcharts.com} {
+	encode zstd gzip
+
+	header {
+		Strict-Transport-Security "max-age=63072000; includeSubDomains; preload"
+		X-Content-Type-Options "nosniff"
+		X-Frame-Options "DENY"
+		Referrer-Policy "no-referrer"
+		-Server
+	}
+
+	# Cap request body sizes at reverse-proxy layer too
+	request_body {
+		max_size 2MB
+	}
+
+	reverse_proxy kandl-hub:3000 {
+		flush_interval -1
+		header_up Host {upstream_hostport}
+		header_up X-Real-IP {remote_host}
+	}
 }

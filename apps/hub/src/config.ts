@@ -60,6 +60,22 @@ export interface HubConfig {
   userTiers?: Record<string, PlanTier>;
   /** Maximum concurrent sessions per user (default 3; extra sessions are rejected, existing ones stay). */
   maxActiveTabsPerUser?: number;
+  /** Allow anonymous visitors to watch default live prices/charts without sign-up (mutations stay 401 hard-gated). */
+  publicWatchEnabled?: boolean;
+  /** Hard global ceiling on concurrent WebSocket viewers (protects 256MB Fly VM & billing). */
+  maxTotalWs?: number;
+  /** Max concurrent anonymous watch-only WebSocket connections (leaves reserved capacity for signed-in users). */
+  maxAnonWs?: number;
+  /** Max concurrent anonymous WebSocket connections per client IP (default 3). */
+  maxAnonWsPerIp?: number;
+  /** Max historical bars returned to anonymous visitors on /api/candles (default 300; deep history/replay needs sign-up). */
+  anonMaxCandleBars?: number;
+  /** Daily outbound egress circuit breaker in MB (default 5000 MB = 5 GB/day; 0 disables). */
+  maxDailyEgressMb?: number;
+  /** Trust Cloudflare's CF-Connecting-IP header (ONLY enable when origin firewall restricts to Cloudflare IPs). */
+  trustCloudflareHeaders?: boolean;
+  /** Trust Fly.io's Fly-Client-IP header (defaults to true when FLY_APP_NAME is set). */
+  trustFlyHeaders?: boolean;
 }
 
 /** Parse `ACCESS_TOKENS=alice:secret1,bob:secret2` or legacy bare tokens. */
@@ -120,7 +136,9 @@ export function loadConfig(): HubConfig {
     host: process.env.HOST?.trim() || "0.0.0.0",
     bridgeHost: process.env.BRIDGE_HOST?.trim() || "127.0.0.1",
     bridgePort: Number(process.env.BRIDGE_PORT || 18080),
-    bridgeToken: process.env.BRIDGE_TOKEN?.trim() || "change-me-local-bridge-token",
+    bridgeToken:
+      process.env.BRIDGE_TOKEN?.trim() ||
+      (process.env.NODE_ENV === "production" ? "" : "change-me-local-bridge-token"),
     feedMode: (() => {
       const m = process.env.FEED_MODE?.trim().toLowerCase();
       if (m === "ctrader" || m === "auto") return m;
@@ -204,5 +222,16 @@ export function loadConfig(): HubConfig {
       return map;
     })(),
     maxActiveTabsPerUser: Math.max(1, Number(process.env.MAX_ACTIVE_TABS_PER_USER || 3)),
+    publicWatchEnabled: process.env.PUBLIC_WATCH_ENABLED === "1",
+    maxTotalWs: Math.max(10, Number(process.env.MAX_TOTAL_WS || 120)),
+    maxAnonWs: Math.max(5, Number(process.env.MAX_ANON_WS || 80)),
+    maxAnonWsPerIp: Math.max(1, Number(process.env.MAX_ANON_WS_PER_IP || 3)),
+    anonMaxCandleBars: Math.max(50, Math.min(500, Number(process.env.ANON_MAX_CANDLE_BARS || 300))),
+    maxDailyEgressMb: Math.max(0, Number(process.env.MAX_DAILY_EGRESS_MB ?? 5000)),
+    trustCloudflareHeaders: process.env.TRUST_CLOUDFLARE === "1",
+    trustFlyHeaders:
+      process.env.TRUST_FLY_HEADERS !== undefined
+        ? process.env.TRUST_FLY_HEADERS === "1"
+        : Boolean(process.env.FLY_APP_NAME),
   };
 }

@@ -290,7 +290,7 @@ export class CTraderBridgeSource {
     const alreadyQueued = this.historyQueue.some(
       (j) => j.symbol === sym && j.tf === tf && j.toSec === toSec,
     );
-    if (!alreadyQueued) {
+    if (!alreadyQueued && this.historyQueue.length < 64) {
       this.historyQueue.push({ symbol: sym, tf, count: Math.min(2000, Math.max(10, count)), toSec });
       this.scheduleHistoryPump();
     }

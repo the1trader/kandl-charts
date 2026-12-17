@@ -5,22 +5,48 @@ services:
       dockerfile: deploy/Dockerfile
     container_name: kandl-hub
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     env_file:
       - ../.env
     environment:
+      - NODE_ENV=production
       - DATA_DIR=/data
-      - BRIDGE_HOST=0.0.0.0
+      - BRIDGE_HOST=127.0.0.1
+      # High-headroom Oracle Cloud ARM defaults (override in ../.env as needed)
+      - PUBLIC_WATCH_ENABLED=${PUBLIC_WATCH_ENABLED:-1}
+      - MAX_TOTAL_WS=${MAX_TOTAL_WS:-2000}
+      - MAX_ANON_WS=${MAX_ANON_WS:-1200}
+      - MAX_ANON_WS_PER_IP=${MAX_ANON_WS_PER_IP:-5}
+      - ANON_MAX_CANDLE_BARS=${ANON_MAX_CANDLE_BARS:-300}
+      - MAX_DAILY_EGRESS_MB=${MAX_DAILY_EGRESS_MB:-50000}
+      - TRUST_CLOUDFLARE=${TRUST_CLOUDFLARE:-1}
     ports:
       - "127.0.0.1:3000:3000"
       # Keep TCP bridge on localhost or WireGuard/SSH tunnel unless firewall-restricted
       - "127.0.0.1:18080:18080"
     volumes:
       - kandl_data:/data
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   caddy:
     image: caddy:2-alpine
     container_name: kandl-caddy
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      - HUB_DOMAIN=${HUB_DOMAIN:-hub.kandlcharts.com}
     ports:
       - "80:80"
       - "443:443"
@@ -29,7 +55,13 @@ services:
       - caddy_data:/data
       - caddy_config:/config
     depends_on:
-      - kandl-hub
+      kandl-hub:
+        condition: service_healthy
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
 volumes:
   kandl_data:

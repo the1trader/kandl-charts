@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import type { SqliteStore, StoredUser } from "../store/sqliteStore.ts";
+import { BusyError, ConcurrencySemaphore } from "./security.ts";
 
 /**
  * Real user accounts for Kandl Charts sign-up gating.
@@ -191,16 +192,27 @@ export interface AuthServiceOptions {
   /** Failed logins per ip+email before lockout (default 10 / 15 min). */
   loginFailureLimit?: number;
   loginFailureWindowMs?: number;
+  /** Total login attempts per IP across all emails (default 25 / 15 min). */
+  loginIpLimit?: number;
   /** Registrations per ip before lockout (default 20 / hour). */
   registerLimit?: number;
   registerWindowMs?: number;
+  /** Max concurrent scrypt operations to prevent 256MB VM OOM (default 2). */
+  maxConcurrentScrypt?: number;
+  /** Max queued scrypt waiters before 503 backpressure (default 6). */
+  maxQueuedScrypt?: number;
+  /** Max persisted sessions per user (default 10). */
+  maxSessionsPerUser?: number;
   now?: () => number;
 }
 
 export class AuthService {
   private readonly sessionTtlMs: number;
   private readonly loginFailures: AttemptLimiter;
+  private readonly loginIpLimiter: AttemptLimiter;
   private readonly registerAttempts: AttemptLimiter;
+  private readonly scryptGate: ConcurrencySemaphore;
+  private readonly maxSessionsPerUser: number;
   private readonly now: () => number;
   private dummyHashPromise: Promise<string> | null = null;
 
@@ -215,11 +227,32 @@ export class AuthService {
       opts.loginFailureWindowMs ?? 15 * 60 * 1000,
       this.now,
     );
+    this.loginIpLimiter = new AttemptLimiter(
+      opts.loginIpLimit ?? 25,
+      opts.loginFailureWindowMs ?? 15 * 60 * 1000,
+      this.now,
+    );
     this.registerAttempts = new AttemptLimiter(
       opts.registerLimit ?? 20,
       opts.registerWindowMs ?? 60 * 60 * 1000,
       this.now,
     );
+    this.scryptGate = new ConcurrencySemaphore(
+      opts.maxConcurrentScrypt ?? 2,
+      opts.maxQueuedScrypt ?? 6,
+    );
+    this.maxSessionsPerUser = opts.maxSessionsPerUser ?? 10;
+  }
+
+  private async runScrypt<T>(fn: () => Promise<T>): Promise<T> {
+    try {
+      return await this.scryptGate.run(fn);
+    } catch (err) {
+      if (err instanceof BusyError) {
+        throw new AuthError(503, "SERVER_BUSY", err.message, err.retryAfterSec);
+      }
+      throw err;
+    }
   }
 
   async register(input: {
@@ -261,7 +294,7 @@ export class AuthService {
       id: `usr_${crypto.randomUUID()}`,
       email,
       name,
-      passwordHash: await hashPassword(input.password as string),
+      passwordHash: await this.runScrypt(() => hashPassword(input.password as string)),
       createdAt: this.now(),
     };
     try {
@@ -276,12 +309,18 @@ export class AuthService {
   async login(input: { email?: unknown; password?: unknown; ip?: string }): Promise<AuthSuccess> {
     const email = normalizeEmail(input.email);
     const ip = input.ip || "unknown";
+    const ipKey = `login-ip:${ip}`;
+    const ipRetry = this.loginIpLimiter.retryAfterSec(ipKey);
+    if (ipRetry > 0) {
+      throw new AuthError(429, "RATE_LIMITED", "Too many login attempts from this network. Please try again later.", ipRetry);
+    }
     const failKey = `login:${ip}:${email}`;
     const retry = this.loginFailures.retryAfterSec(failKey);
     if (retry > 0) {
       throw new AuthError(429, "RATE_LIMITED", "Too many failed login attempts. Please try again later.", retry);
     }
     if (typeof input.password !== "string" || input.password.length === 0 || input.password.length > PASSWORD_MAX_LENGTH) {
+      this.loginIpLimiter.record(ipKey);
       throw new AuthError(401, "INVALID_CREDENTIALS", "Invalid email or password.");
     }
 
@@ -290,9 +329,10 @@ export class AuthService {
     // doesn't reveal whether the account exists. The error is identical
     // either way — no user-enumeration leak.
     const hashToCheck = user?.passwordHash ?? (await this.dummyHash());
-    const ok = await verifyPassword(input.password, hashToCheck);
+    const ok = await this.runScrypt(() => verifyPassword(input.password as string, hashToCheck));
     if (!user || !ok) {
       this.loginFailures.record(failKey);
+      this.loginIpLimiter.record(ipKey);
       throw new AuthError(401, "INVALID_CREDENTIALS", "Invalid email or password.");
     }
     this.loginFailures.clear(failKey);
@@ -342,6 +382,7 @@ export class AuthService {
       expiresAt,
       lastSeenAt: now,
     });
+    this.store.pruneExcessUserSessions(user.id, this.maxSessionsPerUser);
     return { token, expiresAt, user: toPublicUser(user) };
   }
 

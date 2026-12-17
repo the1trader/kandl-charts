@@ -25,6 +25,14 @@ export interface SessionTerminatedInfo {
   message: string;
 }
 
+export interface CapacityQueueInfo {
+  code: string;
+  retryAfterSec: number;
+  activeViewers: number;
+  maxViewers: number;
+  message: string;
+}
+
 export interface HubPlanResponse {
   userId: string;
   tier: "free" | "pro" | "premium";
@@ -74,6 +82,37 @@ export function subscribeSessionTerminated(
   sessionTermListeners.add(cb);
   return () => {
     sessionTermListeners.delete(cb);
+  };
+}
+
+export const CAPACITY_QUEUE_EVENT = "kandl-capacity-queue";
+let lastCapacityQueue: CapacityQueueInfo | null = null;
+const capacityQueueListeners = new Set<(info: CapacityQueueInfo | null) => void>();
+
+export function getCapacityQueue(): CapacityQueueInfo | null {
+  return lastCapacityQueue;
+}
+
+function setCapacityQueue(info: CapacityQueueInfo | null): void {
+  lastCapacityQueue = info;
+  for (const cb of [...capacityQueueListeners]) {
+    try {
+      cb(info);
+    } catch {
+      /* ignore */
+    }
+  }
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent(CAPACITY_QUEUE_EVENT, { detail: info }));
+  }
+}
+
+export function subscribeCapacityQueue(
+  cb: (info: CapacityQueueInfo | null) => void,
+): Unsubscribe {
+  capacityQueueListeners.add(cb);
+  return () => {
+    capacityQueueListeners.delete(cb);
   };
 }
 
@@ -238,11 +277,25 @@ function buildHeaders(extra?: Record<string, string>): Record<string, string> {
 const DEVICE_ID = persistentId(safeStorage, "kandl_device_id");
 const TAB_ID = persistentId(safeSession, "kandl_tab_id");
 
-function buildWsUrl(): string {
-  const base = getHubBaseUrl();
+async function fetchWsTicket(): Promise<string | null> {
   const token = getHubCredential();
+  if (!token) return null;
+  try {
+    const res = await hubFetch<{ ticket: string; expiresAt: number }>("/api/auth/ws-ticket", {
+      method: "POST",
+    });
+    return res.ticket || null;
+  } catch {
+    return null;
+  }
+}
+
+function buildWsUrl(ticket?: string | null): string {
+  const base = getHubBaseUrl();
   const params = new URLSearchParams();
-  if (token) params.set("token", token);
+  if (ticket) {
+    params.set("ticket", ticket);
+  }
   params.set("tabId", TAB_ID);
   params.set("deviceId", DEVICE_ID);
   const qs = `?${params.toString()}`;
@@ -469,6 +522,8 @@ export function createKandlHubAdapter(): OpenChartsAdapter {
   let pingTimer: ReturnType<typeof setInterval> | null = null;
   let closedByUs = false;
   let cutOffForMaxTabs = false;
+  let queuedRetryAfterSec: number | null = null;
+  let openGeneration = 0;
   let symbolInterest: string[] | null = null;
 
   const setState = (next: ConnectionState) => {
@@ -493,32 +548,67 @@ export function createKandlHubAdapter(): OpenChartsAdapter {
     }
   };
 
-  // Login/logout changes identity: drop the socket so it reconnects with
-  // the new credential (storage/plan refetch via their own queries).
+  // Login/logout changes identity: drop the socket (or exit capacity queue) so it
+  // immediately reconnects with the new credential/priority.
+  const triggerReconnect = () => {
+    if (reconnectTimer) {
+      clearTimeout(reconnectTimer);
+      reconnectTimer = null;
+    }
+    if (socket) {
+      const ws = socket;
+      socket = null;
+      try { ws.close(); } catch { /* ignore */ }
+    }
+    reconnectAttempt = 0;
+    queuedRetryAfterSec = null;
+    setCapacityQueue(null);
+    if (!closedByUs) {
+      void open();
+    }
+  };
+
   if (typeof window !== "undefined") {
-    window.addEventListener("kandl-auth-changed", () => {
-      if (socket) {
-        const ws = socket;
-        socket = null;
-        try { ws.close(); } catch { /* ignore */ }
-        reconnectAttempt = 0;
-        open();
+    window.addEventListener("kandl-auth-changed", triggerReconnect);
+    window.addEventListener("online", () => {
+      if (!closedByUs && !cutOffForMaxTabs && state !== "connected") {
+        triggerReconnect();
       }
     });
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", () => {
+        if (
+          document.visibilityState === "visible" &&
+          !closedByUs &&
+          !cutOffForMaxTabs &&
+          (!socket || socket.readyState !== WebSocket.OPEN)
+        ) {
+          triggerReconnect();
+        }
+      });
+    }
   }
 
-  const open = () => {
+  const open = async () => {
     if (socket) return;
     closedByUs = false;
     cutOffForMaxTabs = false;
+    queuedRetryAfterSec = null;
     setSessionTerminated(null);
     setState(reconnectAttempt === 0 ? "connecting" : "reconnecting");
 
-    const ws = new WebSocket(buildWsUrl());
+    const gen = ++openGeneration;
+    const ticket = await fetchWsTicket();
+    // Guard against disconnect() or another open() racing while fetching ticket
+    if (closedByUs || gen !== openGeneration || socket) return;
+
+    const ws = new WebSocket(buildWsUrl(ticket));
     socket = ws;
 
     ws.onopen = () => {
       reconnectAttempt = 0;
+      queuedRetryAfterSec = null;
+      setCapacityQueue(null);
       setState("connected");
       if (symbolInterest && symbolInterest.length > 0) {
         ws.send(JSON.stringify({ type: "subscribe", symbols: symbolInterest }));
@@ -594,6 +684,19 @@ export function createKandlHubAdapter(): OpenChartsAdapter {
             feedSource: (data.feedSource as HubFeedStatus["feedSource"]) ?? "disconnected",
             sessionAlignment: currentFeedStatus.sessionAlignment,
           });
+        } else if (type === "server_at_capacity") {
+          const retrySec = Math.max(5, Number(data.retryAfterSec || 15));
+          queuedRetryAfterSec = retrySec;
+          setCapacityQueue({
+            code: String(data.code || "SERVER_AT_CAPACITY"),
+            retryAfterSec: retrySec,
+            activeViewers: Number(data.activeViewers || 0),
+            maxViewers: Number(data.maxViewers || 0),
+            message: String(
+              data.message ||
+                "Live viewer queue is full. Retrying automatically — or sign up free for priority access.",
+            ),
+          });
         } else if (type === "session_terminated") {
           cutOffForMaxTabs = true;
           const info: SessionTerminatedInfo = {
@@ -644,14 +747,33 @@ export function createKandlHubAdapter(): OpenChartsAdapter {
         setState("disconnected");
         return;
       }
+      if (ev.code === 4008 || queuedRetryAfterSec != null) {
+        const retrySec = queuedRetryAfterSec ?? 15;
+        if (!lastCapacityQueue) {
+          setCapacityQueue({
+            code: "SERVER_AT_CAPACITY",
+            retryAfterSec: retrySec,
+            activeViewers: 0,
+            maxViewers: 0,
+            message:
+              "Live viewer queue is full. Retrying automatically — or sign up free for priority access.",
+          });
+        }
+        setState("reconnecting");
+        const jitteredMs = Math.round(retrySec * 1000 * (0.85 + Math.random() * 0.35));
+        reconnectTimer = setTimeout(() => void open(), jitteredMs);
+        return;
+      }
       if (closedByUs) {
         setState("disconnected");
         return;
       }
       setState("reconnecting");
-      const delay = Math.min(15_000, 1_000 * 2 ** reconnectAttempt);
+      // Full jittered exponential backoff prevents thundering-herd reconnect spikes on Hub restart
+      const baseDelay = Math.min(15_000, 1_000 * 2 ** reconnectAttempt);
+      const jitteredDelay = Math.round(baseDelay * (0.5 + Math.random() * 0.5));
       reconnectAttempt += 1;
-      reconnectTimer = setTimeout(open, delay);
+      reconnectTimer = setTimeout(() => void open(), jitteredDelay);
     };
 
     ws.onerror = () => {
@@ -681,16 +803,20 @@ export function createKandlHubAdapter(): OpenChartsAdapter {
       return () => handlers.delete(handler);
     },
 
-    connect: () => open(),
+    connect: () => {
+      void open();
+    },
 
     disconnect: () => {
       closedByUs = true;
+      openGeneration += 1;
       if (reconnectTimer) clearTimeout(reconnectTimer);
       reconnectTimer = null;
       if (pingTimer) clearInterval(pingTimer);
       pingTimer = null;
       socket?.close();
       socket = null;
+      setCapacityQueue(null);
       setState("disconnected");
     },
 
@@ -739,31 +865,38 @@ export function createKandlHubAdapter(): OpenChartsAdapter {
         const res = await hubFetch<{ key: string; value: string | null }>(
           `/api/storage/${encodeURIComponent(key)}`,
         );
-        if (res.value !== null) {
-          safeStorage.setItem(key, res.value);
-          return res.value;
-        }
-      } catch {
-        /* fallback to local cache when offline */
+        return res.value ?? null;
+      } catch (err) {
+        // Hard-gated: anonymous visitors never inherit another user's cached drawings/templates
+        if (err instanceof HubAuthError) return null;
+        return null;
       }
-      return safeStorage.getItem(key);
     },
 
     set: async (key: string, value: string) => {
-      safeStorage.setItem(key, value);
       try {
         await hubFetch(`/api/storage/${encodeURIComponent(key)}`, {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ value }),
         });
-      } catch {
-        /* keep local cache even if hub is temporarily offline */
+      } catch (err) {
+        if (err instanceof HubAuthError) {
+          // Server-enforced hard gate: never persist drawings/templates locally when unauthenticated
+          if (typeof window !== "undefined") {
+            window.dispatchEvent(
+              new CustomEvent("kandl:require-auth", {
+                detail: { label: "Sign up to save drawings and chart changes", mode: "signup" },
+              }),
+            );
+          }
+          throw err;
+        }
+        throw err;
       }
     },
 
     remove: async (key: string) => {
-      safeStorage.removeItem(key);
       try {
         await hubFetch(`/api/storage/${encodeURIComponent(key)}`, {
           method: "DELETE",

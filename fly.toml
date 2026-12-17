@@ -27,6 +27,13 @@ swap_size_mb = 256
   ADMIN_USERS = 'owner,thomas'
   ALLOWED_ORIGINS = 'https://kandl-charts.vercel.app,https://kandl-charts-*-thomas108s-projects.vercel.app,https://kandl-charts.fly.dev'
   USER_TIERS = 'thomas:premium'
+  PUBLIC_WATCH_ENABLED = '1'
+  MAX_TOTAL_WS = '120'
+  MAX_ANON_WS = '80'
+  MAX_ANON_WS_PER_IP = '3'
+  ANON_MAX_CANDLE_BARS = '300'
+  MAX_DAILY_EGRESS_MB = '5000'
+  TRUST_CLOUDFLARE = '0'
 
 [mounts]
   source = 'kandl_data'

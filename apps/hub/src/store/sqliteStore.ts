@@ -108,6 +108,8 @@ export interface TelegramBroadcastRecord {
 
 export class SqliteStore {
   private readonly db: DatabaseSyncType;
+  private drawingsVersion = 1;
+  private alertsVersion = 1;
 
   constructor(dataDir: string) {
     fs.mkdirSync(dataDir, { recursive: true });
@@ -139,6 +141,9 @@ export class SqliteStore {
         updated_at INTEGER NOT NULL,
         PRIMARY KEY (user_id, key)
       );
+
+      CREATE INDEX IF NOT EXISTS idx_kv_storage_key
+        ON kv_storage(key);
 
       CREATE TABLE IF NOT EXISTS alerts (
         id TEXT PRIMARY KEY,
@@ -351,6 +356,35 @@ export class SqliteStore {
     return row?.value ?? null;
   }
 
+  getDrawingsVersion(): number {
+    return this.drawingsVersion;
+  }
+
+  getAlertsVersion(): number {
+    return this.alertsVersion;
+  }
+
+  getUserStorageUsage(userId: string): { keyCount: number; totalBytes: number } {
+    const row = this.db
+      .prepare(
+        `SELECT COUNT(*) AS cnt, COALESCE(SUM(LENGTH(CAST(value AS BLOB))), 0) AS total_bytes
+         FROM kv_storage
+         WHERE user_id = ?`,
+      )
+      .get(userId) as { cnt?: number; total_bytes?: number } | undefined;
+    return {
+      keyCount: Number(row?.cnt ?? 0),
+      totalBytes: Number(row?.total_bytes ?? 0),
+    };
+  }
+
+  getStorageKeyBytes(userId: string, key: string): number | null {
+    const row = this.db
+      .prepare(`SELECT LENGTH(CAST(value AS BLOB)) AS bytes FROM kv_storage WHERE user_id = ? AND key = ?`)
+      .get(userId, key) as { bytes?: number } | undefined;
+    return row ? Number(row.bytes ?? 0) : null;
+  }
+
   setStorage(userId: string, key: string, value: string): void {
     this.db
       .prepare(
@@ -361,12 +395,14 @@ export class SqliteStore {
            updated_at = excluded.updated_at`,
       )
       .run(userId, key, value, Date.now());
+    if (key.startsWith("oc_drawings_")) this.drawingsVersion += 1;
   }
 
   removeStorage(userId: string, key: string): void {
     this.db
       .prepare(`DELETE FROM kv_storage WHERE user_id = ? AND key = ?`)
       .run(userId, key);
+    if (key.startsWith("oc_drawings_")) this.drawingsVersion += 1;
   }
 
   listDrawingStorageBySymbol(symbol: string): Array<{ userId: string; value: string }> {
@@ -420,6 +456,7 @@ export class SqliteStore {
         telegramEnabled ? 1 : 0,
         now,
       );
+    this.alertsVersion += 1;
     return {
       ...alert,
       symbol: alert.symbol.toUpperCase(),
@@ -469,6 +506,7 @@ export class SqliteStore {
         id,
         userId,
       );
+    this.alertsVersion += 1;
     return next;
   }
 
@@ -514,12 +552,14 @@ export class SqliteStore {
     this.db
       .prepare(`UPDATE alerts SET last_fired_at = ?, enabled = ? WHERE id = ?`)
       .run(Date.now(), disable ? 0 : 1, id);
+    this.alertsVersion += 1;
   }
 
   deleteAlert(id: string, userId: string): boolean {
     const res = this.db
       .prepare(`DELETE FROM alerts WHERE id = ? AND user_id = ?`)
       .run(id, userId);
+    if (res.changes > 0) this.alertsVersion += 1;
     return res.changes > 0;
   }
 
@@ -596,6 +636,22 @@ export class SqliteStore {
       .prepare(`DELETE FROM auth_sessions WHERE expires_at <= ?`)
       .run(nowMs);
     return Number(res.changes);
+  }
+
+  pruneExcessUserSessions(userId: string, maxSessions: number): void {
+    if (maxSessions <= 0) return;
+    this.db
+      .prepare(
+        `DELETE FROM auth_sessions
+         WHERE user_id = ?
+           AND token_hash NOT IN (
+             SELECT token_hash FROM auth_sessions
+             WHERE user_id = ?
+             ORDER BY last_seen_at DESC
+             LIMIT ?
+           )`,
+      )
+      .run(userId, userId, maxSessions);
   }
 
   // ── Verified Telegram user bindings, bot subscribers & broadcast audit ──

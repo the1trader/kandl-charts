@@ -41,6 +41,17 @@ export function useChartDrawings(symbol: string, timeframe: string) {
   const undoStackRef = useRef<HistoryOp[]>([]);
   const redoStackRef = useRef<HistoryOp[]>([]);
 
+  const [authEpoch, setAuthEpoch] = useState(0);
+
+  // Reload drawings immediately on sign-in / sign-out so synced drawings appear
+  // across devices and clear cleanly on logout without a full page refresh.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onAuthChanged = () => setAuthEpoch((n) => n + 1);
+    window.addEventListener("kandl-auth-changed", onAuthChanged);
+    return () => window.removeEventListener("kandl-auth-changed", onAuthChanged);
+  }, []);
+
   // Drawings load per symbol and are shared across timeframes (TradingView
   // behavior) — switching TF keeps them in place with no refetch.
   useEffect(() => {
@@ -58,11 +69,17 @@ export function useChartDrawings(symbol: string, timeframe: string) {
         redoStackRef.current = [];
         setLoaded({ symbol, list: sorted });
       })
-      .catch(() => {});
+      .catch(() => {
+        if (cancelled) return;
+        drawingsRef.current = [];
+        undoStackRef.current = [];
+        redoStackRef.current = [];
+        setLoaded({ symbol, list: NO_DRAWINGS });
+      });
     return () => {
       cancelled = true;
     };
-  }, [symbol]);
+  }, [symbol, authEpoch]);
 
   // ── Primitive applies (state + ref mirror + server, no history) ──
 

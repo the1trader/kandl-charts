@@ -276,7 +276,7 @@ export class BinanceBridgeSource {
     const alreadyQueued = this.historyQueue.some(
       (j) => j.symbol === sym && j.tf === tf && j.toSec === toSec,
     );
-    if (!alreadyQueued) {
+    if (!alreadyQueued && this.historyQueue.length < 64) {
       this.historyQueue.push({
         symbol: sym,
         tf,

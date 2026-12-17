@@ -16,8 +16,11 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  getCapacityQueue,
   getSessionTerminated,
+  subscribeCapacityQueue,
   subscribeSessionTerminated,
+  type CapacityQueueInfo,
   type SessionTerminatedInfo,
 } from "../adapter/kandl-hub.ts";
 import { MobileAccountBar, MobileTradingPanel } from "../components/MobileTradingPanel.tsx";
@@ -246,13 +249,31 @@ export function TradingPage() {
 
   // Sign-up gating: watching is free; drawing/favorites/customization need
   // an account (hub mode only — demo fallback runs ungated, see Root.tsx).
-  const { requireAuth } = useAuthGate();
+  const { requireAuth, openAuth, isAuthed } = useAuthGate();
   const gatedSetDrawingTool = useCallback(
     (tool: typeof drawingTool) => {
       if (tool === "none") setDrawingTool(tool);
       else requireAuth("Sign up to draw on the chart", () => setDrawingTool(tool));
     },
     [requireAuth, setDrawingTool],
+  );
+  const gatedAddDrawing = useCallback(
+    (drawing: Parameters<typeof addDrawing>[0]) => {
+      requireAuth("Sign up to draw on the chart", () => addDrawing(drawing));
+    },
+    [requireAuth, addDrawing],
+  );
+  const gatedUpdateDrawing = useCallback(
+    (drawing: Parameters<typeof updateDrawing>[0]) => {
+      requireAuth("Sign up to edit drawings", () => updateDrawing(drawing));
+    },
+    [requireAuth, updateDrawing],
+  );
+  const gatedRemoveDrawing = useCallback(
+    (id: string) => {
+      requireAuth("Sign up to manage drawings", () => removeDrawing(id));
+    },
+    [requireAuth, removeDrawing],
   );
 
   // Browser tab title, TradingView-style: "XAUUSD 3,671.31 ▲ +0.36% Kandl
@@ -284,6 +305,10 @@ export function TradingPage() {
     getSessionTerminated(),
   );
   useEffect(() => subscribeSessionTerminated(setSessionTerminated), []);
+  const [capacityQueue, setCapacityQueue] = useState<CapacityQueueInfo | null>(() =>
+    getCapacityQueue(),
+  );
+  useEffect(() => subscribeCapacityQueue(setCapacityQueue), []);
 
   const [showIndicatorMenu, setShowIndicatorMenu] = useState(false);
   const [bottomTab, setBottomTabState] = useState<
@@ -861,9 +886,9 @@ export function TradingPage() {
               activeIndicators={activeIndicators}
               drawingTool={drawingTool}
               drawings={drawings}
-              onAddDrawing={addDrawing}
-              onUpdateDrawing={updateDrawing}
-              onRemoveDrawing={removeDrawing}
+              onAddDrawing={gatedAddDrawing}
+              onUpdateDrawing={gatedUpdateDrawing}
+              onRemoveDrawing={gatedRemoveDrawing}
               onDrawingComplete={() => setDrawingTool("none")}
               onDrawingToolSelect={gatedSetDrawingTool}
               onUndoDrawing={undoDrawing}
@@ -1199,6 +1224,39 @@ export function TradingPage() {
 
       {/* Keyboard Shortcuts Reference Dialog (?) */}
       <ShortcutsDialog open={showShortcuts} onClose={() => setShowShortcuts(false)} />
+
+      {/* Fly.io Capacity Protection Waiting Queue Banner */}
+      {capacityQueue && !sessionTerminated && (
+        <div
+          role="status"
+          className="fixed bottom-12 left-1/2 z-[90] -translate-x-1/2 w-[min(92vw,520px)] rounded-xl border border-amber-500/40 bg-card/95 px-4 py-3 shadow-2xl backdrop-blur-md"
+        >
+          <div className="flex items-start gap-3">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-amber-500/15 text-amber-400">
+              <AlertTriangle className="h-4 w-4" />
+            </div>
+            <div className="min-w-0 flex-1 space-y-1">
+              <p className="text-xs font-semibold text-foreground">
+                Live viewer queue active · auto-retrying every ~{capacityQueue.retryAfterSec}s
+              </p>
+              <p className="text-[11px] leading-relaxed text-muted-foreground">
+                {capacityQueue.message}
+              </p>
+              {!isAuthed && (
+                <div className="pt-1">
+                  <button
+                    type="button"
+                    onClick={() => openAuth("signup", "Sign up free for priority live chart access")}
+                    className="inline-flex items-center gap-1.5 rounded-md bg-primary px-3 py-1.5 text-[11px] font-semibold text-primary-foreground hover:opacity-90 transition-opacity"
+                  >
+                    Sign up free for priority slot
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* 3-Tab Simultaneous Session Limit Cutoff Modal */}
       {sessionTerminated && (

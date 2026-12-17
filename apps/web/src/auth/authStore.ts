@@ -54,15 +54,9 @@ function emitAuthChanged(status: AuthStatus, user: AuthUser | null): void {
 }
 
 function initialState(): Pick<AuthStoreState, "status" | "user" | "identity" | "hubAvailable"> {
-  const token = getSessionToken();
-  const cachedUser = safeStorage.getJSON<AuthUser | null>(SESSION_USER_KEY, null);
-  if (token && cachedUser) {
-    // Optimistic: restore() verifies with the hub and downgrades on 401.
-    return { status: "authenticated", user: cachedUser, identity: cachedUser.id, hubAvailable: null };
-  }
-  if (getStoredAccessToken()) {
-    return { status: "owner", user: null, identity: null, hubAvailable: null };
-  }
+  // Always start "unknown" until /api/auth/me verifies credentials with the Hub.
+  // Never trust localStorage tokens optimistically — prevents Chrome DevTools
+  // localStorage tampering from bypassing AuthGate before server verification.
   return { status: "unknown", user: null, identity: null, hubAvailable: null };
 }
 
@@ -70,15 +64,8 @@ let restoreInFlight: Promise<void> | null = null;
 
 export const useKandlAuthStore = create<AuthStoreState>((set, get) => {
   const applyAnonymous = (hubAvailable: boolean) => {
-    // An owner access token on this device still passes the gate even
-    // with no account session.
-    if (getStoredAccessToken()) {
-      set({ status: "owner", user: null, hubAvailable });
-      emitAuthChanged("owner", null);
-    } else {
-      set({ status: "anonymous", user: null, identity: null, hubAvailable });
-      emitAuthChanged("anonymous", null);
-    }
+    set({ status: "anonymous", user: null, identity: null, hubAvailable });
+    emitAuthChanged("anonymous", null);
   };
 
   const applySession = (token: string, user: AuthUser) => {
@@ -116,10 +103,13 @@ export const useKandlAuthStore = create<AuthStoreState>((set, get) => {
               applyAnonymous(false);
             }
           } else {
-            // 401: session expired/revoked or plain anonymous visitor.
+            // 401: session/access token expired, revoked, or tampered — clear and stay anonymous.
             if (token) {
               safeStorage.removeItem(SESSION_TOKEN_KEY);
               safeStorage.removeItem(SESSION_USER_KEY);
+            }
+            if (getStoredAccessToken()) {
+              safeStorage.removeItem("kandl_access_token");
             }
             applyAnonymous(true);
           }

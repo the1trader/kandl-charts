@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import net from "node:net";
 import type { HubConfig } from "../config.ts";
 import type { InstrumentRegistry } from "../instruments.ts";
@@ -138,7 +139,10 @@ export class TcpBridgeServer {
             return;
           }
           const token = String(msg.token || "");
-          if (this.config.bridgeToken && token !== this.config.bridgeToken) {
+          const expected = this.config.bridgeToken;
+          const a = Buffer.from(token, "utf8");
+          const b = Buffer.from(expected, "utf8");
+          if (!expected || a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
             failClose("invalid bridge token");
             return;
           }

@@ -1,0 +1,320 @@
+import crypto from "node:crypto";
+import type http from "node:http";
+
+/**
+ * Security, spike-protection, and billing-guardrail primitives for Kandl Hub.
+ *
+ * Designed specifically for a low-memory (256MB Fly.io or ARM VPS) single-node
+ * fan-out server exposed to the public internet:
+ *  - Trusted client IP extraction (Fly-Client-IP / CF-Connecting-IP, never blind XFF[0])
+ *  - Memory-bounded sliding-window rate limiters
+ *  - Scrypt concurrency semaphore (prevents OOM crashes under auth spikes)
+ *  - Daily outbound bandwidth circuit breaker (caps variable Fly.io egress spend)
+ *  - Single-use short-lived WebSocket auth tickets (keeps bearer tokens out of URLs/logs)
+ *  - Per-user storage key validation & byte quotas (protects 1GB SQLite volume)
+ */
+
+export interface ClientIpOptions {
+  /** Trust Fly.io's edge-verified `Fly-Client-IP` header (default true when FLY_APP_NAME is set). */
+  trustFlyHeaders?: boolean;
+  /** Trust Cloudflare's `CF-Connecting-IP` header (ONLY enable when origin firewall restricts to Cloudflare IPs). */
+  trustCloudflareHeaders?: boolean;
+}
+
+export function isLoopbackAddress(remoteAddress: string | undefined): boolean {
+  const remote = remoteAddress || "";
+  return remote === "127.0.0.1" || remote === "::1" || remote === "::ffff:127.0.0.1";
+}
+
+export function hasForwardingHeaders(req: http.IncomingMessage): boolean {
+  return Boolean(
+    req.headers["x-forwarded-for"] ||
+      req.headers["cf-connecting-ip"] ||
+      req.headers["fly-client-ip"],
+  );
+}
+
+/**
+ * Extract the best unspoofable client IP for rate limiting and per-IP connection caps.
+ *
+ * Never trusts client-injectable `X-Forwarded-For[0]`. On Fly.io, `Fly-Client-IP`
+ * is overwritten by Fly's edge proxy; behind Cloudflare (with origin locked down),
+ * `CF-Connecting-IP` is overwritten by Cloudflare's edge.
+ */
+export function extractClientIp(req: http.IncomingMessage, opts: ClientIpOptions = {}): string {
+  const trustCF = opts.trustCloudflareHeaders === true;
+  const trustFly = opts.trustFlyHeaders ?? Boolean(process.env.FLY_APP_NAME);
+
+  if (trustCF) {
+    const cf = req.headers["cf-connecting-ip"];
+    if (typeof cf === "string" && cf.trim()) return cf.trim().slice(0, 64);
+  }
+  if (trustFly) {
+    const fly = req.headers["fly-client-ip"];
+    if (typeof fly === "string" && fly.trim()) return fly.trim().slice(0, 64);
+  }
+
+  // Fallback to direct TCP socket address (unspoofable at L4).
+  // Strip IPv4-mapped IPv6 prefix so ::ffff:1.2.3.4 and 1.2.3.4 share one bucket.
+  const raw = (req.socket.remoteAddress || "unknown").trim();
+  const normalized = raw.startsWith("::ffff:") ? raw.slice(7) : raw;
+  return normalized.slice(0, 64) || "unknown";
+}
+
+export interface RateLimitResult {
+  allowed: boolean;
+  remaining: number;
+  retryAfterSec: number;
+}
+
+/**
+ * Memory-bounded fixed-window rate limiter.
+ * Evicts expired or oldest buckets whenever `maxKeys` is exceeded so an
+ * attacker spraying spoofed/distributed keys cannot exhaust heap memory.
+ */
+export class BoundedRateLimiter {
+  private readonly buckets = new Map<string, { count: number; windowStart: number }>();
+
+  constructor(
+    private readonly maxRequests: number,
+    private readonly windowMs: number,
+    private readonly maxKeys = 8_192,
+    private readonly now: () => number = Date.now,
+  ) {}
+
+  consume(key: string, cost = 1): RateLimitResult {
+    const now = this.now();
+    const existing = this.buckets.get(key);
+
+    if (!existing || now - existing.windowStart >= this.windowMs) {
+      if (this.buckets.size >= this.maxKeys) {
+        this.evict(now);
+      }
+      this.buckets.set(key, { count: cost, windowStart: now });
+      return {
+        allowed: cost <= this.maxRequests,
+        remaining: Math.max(0, this.maxRequests - cost),
+        retryAfterSec: cost <= this.maxRequests ? 0 : Math.max(1, Math.ceil(this.windowMs / 1000)),
+      };
+    }
+
+    if (existing.count + cost > this.maxRequests) {
+      const elapsed = now - existing.windowStart;
+      return {
+        allowed: false,
+        remaining: 0,
+        retryAfterSec: Math.max(1, Math.ceil((this.windowMs - elapsed) / 1000)),
+      };
+    }
+
+    existing.count += cost;
+    return {
+      allowed: true,
+      remaining: Math.max(0, this.maxRequests - existing.count),
+      retryAfterSec: 0,
+    };
+  }
+
+  private evict(now: number): void {
+    for (const [k, b] of this.buckets) {
+      if (now - b.windowStart >= this.windowMs) {
+        this.buckets.delete(k);
+      }
+    }
+    // If still full (active flood), drop oldest 25% of keys in Map insertion order.
+    if (this.buckets.size >= this.maxKeys) {
+      const toDrop = Math.max(1, Math.floor(this.maxKeys / 4));
+      let dropped = 0;
+      for (const k of this.buckets.keys()) {
+        this.buckets.delete(k);
+        dropped += 1;
+        if (dropped >= toDrop) break;
+      }
+    }
+  }
+
+  size(): number {
+    return this.buckets.size;
+  }
+}
+
+export class BusyError extends Error {
+  constructor(
+    public readonly retryAfterSec = 5,
+    message = "Server is busy. Please try again in a few seconds.",
+  ) {
+    super(message);
+    this.name = "BusyError";
+  }
+}
+
+/**
+ * Concurrency semaphore with bounded wait queue.
+ * Used to cap simultaneous `scrypt` password derivations (~16 MB each) so an
+ * auth flood can never OOM-crash a 256 MB Fly.io machine.
+ */
+export class ConcurrencySemaphore {
+  private active = 0;
+  private readonly waiters: Array<() => void> = [];
+
+  constructor(
+    private readonly maxConcurrent: number,
+    private readonly maxQueue: number,
+  ) {}
+
+  async run<T>(fn: () => Promise<T>): Promise<T> {
+    if (this.active >= this.maxConcurrent) {
+      if (this.waiters.length >= this.maxQueue) {
+        throw new BusyError(5, "Too many concurrent requests. Please retry in a few seconds.");
+      }
+      await new Promise<void>((resolve) => this.waiters.push(resolve));
+    }
+    this.active += 1;
+    try {
+      return await fn();
+    } finally {
+      this.active -= 1;
+      const next = this.waiters.shift();
+      if (next) next();
+    }
+  }
+
+  stats(): { active: number; queued: number } {
+    return { active: this.active, queued: this.waiters.length };
+  }
+}
+
+/**
+ * Tracks approximate daily outbound bytes (HTTP responses + WebSocket broadcasts)
+ * against a hard UTC-day ceiling to bound Fly.io outbound bandwidth charges.
+ */
+export class DailyEgressTracker {
+  private dayKey = "";
+  private bytesSent = 0;
+
+  constructor(
+    private readonly maxBytesPerDay: number,
+    private readonly now: () => number = Date.now,
+  ) {
+    this.dayKey = this.currentDayKey();
+  }
+
+  private currentDayKey(): string {
+    const d = new Date(this.now());
+    return `${d.getUTCFullYear()}-${d.getUTCMonth() + 1}-${d.getUTCDate()}`;
+  }
+
+  private maybeRoll(): void {
+    const k = this.currentDayKey();
+    if (k !== this.dayKey) {
+      this.dayKey = k;
+      this.bytesSent = 0;
+    }
+  }
+
+  record(bytes: number): void {
+    if (!Number.isFinite(bytes) || bytes <= 0) return;
+    this.maybeRoll();
+    this.bytesSent += bytes;
+  }
+
+  isOverBudget(): boolean {
+    if (this.maxBytesPerDay <= 0) return false;
+    this.maybeRoll();
+    return this.bytesSent >= this.maxBytesPerDay;
+  }
+
+  getStats(): { day: string; bytesSent: number; maxBytesPerDay: number; overBudget: boolean } {
+    this.maybeRoll();
+    return {
+      day: this.dayKey,
+      bytesSent: this.bytesSent,
+      maxBytesPerDay: this.maxBytesPerDay,
+      overBudget: this.maxBytesPerDay > 0 && this.bytesSent >= this.maxBytesPerDay,
+    };
+  }
+}
+
+/**
+ * Single-use, short-lived WebSocket ticket store (`wst_...`).
+ * Clients exchange their Authorization Bearer token via `POST /api/auth/ws-ticket`
+ * and pass the 30-second one-time ticket to `/ws/market?ticket=...` so long-lived
+ * session/owner credentials never appear in WebSocket URLs or proxy logs.
+ */
+export interface WsTicketRecord {
+  userId: string;
+  via: "access-token" | "session" | "loopback" | "open-access";
+  ip: string;
+  expiresAt: number;
+}
+
+export class WsTicketStore {
+  private readonly tickets = new Map<string, WsTicketRecord>();
+
+  constructor(
+    private readonly ttlMs = 30_000,
+    private readonly maxTickets = 2_048,
+    private readonly now: () => number = Date.now,
+  ) {}
+
+  issue(userId: string, via: WsTicketRecord["via"], ip: string): { ticket: string; expiresAt: number } {
+    const now = this.now();
+    this.prune(now);
+    if (this.tickets.size >= this.maxTickets) {
+      const oldest = this.tickets.keys().next().value;
+      if (oldest) this.tickets.delete(oldest);
+    }
+    const ticket = `wst_${crypto.randomBytes(24).toString("base64url")}`;
+    const expiresAt = now + this.ttlMs;
+    this.tickets.set(ticket, { userId, via, ip, expiresAt });
+    return { ticket, expiresAt };
+  }
+
+  consume(ticket: string, ip?: string): WsTicketRecord | null {
+    if (!ticket || !ticket.startsWith("wst_")) return null;
+    const rec = this.tickets.get(ticket);
+    if (!rec) return null;
+    // Always delete on first touch (single-use)
+    this.tickets.delete(ticket);
+    if (rec.expiresAt <= this.now()) return null;
+    if (ip && rec.ip && rec.ip !== ip) return null;
+    return rec;
+  }
+
+  private prune(now: number): void {
+    for (const [k, v] of this.tickets) {
+      if (v.expiresAt <= now) this.tickets.delete(k);
+    }
+  }
+}
+
+// ── Per-user storage validation & quotas ─────────────────────────────────────
+
+export const MAX_STORAGE_VALUE_BYTES = 128 * 1024; // 128 KB per key
+export const MAX_STORAGE_KEYS_FREE = 64;
+export const MAX_STORAGE_KEYS_PAID = 200;
+export const MAX_STORAGE_BYTES_FREE = 512 * 1024; // 512 KB total per free user
+export const MAX_STORAGE_BYTES_PAID = 4 * 1024 * 1024; // 4 MB total per pro/premium user
+
+const ALLOWED_STORAGE_KEY_RE = /^[A-Za-z0-9_.:-]{1,128}$/;
+
+export function isValidStorageKey(key: string): boolean {
+  if (!key || key.length > 128) return false;
+  if (key.startsWith("__system__")) return false;
+  return ALLOWED_STORAGE_KEY_RE.test(key);
+}
+
+/** Standard hardening headers for Hub HTTP responses. */
+export function applyHubSecurityHeaders(res: http.ServerResponse, isAuthOrPrivateApi: boolean): void {
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("X-Frame-Options", "DENY");
+  res.setHeader("Referrer-Policy", "no-referrer");
+  res.setHeader(
+    "Permissions-Policy",
+    "camera=(), microphone=(), geolocation=(), payment=(), usb=(), serial=(), bluetooth=()",
+  );
+  if (isAuthOrPrivateApi) {
+    res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate");
+    res.setHeader("Pragma", "no-cache");
+  }
+}
