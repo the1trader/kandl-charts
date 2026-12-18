@@ -106,7 +106,7 @@ export function DrawingFloatingToolbar({
     <div
       style={drag.style}
       onMouseDown={(e) => e.stopPropagation()}
-      className="absolute top-3 right-[104px] z-30 flex items-center gap-0.5 rounded-lg border border-border/90 bg-card/95 px-1.5 py-1 shadow-2xl backdrop-blur-md select-none"
+      className="absolute top-3 right-[104px] z-30 flex items-center gap-0.5 rounded-lg border border-border/90 bg-card/95 px-1.5 py-1 shadow-2xl backdrop-blur-md select-none max-sm:left-2 max-sm:right-2 max-sm:top-2 max-sm:overflow-x-auto max-sm:no-scrollbar"
     >
       {/* Drag grip */}
       <div
@@ -582,7 +582,7 @@ function DrawingSettingsDialogInner({
       <div
         role="dialog"
         aria-label={`${title} settings`}
-        className="flex w-[390px] max-w-[94vw] flex-col rounded-xl border border-border/90 bg-card shadow-2xl"
+        className="flex w-[390px] max-w-[94vw] max-h-[90dvh] overflow-y-auto flex-col rounded-xl border border-border/90 bg-card shadow-2xl"
         style={drag.style}
         onClick={(e) => e.stopPropagation()}
       >
@@ -1057,7 +1057,10 @@ export function DrawingContextMenu({
       />
       <div
         className="fixed z-40 w-44 rounded-md bg-card border border-border shadow-2xl py-1"
-        style={{ left: x, top: y }}
+        style={{
+          left: Math.max(8, Math.min(x, window.innerWidth - 184)),
+          top: Math.max(8, Math.min(y, window.innerHeight - 320)),
+        }}
       >
         <MenuItem icon={Settings} label="Settings…" onClick={act(onSettings)} />
         <MenuItem icon={Copy} label="Clone" onClick={act(onDuplicate)} />

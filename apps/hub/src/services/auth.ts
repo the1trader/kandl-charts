@@ -1,5 +1,13 @@
 import crypto from "node:crypto";
-import type { SqliteStore, StoredUser } from "../store/sqliteStore.ts";
+import type { AuthTokenPurpose, SqliteStore, StoredUser } from "../store/sqliteStore.ts";
+import {
+  accountExistsEmail,
+  confirmationEmail,
+  emailChangeConfirmationEmail,
+  passwordResetEmail,
+  ResendMailer,
+  type Mailer,
+} from "./mailer.ts";
 import { BusyError, ConcurrencySemaphore } from "./security.ts";
 
 /**
@@ -14,6 +22,18 @@ import { BusyError, ConcurrencySemaphore } from "./security.ts";
  * a named access token still resolves to its owner identity first, and
  * anonymous requests still fail closed on market-data routes. A session
  * token is just another credential `resolveUserId` can resolve.
+ *
+ * Email ownership (owner requirement, anti-spam): a new account is
+ * UNVERIFIED and inert — login is blocked until the confirmation link
+ * is clicked, so an unconfirmed address can never be used to operate an
+ * account, and it receives nothing beyond the confirmation email itself
+ * (password-reset mail only goes to verified addresses). Register /
+ * resend / forgot responses are generic and identical whether or not
+ * the email exists (no enumeration); the tradeoff is sign-up UX can no
+ * longer say "email taken, log in instead" inline — instead the owner
+ * of an already-verified address gets an "account exists" email.
+ * Accounts created before confirmation shipped are grandfathered as
+ * verified by the store migration.
  */
 
 export const SESSION_TOKEN_PREFIX = "ks1_";
@@ -24,6 +44,20 @@ const SCRYPT_R = 8;
 const SCRYPT_P = 1;
 const SCRYPT_KEYLEN = 64;
 const SCRYPT_MAXMEM = 64 * 1024 * 1024;
+
+export const CONFIRM_TOKEN_TTL_MS = 24 * 60 * 60 * 1000; // 24h
+export const RESET_TOKEN_TTL_MS = 60 * 60 * 1000; // 1h
+export const USERNAME_MIN_LENGTH = 3;
+export const USERNAME_MAX_LENGTH = 20;
+const USERNAME_RE = /^[a-z0-9_]+$/;
+/** Names that must never be claimable by a public sign-up. */
+export const RESERVED_USERNAMES = new Set([
+  "admin", "administrator", "kandl", "kandlcharts", "support", "owner",
+  "thomas", "root", "system", "moderator", "mod", "staff", "team",
+  "official", "help", "info", "contact", "security", "billing",
+  "api", "www", "mail", "null", "undefined", "anonymous", "guest",
+  "user", "users", "login", "signup", "register", "chart", "charts",
+]);
 
 export const PASSWORD_MIN_LENGTH = 8;
 export const PASSWORD_MAX_LENGTH = 128;
@@ -37,12 +71,31 @@ const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 export interface PublicUser {
   id: string;
   email: string;
+  username: string | null;
+  emailVerified: boolean;
+  /** New email awaiting confirmation, if a change is in flight. */
+  pendingEmail: string | null;
   name: string;
   firstName: string | null;
   lastName: string | null;
   roles: string[];
   status: string;
   createdAt: string; // ISO 8601
+}
+
+/**
+ * Generic, enumeration-safe response for register / resend-confirmation /
+ * forgot-password. Identical shape and values whether or not the email
+ * has an account. `confirmationEmailSent` reflects whether the mailer is
+ * configured and accepted the send path — when no provider is configured
+ * it is false and `message` says so plainly (never fake success).
+ */
+export interface GenericEmailResult {
+  ok: true;
+  emailVerificationRequired: boolean;
+  confirmationEmailSent: boolean;
+  mailerConfigured: boolean;
+  message: string;
 }
 
 export interface AuthSuccess {
@@ -85,11 +138,31 @@ export function validatePassword(password: unknown): string | null {
   return null;
 }
 
+export function normalizeUsername(raw: unknown): string {
+  return typeof raw === "string" ? raw.trim().toLowerCase() : "";
+}
+
+/** Returns an error message, or null when the (normalized) username is valid. */
+export function validateUsername(username: string): string | null {
+  if (
+    username.length < USERNAME_MIN_LENGTH ||
+    username.length > USERNAME_MAX_LENGTH ||
+    !USERNAME_RE.test(username)
+  ) {
+    return `Username must be ${USERNAME_MIN_LENGTH}-${USERNAME_MAX_LENGTH} characters: lowercase letters, numbers, underscores.`;
+  }
+  if (RESERVED_USERNAMES.has(username)) return "That username is reserved.";
+  return null;
+}
+
 export function toPublicUser(user: StoredUser): PublicUser {
   const parts = user.name.trim().split(/\s+/).filter(Boolean);
   return {
     id: user.id,
     email: user.email,
+    username: user.username,
+    emailVerified: user.emailVerifiedAt != null,
+    pendingEmail: user.pendingEmail,
     name: user.name,
     firstName: parts[0] ?? null,
     lastName: parts.length > 1 ? parts.slice(1).join(" ") : null,
@@ -188,6 +261,10 @@ export class AttemptLimiter {
 }
 
 export interface AuthServiceOptions {
+  /** Transactional mailer; defaults to unconfigured (honest no-send). */
+  mailer?: Mailer;
+  /** Base for email links, default https://kandl.one. */
+  appBaseUrl?: string;
   sessionTtlMs?: number;
   /** Failed logins per ip+email before lockout (default 10 / 15 min). */
   loginFailureLimit?: number;
@@ -211,10 +288,20 @@ export class AuthService {
   private readonly loginFailures: AttemptLimiter;
   private readonly loginIpLimiter: AttemptLimiter;
   private readonly registerAttempts: AttemptLimiter;
+  /** Token redemption attempts (verify/reset) per ip — same shape as login lockout. */
+  private readonly tokenAttempts: AttemptLimiter;
+  /** Outbound account mail per purpose+address: a victim address must not be mail-bombed. */
+  private readonly emailSends: AttemptLimiter;
+  private readonly mailer: Mailer;
+  private readonly appBaseUrl: string;
   private readonly scryptGate: ConcurrencySemaphore;
   private readonly maxSessionsPerUser: number;
   private readonly now: () => number;
   private dummyHashPromise: Promise<string> | null = null;
+
+  get mailerConfigured(): boolean {
+    return this.mailer.configured;
+  }
 
   constructor(
     private readonly store: SqliteStore,
@@ -237,6 +324,10 @@ export class AuthService {
       opts.registerWindowMs ?? 60 * 60 * 1000,
       this.now,
     );
+    this.tokenAttempts = new AttemptLimiter(10, 15 * 60 * 1000, this.now);
+    this.emailSends = new AttemptLimiter(3, 60 * 60 * 1000, this.now);
+    this.mailer = opts.mailer ?? new ResendMailer();
+    this.appBaseUrl = (opts.appBaseUrl?.trim() || "https://kandl.one").replace(/\/+$/, "");
     this.scryptGate = new ConcurrencySemaphore(
       opts.maxConcurrentScrypt ?? 2,
       opts.maxQueuedScrypt ?? 6,
@@ -255,14 +346,25 @@ export class AuthService {
     }
   }
 
+  /**
+   * Create an UNVERIFIED account and email a confirmation link.
+   * No session is issued: login stays blocked until the link is clicked
+   * (see file header). The response is generic — identical whether the
+   * email is new, already registered-unverified (confirmation re-sent),
+   * or already registered-verified (owner gets an "account exists"
+   * email) — so it cannot be used to enumerate accounts. The one
+   * exception is USERNAME_TAKEN: usernames are public identifiers and
+   * the user must be able to pick a free one.
+   */
   async register(input: {
     email?: unknown;
     password?: unknown;
+    username?: unknown;
     name?: unknown;
     firstName?: unknown;
     lastName?: unknown;
     ip?: string;
-  }): Promise<AuthSuccess> {
+  }): Promise<GenericEmailResult> {
     const ip = input.ip || "unknown";
     const retry = this.registerAttempts.retryAfterSec(`register:${ip}`);
     if (retry > 0) {
@@ -275,6 +377,12 @@ export class AuthService {
     const passwordError = validatePassword(input.password);
     if (passwordError) throw new AuthError(400, "INVALID_PASSWORD", passwordError);
 
+    const username = normalizeUsername(input.username);
+    if (username) {
+      const usernameError = validateUsername(username);
+      if (usernameError) throw new AuthError(400, "INVALID_USERNAME", usernameError);
+    }
+
     const name = resolveDisplayName(input);
     if (name.length > NAME_MAX_LENGTH) {
       throw new AuthError(400, "INVALID_NAME", `Name must be at most ${NAME_MAX_LENGTH} characters.`);
@@ -284,10 +392,25 @@ export class AuthService {
     // email doesn't burn the quota but account-farming does.
     this.registerAttempts.record(`register:${ip}`);
 
-    if (this.store.getUserByEmail(email)) {
-      // Standard sign-up UX (TradingView does the same): tell the user to
-      // log in instead. Rate limiting above bounds enumeration scanning.
-      throw new AuthError(409, "EMAIL_TAKEN", "An account with this email already exists. Try logging in.");
+    const existing = this.store.getUserByEmail(email);
+    if (username) {
+      const holder = this.store.getUserByUsername(username);
+      if (holder && holder.id !== existing?.id) {
+        throw new AuthError(409, "USERNAME_TAKEN", "That username is taken. Pick another.");
+      }
+    }
+
+    if (existing) {
+      // Never modify the existing account from a public register call
+      // (password/username in this request are ignored).
+      if (existing.emailVerifiedAt != null) {
+        await this.sendAccountMail(`exists:${email}`, () =>
+          this.mailer.send(accountExistsEmail(email, this.appBaseUrl)),
+        );
+      } else {
+        await this.sendConfirmation(existing);
+      }
+      return this.genericEmailResult();
     }
 
     const user: StoredUser = {
@@ -296,14 +419,217 @@ export class AuthService {
       name,
       passwordHash: await this.runScrypt(() => hashPassword(input.password as string)),
       createdAt: this.now(),
+      username: username || null,
+      emailVerifiedAt: null,
+      pendingEmail: null,
     };
     try {
       this.store.createUser(user);
     } catch {
-      // Unique-email race between the check above and the insert.
-      throw new AuthError(409, "EMAIL_TAKEN", "An account with this email already exists. Try logging in.");
+      // Unique email/username race. Stay generic for email; a username
+      // race is indistinguishable here, and the retry will surface
+      // USERNAME_TAKEN cleanly if that was the cause.
+      return this.genericEmailResult();
     }
-    return this.issueSession(user);
+    await this.sendConfirmation(user);
+    return this.genericEmailResult();
+  }
+
+  /** Confirm an email (sign-up or email-change) from the mailed link token. */
+  async verifyEmail(input: { token?: unknown; ip?: string }): Promise<{ user: PublicUser }> {
+    const record = this.redeemToken(input.token, input.ip, ["email_verify", "email_change"]);
+    const user = this.store.getUserById(record.userId);
+    if (!user) throw invalidTokenError();
+
+    if (record.purpose === "email_verify") {
+      if (user.email !== record.email) throw invalidTokenError();
+      if (user.emailVerifiedAt == null) this.store.markEmailVerified(user.id, this.now());
+    } else {
+      // email_change: promote pending -> active, unless someone else
+      // claimed the address in the meantime.
+      if (user.pendingEmail !== record.email) throw invalidTokenError();
+      const holder = this.store.getUserByEmail(record.email);
+      if (holder && holder.id !== user.id) {
+        this.store.setPendingEmail(user.id, null);
+        throw new AuthError(409, "EMAIL_UNAVAILABLE", "That email address can't be used. Pick another.");
+      }
+      this.store.applyEmailChange(user.id, record.email, this.now());
+    }
+    const fresh = this.store.getUserById(user.id)!;
+    return { user: toPublicUser(fresh) };
+  }
+
+  /** Generic: re-sends confirmation only if an unverified account exists. */
+  async resendConfirmation(input: { email?: unknown; ip?: string }): Promise<GenericEmailResult> {
+    const email = normalizeEmail(input.email);
+    if (!validateEmail(email)) {
+      const user = this.store.getUserByEmail(email);
+      if (user && user.emailVerifiedAt == null) await this.sendConfirmation(user);
+    }
+    return this.genericEmailResult();
+  }
+
+  /**
+   * Generic: sends a reset link only to a VERIFIED address (anti-spam:
+   * unconfirmed addresses get nothing beyond the confirmation email).
+   */
+  async forgotPassword(input: { email?: unknown; ip?: string }): Promise<GenericEmailResult> {
+    const email = normalizeEmail(input.email);
+    if (!validateEmail(email)) {
+      const user = this.store.getUserByEmail(email);
+      if (user && user.emailVerifiedAt != null) {
+        await this.sendAccountMail(`reset:${email}`, async () => {
+          const token = this.issueAuthToken(user.id, "password_reset", email, RESET_TOKEN_TTL_MS);
+          return this.mailer.send(
+            passwordResetEmail(email, `${this.appBaseUrl}/chart?reset=${token}`),
+          );
+        });
+      }
+    }
+    return this.genericEmailResult(false);
+  }
+
+  /** Reset via mailed token. Revokes ALL sessions + outstanding tokens. */
+  async resetPassword(input: {
+    token?: unknown;
+    newPassword?: unknown;
+    ip?: string;
+  }): Promise<{ ok: true }> {
+    const passwordError = validatePassword(input.newPassword);
+    if (passwordError) throw new AuthError(400, "INVALID_PASSWORD", passwordError);
+    const record = this.redeemToken(input.token, input.ip, ["password_reset"]);
+    const user = this.store.getUserById(record.userId);
+    if (!user || user.email !== record.email) throw invalidTokenError();
+    this.store.updatePasswordHash(user.id, await this.runScrypt(() => hashPassword(input.newPassword as string)));
+    this.store.deleteSessionsForUser(user.id);
+    this.store.deleteAuthTokensForUser(user.id);
+    return { ok: true };
+  }
+
+  /** Normal password change (session required). Revokes OTHER sessions. */
+  async changePassword(input: {
+    userId: string;
+    currentSessionToken: string;
+    currentPassword?: unknown;
+    newPassword?: unknown;
+  }): Promise<{ ok: true }> {
+    const user = this.store.getUserById(input.userId);
+    if (!user) throw new AuthError(401, "UNAUTHORIZED", "Unauthorized");
+    const failKey = `change-password:${user.id}`;
+    const retry = this.loginFailures.retryAfterSec(failKey);
+    if (retry > 0) {
+      throw new AuthError(429, "RATE_LIMITED", "Too many attempts. Please try again later.", retry);
+    }
+    const passwordError = validatePassword(input.newPassword);
+    if (passwordError) throw new AuthError(400, "INVALID_PASSWORD", passwordError);
+    const ok =
+      typeof input.currentPassword === "string" &&
+      (await this.runScrypt(() => verifyPassword(input.currentPassword as string, user.passwordHash)));
+    if (!ok) {
+      this.loginFailures.record(failKey);
+      throw new AuthError(401, "INVALID_CREDENTIALS", "Current password is incorrect.");
+    }
+    this.loginFailures.clear(failKey);
+    this.store.updatePasswordHash(user.id, await this.runScrypt(() => hashPassword(input.newPassword as string)));
+    this.store.deleteSessionsForUser(user.id, hashSessionToken(input.currentSessionToken));
+    this.store.deleteAuthTokensForUser(user.id, "password_reset");
+    return { ok: true };
+  }
+
+  /**
+   * Start an email change: password re-auth, new address parked in
+   * pending_email, confirmation mailed to the NEW address. The current
+   * email stays active (and login-able) until the link is clicked.
+   */
+  async changeEmail(input: {
+    userId: string;
+    newEmail?: unknown;
+    password?: unknown;
+  }): Promise<GenericEmailResult & { pendingEmail: string }> {
+    const user = this.store.getUserById(input.userId);
+    if (!user) throw new AuthError(401, "UNAUTHORIZED", "Unauthorized");
+    const failKey = `change-email:${user.id}`;
+    const retry = this.loginFailures.retryAfterSec(failKey);
+    if (retry > 0) {
+      throw new AuthError(429, "RATE_LIMITED", "Too many attempts. Please try again later.", retry);
+    }
+    const newEmail = normalizeEmail(input.newEmail);
+    const emailError = validateEmail(newEmail);
+    if (emailError) throw new AuthError(400, "INVALID_EMAIL", emailError);
+    if (newEmail === user.email) {
+      throw new AuthError(400, "EMAIL_UNCHANGED", "That's already your email address.");
+    }
+    const ok =
+      typeof input.password === "string" &&
+      (await this.runScrypt(() => verifyPassword(input.password as string, user.passwordHash)));
+    if (!ok) {
+      this.loginFailures.record(failKey);
+      throw new AuthError(401, "INVALID_CREDENTIALS", "Password is incorrect.");
+    }
+    this.loginFailures.clear(failKey);
+    const holder = this.store.getUserByEmail(newEmail);
+    if (holder && holder.id !== user.id) {
+      // Authenticated probe still gets no explicit "exists" signal.
+      throw new AuthError(409, "EMAIL_UNAVAILABLE", "That email address can't be used. Pick another.");
+    }
+    this.store.setPendingEmail(user.id, newEmail);
+    let sent = false;
+    await this.sendAccountMail(`email-change:${newEmail}`, async () => {
+      const token = this.issueAuthToken(user.id, "email_change", newEmail, CONFIRM_TOKEN_TTL_MS);
+      const result = await this.mailer.send(
+        emailChangeConfirmationEmail(newEmail, `${this.appBaseUrl}/chart?verify=${token}`),
+      );
+      sent = result.sent;
+      return result;
+    });
+    return {
+      ok: true,
+      emailVerificationRequired: true,
+      confirmationEmailSent: sent,
+      mailerConfigured: this.mailer.configured,
+      message: sent
+        ? "Confirmation email sent to your new address. Your current email stays active until you confirm."
+        : "Confirmation email could not be sent (mail is not configured on the hub yet). Your current email stays active.",
+      pendingEmail: newEmail,
+    };
+  }
+
+  getProfile(userId: string): PublicUser {
+    const user = this.store.getUserById(userId);
+    if (!user) throw new AuthError(401, "UNAUTHORIZED", "Unauthorized");
+    return toPublicUser(user);
+  }
+
+  updateProfile(
+    userId: string,
+    patch: { username?: unknown; name?: unknown },
+  ): PublicUser {
+    const user = this.store.getUserById(userId);
+    if (!user) throw new AuthError(401, "UNAUTHORIZED", "Unauthorized");
+    const update: { username?: string | null; name?: string } = {};
+    if (patch.username !== undefined) {
+      const username = normalizeUsername(patch.username);
+      const usernameError = validateUsername(username);
+      if (usernameError) throw new AuthError(400, "INVALID_USERNAME", usernameError);
+      const holder = this.store.getUserByUsername(username);
+      if (holder && holder.id !== user.id) {
+        throw new AuthError(409, "USERNAME_TAKEN", "That username is taken. Pick another.");
+      }
+      update.username = username;
+    }
+    if (patch.name !== undefined) {
+      const name = typeof patch.name === "string" ? patch.name.trim() : "";
+      if (name.length > NAME_MAX_LENGTH) {
+        throw new AuthError(400, "INVALID_NAME", `Name must be at most ${NAME_MAX_LENGTH} characters.`);
+      }
+      update.name = name;
+    }
+    try {
+      this.store.updateUserProfile(user.id, update);
+    } catch {
+      throw new AuthError(409, "USERNAME_TAKEN", "That username is taken. Pick another.");
+    }
+    return toPublicUser(this.store.getUserById(user.id)!);
   }
 
   async login(input: { email?: unknown; password?: unknown; ip?: string }): Promise<AuthSuccess> {
@@ -336,6 +662,15 @@ export class AuthService {
       throw new AuthError(401, "INVALID_CREDENTIALS", "Invalid email or password.");
     }
     this.loginFailures.clear(failKey);
+    if (user.emailVerifiedAt == null) {
+      // Password proven, so naming the state leaks nothing new. The
+      // account stays inert until the confirmation link is clicked.
+      throw new AuthError(
+        403,
+        "EMAIL_NOT_VERIFIED",
+        "Confirm your email address before logging in. Check your inbox, or resend the confirmation email.",
+      );
+    }
     return this.issueSession(user);
   }
 
@@ -370,6 +705,100 @@ export class AuthService {
     this.store.deleteSession(hashSessionToken(token));
   }
 
+  private genericEmailResult(verificationRequired = true): GenericEmailResult {
+    const configured = this.mailer.configured;
+    return {
+      ok: true,
+      emailVerificationRequired: verificationRequired,
+      confirmationEmailSent: configured,
+      mailerConfigured: configured,
+      message: configured
+        ? verificationRequired
+          ? "If this email can be registered, a confirmation email is on its way. Click the link to activate your account."
+          : "If an account exists for this email, a password-reset email is on its way."
+        : "Confirmation email could not be sent: mail is not configured on the hub yet. Your account is saved — use resend once mail is set up.",
+    };
+  }
+
+  /**
+   * Send account mail under the per-address cap (3/hour/purpose). When
+   * capped, silently skip: responses stay generic and a victim address
+   * can't be mail-bombed via register/resend/forgot.
+   */
+  private async sendAccountMail(
+    key: string,
+    send: () => Promise<{ sent: boolean }>,
+  ): Promise<boolean> {
+    if (this.emailSends.retryAfterSec(key) > 0) return false;
+    this.emailSends.record(key);
+    try {
+      const result = await send();
+      return result.sent;
+    } catch {
+      return false;
+    }
+  }
+
+  private async sendConfirmation(user: StoredUser): Promise<boolean> {
+    return this.sendAccountMail(`verify:${user.email}`, async () => {
+      const token = this.issueAuthToken(user.id, "email_verify", user.email, CONFIRM_TOKEN_TTL_MS);
+      return this.mailer.send(
+        confirmationEmail(user.email, `${this.appBaseUrl}/chart?verify=${token}`),
+      );
+    });
+  }
+
+  /** Issue a single-use token; older outstanding tokens for the purpose die. */
+  private issueAuthToken(
+    userId: string,
+    purpose: AuthTokenPurpose,
+    email: string,
+    ttlMs: number,
+  ): string {
+    const now = this.now();
+    this.store.deleteExpiredAuthTokens(now);
+    this.store.deleteAuthTokensForUser(userId, purpose);
+    const token = "kat_" + crypto.randomBytes(32).toString("base64url");
+    this.store.createAuthToken({
+      tokenHash: hashSessionToken(token),
+      userId,
+      purpose,
+      email,
+      createdAt: now,
+      expiresAt: now + ttlMs,
+      usedAt: null,
+    });
+    return token;
+  }
+
+  /**
+   * Validate + consume a mailed token. Rate-limited per ip like login;
+   * every failure (unknown / expired / used / wrong purpose) is the
+   * same INVALID_TOKEN so the endpoint is not a token oracle.
+   */
+  private redeemToken(
+    rawToken: unknown,
+    ip: string | undefined,
+    purposes: AuthTokenPurpose[],
+  ): { userId: string; purpose: AuthTokenPurpose; email: string } {
+    const failKey = `token:${ip || "unknown"}`;
+    const retry = this.tokenAttempts.retryAfterSec(failKey);
+    if (retry > 0) {
+      throw new AuthError(429, "RATE_LIMITED", "Too many attempts. Please try again later.", retry);
+    }
+    const fail = (): never => {
+      this.tokenAttempts.record(failKey);
+      throw invalidTokenError();
+    };
+    if (typeof rawToken !== "string" || rawToken.length < 16 || rawToken.length > 256) fail();
+    const tokenHash = hashSessionToken(rawToken as string);
+    const record = this.store.getAuthToken(tokenHash);
+    if (!record || !purposes.includes(record.purpose)) fail();
+    if (record!.usedAt != null || record!.expiresAt <= this.now()) fail();
+    if (!this.store.consumeAuthToken(tokenHash, this.now())) fail();
+    return { userId: record!.userId, purpose: record!.purpose, email: record!.email };
+  }
+
   private issueSession(user: StoredUser): AuthSuccess {
     const now = this.now();
     this.store.deleteExpiredSessions(now);
@@ -399,4 +828,12 @@ function resolveDisplayName(input: { name?: unknown; firstName?: unknown; lastNa
   const first = typeof input.firstName === "string" ? input.firstName.trim() : "";
   const last = typeof input.lastName === "string" ? input.lastName.trim() : "";
   return [first, last].filter(Boolean).join(" ");
+}
+
+function invalidTokenError(): AuthError {
+  return new AuthError(
+    400,
+    "INVALID_TOKEN",
+    "This link is invalid, expired, or already used. Request a new one.",
+  );
 }

@@ -9,8 +9,10 @@ import {
   useState,
   type ReactNode,
 } from "react";
+import { toast } from "../services/toast.ts";
 import { AuthDialog } from "./AuthDialog.tsx";
-import type { AuthUser } from "./authClient.ts";
+import { authClient, type AuthUser } from "./authClient.ts";
+import { OPEN_PROFILE_EVENT, ProfileDialog } from "./ProfileDialog.tsx";
 import { isAuthedStatus, useKandlAuthStore, type AuthStatus } from "./authStore.ts";
 import type { AuthMode } from "./validation.ts";
 
@@ -52,6 +54,7 @@ const AuthGateContext = createContext<AuthGate | null>(null);
 interface DialogState {
   mode: AuthMode;
   reason?: string;
+  resetToken?: string;
 }
 
 export function AuthGateProvider({
@@ -71,11 +74,16 @@ export function AuthGateProvider({
   // Landing CTA deep link: /chart?auth=signup (or login) opens the dialog.
   const [dialog, setDialog] = useState<DialogState | null>(() => {
     if (typeof window === "undefined") return null;
-    const auth = new URLSearchParams(window.location.search).get("auth");
+    const params = new URLSearchParams(window.location.search);
+    const reset = params.get("reset");
+    if (reset) return { mode: "reset", resetToken: reset };
+    const auth = params.get("auth");
     if (auth !== "signup" && auth !== "login") return null;
     if (isAuthedStatus(useKandlAuthStore.getState().status)) return null;
     return { mode: auth };
   });
+  const [profileOpen, setProfileOpen] = useState(false);
+  const [bannerDismissed, setBannerDismissed] = useState(false);
   const pendingRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
@@ -117,17 +125,44 @@ export function AuthGateProvider({
     [enabled],
   );
 
-  // Strip ?auth= from the URL once consumed (dialog state seeded above).
+  // Consume ?auth= / ?reset= / ?verify= deep links, then strip them so
+  // tokens never linger in the URL bar or get shared by copy-paste.
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
-    if (!params.has("auth")) return;
+    const verifyToken = params.get("verify");
+    if (!params.has("auth") && !params.has("reset") && !verifyToken) return;
     params.delete("auth");
+    params.delete("reset");
+    params.delete("verify");
     const qs = params.toString();
     window.history.replaceState(
       null,
       "",
       `${window.location.pathname}${qs ? `?${qs}` : ""}${window.location.hash}`,
     );
+    if (verifyToken) {
+      void authClient
+        .verifyEmail(verifyToken)
+        .then(async (res) => {
+          if (res.user) useKandlAuthStore.getState().applyUser(res.user);
+          else await useKandlAuthStore.getState().restore();
+          toast.success("Email verified", "Your Kandl account email is confirmed.");
+        })
+        .catch(() => {
+          toast.error(
+            "Verification failed",
+            "That confirmation link is invalid or expired. Resend it from your profile.",
+          );
+        });
+    }
+  }, []);
+
+  useEffect(() => {
+    const onOpenProfile = () => {
+      if (useKandlAuthStore.getState().status === "authenticated") setProfileOpen(true);
+    };
+    window.addEventListener(OPEN_PROFILE_EVENT, onOpenProfile);
+    return () => window.removeEventListener(OPEN_PROFILE_EVENT, onOpenProfile);
   }, []);
 
   useEffect(() => {
@@ -171,9 +206,36 @@ export function AuthGateProvider({
         open={dialog !== null}
         initialMode={dialog?.mode ?? "signup"}
         reason={dialog?.reason}
+        resetToken={dialog?.resetToken}
         onClose={handleClose}
         onAuthenticated={handleAuthenticated}
       />
+      <ProfileDialog open={profileOpen} onClose={() => setProfileOpen(false)} />
+      {status === "authenticated" && user && user.emailVerified === false && !bannerDismissed && (
+        <div
+          role="status"
+          className="fixed bottom-4 left-4 z-[100] flex max-w-sm items-center gap-3 rounded-lg border border-border bg-card px-3.5 py-2.5 text-sm text-card-foreground shadow-xl"
+        >
+          <p className="text-muted-foreground">
+            Confirm your email to secure your account.{" "}
+            <button
+              type="button"
+              onClick={() => setProfileOpen(true)}
+              className="font-medium text-foreground underline underline-offset-2 hover:no-underline"
+            >
+              Open profile
+            </button>
+          </p>
+          <button
+            type="button"
+            aria-label="Dismiss"
+            onClick={() => setBannerDismissed(true)}
+            className="shrink-0 rounded p-1 text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+          >
+            ×
+          </button>
+        </div>
+      )}
     </AuthGateContext.Provider>
   );
 }

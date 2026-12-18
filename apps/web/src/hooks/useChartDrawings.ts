@@ -19,6 +19,16 @@ function sortByZ(list: DrawingLine[]): DrawingLine[] {
 
 const NO_DRAWINGS: DrawingLine[] = [];
 
+/**
+ * Split-screen: several panes can show the same symbol, each with its
+ * own hook instance. Mutations broadcast the new list so every pane of
+ * that symbol re-renders the same drawings immediately (TradingView
+ * "sync drawings in layout"). The list travels in the event because the
+ * server save is async — refetching would race it.
+ */
+export const DRAWINGS_CHANGED_EVENT = "kandl-drawings-changed";
+let drawingsInstanceSeq = 0;
+
 export function useChartDrawings(symbol: string, timeframe: string) {
   // State is tagged with the symbol it belongs to. Switching symbols therefore
   // needs no reset: drawings loaded for the previous symbol simply stop
@@ -38,6 +48,33 @@ export function useChartDrawings(symbol: string, timeframe: string) {
   // (needed to capture `before` snapshots for undo without stale closures).
   // Only ever touched from event handlers and async callbacks, never render.
   const drawingsRef = useRef<DrawingLine[]>([]);
+  const instanceIdRef = useRef(++drawingsInstanceSeq);
+  const broadcastDrawings = useCallback(
+    (list: DrawingLine[]) => {
+      if (typeof window === "undefined") return;
+      window.dispatchEvent(
+        new CustomEvent(DRAWINGS_CHANGED_EVENT, {
+          detail: { symbol, list, source: instanceIdRef.current },
+        }),
+      );
+    },
+    [symbol],
+  );
+  // Receive other panes' mutations for the same symbol. No history
+  // entry: undo stays owned by the pane that made the edit.
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onChanged = (ev: Event) => {
+      const detail = (
+        ev as CustomEvent<{ symbol: string; list: DrawingLine[]; source: number }>
+      ).detail;
+      if (!detail || detail.symbol !== symbol || detail.source === instanceIdRef.current) return;
+      drawingsRef.current = detail.list;
+      setLoaded({ symbol, list: detail.list });
+    };
+    window.addEventListener(DRAWINGS_CHANGED_EVENT, onChanged);
+    return () => window.removeEventListener(DRAWINGS_CHANGED_EVENT, onChanged);
+  }, [symbol]);
   const undoStackRef = useRef<HistoryOp[]>([]);
   const redoStackRef = useRef<HistoryOp[]>([]);
 
@@ -86,21 +123,24 @@ export function useChartDrawings(symbol: string, timeframe: string) {
   const applyAdd = useCallback((d: DrawingLine) => {
     drawingsRef.current = sortByZ([...drawingsRef.current, d]);
     setDrawings(drawingsRef.current);
+    broadcastDrawings(drawingsRef.current);
     api.chartDrawings.save(symbol, timeframe, d).catch(() => {});
-  }, [setDrawings, symbol, timeframe]);
+  }, [setDrawings, symbol, timeframe, broadcastDrawings]);
 
   // The drawings POST endpoint upserts by drawingId, so edits reuse save().
   const applyUpdate = useCallback((d: DrawingLine) => {
     drawingsRef.current = sortByZ(drawingsRef.current.map((x) => (x.id === d.id ? d : x)));
     setDrawings(drawingsRef.current);
+    broadcastDrawings(drawingsRef.current);
     api.chartDrawings.save(symbol, timeframe, d).catch(() => {});
-  }, [setDrawings, symbol, timeframe]);
+  }, [setDrawings, symbol, timeframe, broadcastDrawings]);
 
   const applyRemove = useCallback((id: string) => {
     drawingsRef.current = drawingsRef.current.filter((x) => x.id !== id);
     setDrawings(drawingsRef.current);
+    broadcastDrawings(drawingsRef.current);
     api.chartDrawings.remove(id).catch(() => {});
-  }, [setDrawings]);
+  }, [setDrawings, broadcastDrawings]);
 
   const pushHistory = useCallback((op: HistoryOp) => {
     undoStackRef.current.push(op);
@@ -142,8 +182,9 @@ export function useChartDrawings(symbol: string, timeframe: string) {
     }
     drawingsRef.current = [];
     setDrawings([]);
+    broadcastDrawings([]);
     api.chartDrawings.clear(symbol).catch(() => {});
-  }, [pushHistory, setDrawings, symbol]);
+  }, [pushHistory, setDrawings, symbol, broadcastDrawings]);
 
   // ── Undo / redo ──
 

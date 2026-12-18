@@ -330,6 +330,35 @@ export interface ChartPanelProps {
   onToggleIndicator?: (type: IndicatorType) => void;
   /** Opens the rich Create Alert dialog prefilled with `price`. */
   onOpenCreateAlert?: (price?: number) => void;
+  /**
+   * Split-screen: the active pane owns the drawing rail, favorites
+   * toolbar, global hotkey commands (snapshot/settings/reset/object
+   * tree) and alert beeps. Inactive panes are quiet viewports.
+   * Defaults to true so single-chart compositions are unchanged.
+   */
+  isActivePane?: boolean;
+  /** Kandl badge + TradingView attribution; shown once per layout. */
+  showBranding?: boolean;
+  /** Crosshair-sync emit: hovered bar time (unix sec) or null on leave. */
+  onCrosshairTime?: (timeSec: number | null) => void;
+  /** Time-sync emit: visible date range while this pane is the source. */
+  onVisibleTimeRange?: (range: { from: number; to: number }) => void;
+  /** True while the pointer is over this pane (time-sync source gate). */
+  isSyncSource?: boolean;
+  /**
+   * Line-cross alert toast/beep for this pane. Split-screen enables it
+   * on the first pane per symbol only, so one crossing beeps once.
+   * Defaults to isActivePane.
+   */
+  enableLineAlerts?: boolean;
+  /** Register imperative sync handle (crosshair / time range receivers). */
+  registerSyncHandle?: (handle: PaneSyncHandle | null) => void;
+}
+
+/** Imperative receivers for split-screen crosshair/time sync. */
+export interface PaneSyncHandle {
+  setCrosshair: (timeSec: number | null) => void;
+  setVisibleTimeRange: (from: number, to: number) => void;
 }
 
 // ── Chart plugin overlays ─────────────────────────────────────────────────────
@@ -1306,7 +1335,7 @@ function ObjectTreeOverlay({
         title="Object tree (drawings & indicators)"
         onClick={onToggle}
         className={cn(
-          "absolute bottom-7 left-[106px] z-10 p-1.5 rounded-md border border-border bg-card/90 shadow",
+          "absolute bottom-7 left-[106px] max-sm:left-14 z-10 p-1.5 rounded-md border border-border bg-card/90 shadow",
           open ? "text-primary" : "text-muted-foreground hover:text-foreground",
         )}
       >
@@ -1378,6 +1407,13 @@ export function ChartPanel({
   hasTrading = true,
   onToggleIndicator,
   onOpenCreateAlert,
+  isActivePane = true,
+  showBranding = true,
+  onCrosshairTime,
+  onVisibleTimeRange,
+  isSyncSource = false,
+  enableLineAlerts,
+  registerSyncHandle,
 }: ChartPanelProps) {
   const queryClient = useQueryClient();
   const lastGapRefetchAtRef = useRef<number>(0);
@@ -1444,6 +1480,61 @@ export function ChartPanel({
   // re-bind against the live chart — without it they'd capture null refs on
   // mount (the create-effect runs after them) and never attach.
   const [chartEpoch, setChartEpoch] = useState(0);
+
+  // ── Split-screen sync (crosshair / time) ──
+  // Callbacks go through refs so the chart-create effect never re-runs
+  // for sync wiring. Applying a remote crosshair/range suppresses our
+  // own emit briefly so panes can't echo each other into a loop.
+  const onCrosshairTimeRef = useRef(onCrosshairTime);
+  const onVisibleTimeRangeRef = useRef(onVisibleTimeRange);
+  const isSyncSourceRef = useRef(isSyncSource);
+  const suppressSyncEmitUntilRef = useRef(0);
+  useEffect(() => {
+    onCrosshairTimeRef.current = onCrosshairTime;
+    onVisibleTimeRangeRef.current = onVisibleTimeRange;
+    isSyncSourceRef.current = isSyncSource;
+  }, [onCrosshairTime, onVisibleTimeRange, isSyncSource]);
+  useEffect(() => {
+    if (!registerSyncHandle) return;
+    registerSyncHandle({
+      setCrosshair: (timeSec) => {
+        const chart = chartRef.current;
+        const series = candleSeriesRef.current;
+        if (!chart || !series) return;
+        suppressSyncEmitUntilRef.current = Date.now() + 120;
+        if (timeSec == null) {
+          chart.clearCrosshairPosition();
+          return;
+        }
+        // Price anchor: close of the bar at/just before the synced time,
+        // so the horizontal line sits on this pane's own candle.
+        const data = series.data() as CandlestickData<Time>[];
+        let price: number | null = null;
+        for (let i = data.length - 1; i >= 0; i--) {
+          if ((data[i]!.time as number) <= timeSec) {
+            price = data[i]!.close;
+            break;
+          }
+        }
+        if (price == null) {
+          chart.clearCrosshairPosition();
+          return;
+        }
+        chart.setCrosshairPosition(price, timeSec as Time, series);
+      },
+      setVisibleTimeRange: (from, to) => {
+        const chart = chartRef.current;
+        if (!chart) return;
+        suppressSyncEmitUntilRef.current = Date.now() + 250;
+        try {
+          chart.timeScale().setVisibleRange({ from: from as Time, to: to as Time });
+        } catch {
+          /* range outside loaded data on this timeframe: ignore */
+        }
+      },
+    });
+    return () => registerSyncHandle(null);
+  }, [registerSyncHandle, chartEpoch]);
 
   // OHLCV legend state
   const [legend, setLegend] = useState<OhlcvLegend | null>(null);
@@ -2162,6 +2253,7 @@ export function ChartPanel({
 
   // Global toolbar / hotkey command bridge (snapshot, settings, reset view, object tree)
   useEffect(() => {
+    if (!isActivePane) return;
     const captureMeta = () => ({
       symbol: selectedSymbol,
       timeframe,
@@ -2214,7 +2306,7 @@ export function ChartPanel({
       window.removeEventListener("kandl:reset-view", onReset);
       window.removeEventListener("kandl:open-object-tree", onOpenObjTree);
     };
-  }, [selectedSymbol, timeframe, tick, effectiveDigits, isDark, handleResetView, openChartSettings]);
+  }, [isActivePane, selectedSymbol, timeframe, tick, effectiveDigits, isDark, handleResetView, openChartSettings]);
 
   // ── Replay trade event markers ─────────────────────────────
   useEffect(() => {
@@ -2277,7 +2369,10 @@ export function ChartPanel({
 
     const chart = createChart(containerRef.current, {
       layout: {
-        attributionLogo: true,
+        // Licence: attribution via the small TradingView link beside the
+        // Kandl badge below (NOTICE allows link instead of the logo, which
+        // rendered oversized and crushed our own branding on phone).
+        attributionLogo: false,
         background: { type: ColorType.Solid, color: initColors.background },
         textColor: initColors.text,
         fontFamily: "-apple-system, BlinkMacSystemFont, 'Trebuchet MS', Roboto, Ubuntu, sans-serif",
@@ -2403,6 +2498,10 @@ export function ChartPanel({
 
     // Subscribe to crosshair move for OHLCV legend + live indicator values + right price-axis "+" button
     chart.subscribeCrosshairMove((param) => {
+      if (Date.now() >= suppressSyncEmitUntilRef.current) {
+        const t = typeof param?.time === "number" ? param.time : null;
+        onCrosshairTimeRef.current?.(t);
+      }
       if (!axisMenuOpenRef.current && !axisHoverRef.current) {
         if (param?.point && Number.isFinite(param.point.y) && param.point.y > 10) {
           const p = candleSeries.coordinateToPrice(param.point.y);
@@ -2507,6 +2606,17 @@ export function ChartPanel({
       },
     );
     chart.timeScale().subscribeVisibleLogicalRangeChange(handleRangeChange);
+    // Time-sync emit: only while this pane is the hovered source, so
+    // programmatic range changes in receiver panes never fight back.
+    const handleTimeSyncRange = () => {
+      if (!isSyncSourceRef.current) return;
+      if (Date.now() < suppressSyncEmitUntilRef.current) return;
+      const range = chart.timeScale().getVisibleRange();
+      if (range && typeof range.from === "number" && typeof range.to === "number") {
+        onVisibleTimeRangeRef.current?.({ from: range.from, to: range.to });
+      }
+    };
+    chart.timeScale().subscribeVisibleTimeRangeChange(handleTimeSyncRange);
 
     // Signal listener-binding hooks that a live chart instance now exists.
     setChartEpoch((e) => e + 1);
@@ -2514,6 +2624,7 @@ export function ChartPanel({
     return () => {
       historyLoadCancelled = true;
       chart.timeScale().unsubscribeVisibleLogicalRangeChange(handleRangeChange);
+      chart.timeScale().unsubscribeVisibleTimeRangeChange(handleTimeSyncRange);
       ro.disconnect();
       drawingManager.destroy();
       drawingManagerRef.current = null;
@@ -2706,7 +2817,10 @@ export function ChartPanel({
 
     chartRef.current?.applyOptions({
       layout: {
-        attributionLogo: true,
+        // Licence: attribution via the small TradingView link beside the
+        // Kandl badge below (NOTICE allows link instead of the logo, which
+        // rendered oversized and crushed our own branding on phone).
+        attributionLogo: false,
         background: bgOpt,
         textColor: colors.text,
         fontSize: chartPrefs.scaleFontSize,
@@ -2934,7 +3048,7 @@ export function ChartPanel({
   const alertMidRef = useRef<number | null>(null);
   const alertFiredRef = useRef<Map<string, number>>(new Map());
   useEffect(() => {
-    if (!tick) return;
+    if (!tick || !(enableLineAlerts ?? isActivePane)) return;
     const mid = (tick.bid + tick.ask) / 2;
     const prev = alertMidRef.current;
     alertMidRef.current = mid;
@@ -2952,7 +3066,7 @@ export function ChartPanel({
         playAlertBeep(chartPrefsRef.current.alertSoundType);
       }
     }
-  }, [tick, selectedSymbol, effectiveDigits]);
+  }, [tick, selectedSymbol, effectiveDigits, enableLineAlerts, isActivePane]);
 
   // ── Staleness watchdog ────────────────────────────────────────
   // Guards against the case where CandleUpdates stop arriving entirely
@@ -3348,10 +3462,29 @@ export function ChartPanel({
         }}
       />
 
-      {/* Custom Kandl emblem in bottom-left (replaces TradingView canvas watermark) */}
-      <div className="absolute bottom-7 left-3 z-10 pointer-events-none">
-        <KandlCanvasBadge isDark={isDark} />
-      </div>
+      {/* Bottom-left belongs to Kandl branding (once per layout). */}
+      {showBranding && (
+        <div className="absolute bottom-8 left-3 z-10 pointer-events-none">
+          <KandlCanvasBadge isDark={isDark} />
+        </div>
+      )}
+      {/* Licence-required TradingView attribution: small, bottom-right,
+          clear of the quick-scale bar and price axis. */}
+      {showBranding && (
+      <a
+        href="https://www.tradingview.com/"
+        target="_blank"
+        rel="noreferrer"
+        title="Charting library by TradingView"
+        className={
+          isDark
+            ? "absolute bottom-1 right-[92px] z-10 text-[9px] leading-none text-white/30 hover:text-white/55"
+            : "absolute bottom-1 right-[92px] z-10 text-[9px] leading-none text-slate-900/30 hover:text-slate-900/55"
+        }
+      >
+        Charting by TradingView
+      </a>
+      )}
 
       {/* TradingView-style bottom-right quick scale bar (Log / % / Auto / Live) */}
       <ChartQuickScaleBar
@@ -3416,7 +3549,7 @@ export function ChartPanel({
       )}
 
       {/* Draggable Floating Favorites Drawing Toolbar (TradingView starred tools) */}
-      {chartPrefs.showFavoritesToolbar && chartPrefs.favoriteDrawingTools.length > 0 && (
+      {isActivePane && chartPrefs.showFavoritesToolbar && chartPrefs.favoriteDrawingTools.length > 0 && (
         <FavoritesDrawingToolbar
           favoriteTools={chartPrefs.favoriteDrawingTools}
           activeTool={drawingTool}
@@ -3432,6 +3565,7 @@ export function ChartPanel({
 
       {/* Left tool rail — docked to the chart edge, vertically centred, exactly
           where TradingView puts it. Collapse state persists in chartPrefs.showDrawingRail. */}
+      {isActivePane && (
       <DrawingToolRail
         drawingTool={drawingTool}
         onDrawingTool={(t) => onDrawingToolSelect?.(t)}
@@ -3469,6 +3603,7 @@ export function ChartPanel({
           updateChartPreferences({ showDrawingRail: !chartPrefs.showDrawingRail })
         }
       />
+      )}
       </div>
       <ChartBottomRangeBar prefs={chartPrefs} onSelectRange={handleSelectDateRange} />
     </div>

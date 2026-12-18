@@ -232,7 +232,7 @@ describe("public watch vs hard-gated server enforcement", () => {
   });
 
   it("queues excess anonymous WS viewers with 4008 while reserving priority slots for signed-in tickets", async () => {
-    const { base, port, stop } = await startServer({
+    const { base, port, store, stop } = await startServer({
       maxTotalWs: 4,
       maxAnonWs: 1,
       maxAnonWsPerIp: 2,
@@ -275,7 +275,17 @@ describe("public watch vs hard-gated server enforcement", () => {
     expect(queued.msg.type).toBe("server_at_capacity");
 
     // Signed-in user exchanges bearer token for one-time WS ticket and gets priority slot!
-    const reg = (await fetch(`${base}/api/auth/register`, {
+    await fetch(`${base}/api/auth/register`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email: "vip@example.com", password: "password-123" }),
+    });
+    // Register issues no session until email is confirmed; seed verification
+    // directly (mailer token flow is covered in auth.test.ts), then log in.
+    const vip = store.getUserByEmail("vip@example.com");
+    expect(vip).toBeTruthy();
+    store.markEmailVerified(vip!.id, Date.now());
+    const reg = (await fetch(`${base}/api/auth/login`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ email: "vip@example.com", password: "password-123" }),

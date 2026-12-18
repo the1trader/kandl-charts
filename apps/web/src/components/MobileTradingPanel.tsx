@@ -113,12 +113,12 @@ export function MobileTradingPanel({
 
   return (
     <div
-      className="md:hidden flex flex-col bg-slate-900 border-t border-slate-700 safe-area-bottom"
+      className="md:hidden flex flex-col bg-card border-t border-border safe-area-bottom"
       onTouchStart={handleTouchStart}
       onTouchEnd={handleTouchEnd}
     >
       {/* Tab bar */}
-      <div className="flex border-b border-slate-700">
+      <div className="flex border-b border-border">
         {[
           { key: "order" as const, label: "Order" },
           { key: "positions" as const, label: `Positions (${positions.length})` },
@@ -130,8 +130,8 @@ export function MobileTradingPanel({
             className={cn(
               "flex-1 py-3 text-xs font-semibold uppercase tracking-wider transition",
               activeTab === tab.key
-                ? "text-violet-400 border-b-2 border-violet-500"
-                : "text-slate-500",
+                ? "text-foreground border-b-2 border-foreground"
+                : "text-muted-foreground",
             )}
           >
             {tab.label}
@@ -144,8 +144,8 @@ export function MobileTradingPanel({
         <div className="p-3 space-y-3">
           {/* Symbol + Spread */}
           <div className="flex items-center justify-between">
-            <span className="text-sm font-bold text-white">{symbol}</span>
-            <span className="text-xs text-slate-500">
+            <span className="text-sm font-bold text-foreground">{symbol}</span>
+            <span className="text-xs text-muted-foreground">
               Spread: <span className="text-amber-400">{spread.toFixed(1)} pts</span>
             </span>
           </div>
@@ -158,7 +158,7 @@ export function MobileTradingPanel({
                 onClick={() => setOrderType(t)}
                 className={cn(
                   "flex-1 py-2 rounded-lg text-xs font-medium transition",
-                  orderType === t ? "bg-violet-600 text-white" : "bg-slate-800 text-slate-400",
+                  orderType === t ? "bg-foreground text-background" : "bg-secondary text-muted-foreground",
                 )}
               >
                 {t}
@@ -169,7 +169,7 @@ export function MobileTradingPanel({
           {/* Limit/Stop price input */}
           {orderType !== "MARKET" && (
             <div>
-              <label className="text-xs text-slate-400 mb-1 block">
+              <label className="text-xs text-muted-foreground mb-1 block">
                 {orderType === "LIMIT" ? "Limit Price" : "Stop Price"}
               </label>
               <input
@@ -178,15 +178,15 @@ export function MobileTradingPanel({
                 value={limitPrice}
                 onChange={(e) => setLimitPrice(e.target.value)}
                 placeholder={bid.toFixed(5)}
-                className="w-full px-3 py-2.5 bg-slate-800 border border-slate-600 rounded-lg text-white text-sm font-mono text-center focus:ring-2 focus:ring-violet-500"
+                className="w-full px-3 py-2.5 bg-background border border-border rounded-lg text-foreground text-sm font-mono text-center focus:ring-2 focus:ring-primary/40"
               />
             </div>
           )}
 
           {/* Lot size presets */}
           <div>
-            <label className="text-xs text-slate-400 mb-1.5 block">
-              Lot Size: <span className="text-white font-mono">{quantity}</span>
+            <label className="text-xs text-muted-foreground mb-1.5 block">
+              Lot Size: <span className="text-foreground font-mono">{quantity}</span>
             </label>
             <div className="grid grid-cols-3 min-[400px]:grid-cols-6 gap-1.5">
               {LOT_PRESETS.map((lot) => (
@@ -196,8 +196,8 @@ export function MobileTradingPanel({
                   className={cn(
                     "py-2.5 rounded-lg text-xs font-mono font-medium transition active:scale-95",
                     quantity === lot
-                      ? "bg-violet-600 text-white ring-1 ring-violet-400"
-                      : "bg-slate-800 text-slate-300",
+                      ? "bg-foreground text-background ring-1 ring-border"
+                      : "bg-secondary text-foreground/80",
                   )}
                 >
                   {lot}
@@ -211,14 +211,14 @@ export function MobileTradingPanel({
               min="0.01"
               value={quantity}
               onChange={(e) => setQuantity(Number(e.target.value) || 0.01)}
-              className="w-full mt-2 px-3 py-2 bg-slate-800 border border-slate-600 rounded-lg text-white text-sm font-mono text-center focus:ring-2 focus:ring-violet-500"
+              className="w-full mt-2 px-3 py-2 bg-background border border-border rounded-lg text-foreground text-sm font-mono text-center focus:ring-2 focus:ring-primary/40"
             />
           </div>
 
           {/* Advanced (SL/TP) toggle */}
           <button
             onClick={() => setShowAdvanced(!showAdvanced)}
-            className="w-full text-xs text-slate-500 hover:text-slate-300 py-1 transition"
+            className="w-full text-xs text-muted-foreground hover:text-foreground/80 py-1 transition"
           >
             {showAdvanced ? "▾ Hide SL/TP" : "▸ Set Stop Loss / Take Profit"}
           </button>
@@ -233,7 +233,7 @@ export function MobileTradingPanel({
                   value={stopLoss}
                   onChange={(e) => setStopLoss(e.target.value)}
                   placeholder="Optional"
-                  className="w-full px-2 py-2 bg-slate-800 border border-red-500/30 rounded-lg text-white text-xs font-mono text-center focus:ring-2 focus:ring-red-500"
+                  className="w-full px-2 py-2 bg-secondary border border-red-500/30 rounded-lg text-foreground text-xs font-mono text-center focus:ring-2 focus:ring-red-500"
                 />
               </div>
               <div>
@@ -244,7 +244,7 @@ export function MobileTradingPanel({
                   value={takeProfit}
                   onChange={(e) => setTakeProfit(e.target.value)}
                   placeholder="Optional"
-                  className="w-full px-2 py-2 bg-slate-800 border border-emerald-500/30 rounded-lg text-white text-xs font-mono text-center focus:ring-2 focus:ring-emerald-500"
+                  className="w-full px-2 py-2 bg-secondary border border-emerald-500/30 rounded-lg text-foreground text-xs font-mono text-center focus:ring-2 focus:ring-emerald-500"
                 />
               </div>
             </div>
@@ -254,14 +254,14 @@ export function MobileTradingPanel({
           <div className="grid grid-cols-2 gap-2">
             <button
               onClick={() => handleOrder("SELL")}
-              className="py-4 rounded-xl bg-red-600 hover:bg-red-500 active:bg-red-700 active:scale-[0.98] text-white font-bold transition-all"
+              className="py-4 rounded-xl bg-red-600 hover:bg-red-500 active:bg-red-700 active:scale-[0.98] text-foreground font-bold transition-all"
             >
               <div className="text-lg">SELL</div>
               <div className="text-xs font-mono opacity-80">{bid.toFixed(5)}</div>
             </button>
             <button
               onClick={() => handleOrder("BUY")}
-              className="py-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:bg-emerald-700 active:scale-[0.98] text-white font-bold transition-all"
+              className="py-4 rounded-xl bg-emerald-600 hover:bg-emerald-500 active:bg-emerald-700 active:scale-[0.98] text-foreground font-bold transition-all"
             >
               <div className="text-lg">BUY</div>
               <div className="text-xs font-mono opacity-80">{ask.toFixed(5)}</div>
@@ -269,7 +269,7 @@ export function MobileTradingPanel({
           </div>
 
           {/* Account info */}
-          <div className="flex justify-between text-xs text-slate-500 pt-1">
+          <div className="flex justify-between text-xs text-muted-foreground pt-1">
             <span>
               Balance: ${accountBalance.toLocaleString(undefined, { maximumFractionDigits: 2 })}
             </span>
@@ -282,12 +282,12 @@ export function MobileTradingPanel({
       {activeTab === "positions" && (
         <div className="p-3 space-y-2 max-h-[50vh] overflow-y-auto">
           {positions.length === 0 ? (
-            <div className="text-center py-8 text-slate-500 text-sm">No open positions</div>
+            <div className="text-center py-8 text-muted-foreground text-sm">No open positions</div>
           ) : (
             <>
               {/* Total P&L bar */}
-              <div className="flex items-center justify-between bg-slate-800/60 rounded-lg p-2.5">
-                <span className="text-xs text-slate-400">
+              <div className="flex items-center justify-between bg-secondary/60 rounded-lg p-2.5">
+                <span className="text-xs text-muted-foreground">
                   Total P&L ({positions.length} positions)
                 </span>
                 <span
@@ -309,7 +309,7 @@ export function MobileTradingPanel({
                 return (
                   <div
                     key={pos.id}
-                    className="bg-slate-800/40 border border-slate-700 rounded-xl p-3"
+                    className="bg-secondary/40 border border-border rounded-xl p-3"
                   >
                     <div className="flex items-center justify-between mb-1">
                       <div className="flex items-center gap-2">
@@ -323,8 +323,8 @@ export function MobileTradingPanel({
                         >
                           {posSide}
                         </span>
-                        <span className="text-sm font-medium text-white">{posSymbol}</span>
-                        <span className="text-xs text-slate-500">
+                        <span className="text-sm font-medium text-foreground">{posSymbol}</span>
+                        <span className="text-xs text-muted-foreground">
                           {formatQty(pos.quantity ?? 0)}
                         </span>
                       </div>
@@ -338,7 +338,7 @@ export function MobileTradingPanel({
                       </span>
                     </div>
                     <div className="flex items-center justify-between">
-                      <span className="text-xs text-slate-500 font-mono">
+                      <span className="text-xs text-muted-foreground font-mono">
                         Entry: {pos.entryPrice?.toFixed(5) ?? "—"}
                       </span>
                       {onClosePosition && (
@@ -348,8 +348,8 @@ export function MobileTradingPanel({
                           className={cn(
                             "px-3 py-1.5 rounded-lg text-xs font-medium transition active:scale-95",
                             closingPositionId === pos.id
-                              ? "bg-slate-700/50 text-slate-500 cursor-not-allowed"
-                              : "bg-slate-700 hover:bg-red-600/40 active:bg-red-600/60 text-slate-300 hover:text-white",
+                              ? "bg-secondary/50 text-muted-foreground cursor-not-allowed"
+                              : "bg-secondary hover:bg-red-600/40 active:bg-red-600/60 text-foreground/80 hover:text-foreground",
                           )}
                         >
                           {closingPositionId === pos.id ? "Closing…" : "Close"}
@@ -368,7 +368,7 @@ export function MobileTradingPanel({
                   className={cn(
                     "w-full py-3 rounded-xl text-sm font-semibold transition active:scale-[0.98]",
                     closingAll
-                      ? "bg-slate-700/30 text-slate-500 cursor-not-allowed"
+                      ? "bg-secondary/30 text-muted-foreground cursor-not-allowed"
                       : "bg-red-600/20 hover:bg-red-600/30 active:bg-red-600/40 text-red-400",
                   )}
                 >
@@ -405,30 +405,30 @@ export function MobileAccountBar({
   pnl: number;
 }) {
   return (
-    <div className="md:hidden flex items-center gap-2 px-2 py-1 bg-slate-800/80 border-b border-slate-700 overflow-x-auto no-scrollbar">
+    <div className="md:hidden flex items-center gap-2 px-2 py-1 bg-secondary/80 border-b border-border overflow-x-auto no-scrollbar">
       <div className="shrink-0">
-        <div className="text-[9px] text-slate-500 uppercase">Bal</div>
-        <div className="text-[11px] font-mono font-bold text-white">
+        <div className="text-[9px] text-muted-foreground uppercase">Bal</div>
+        <div className="text-[11px] font-mono font-bold text-foreground">
           ${balance.toLocaleString(undefined, { maximumFractionDigits: 0 })}
         </div>
       </div>
-      <div className="w-px h-5 bg-slate-700 shrink-0" />
+      <div className="w-px h-5 bg-secondary shrink-0" />
       <div className="shrink-0">
-        <div className="text-[9px] text-slate-500 uppercase">Equity</div>
-        <div className="text-[11px] font-mono font-bold text-white">
+        <div className="text-[9px] text-muted-foreground uppercase">Equity</div>
+        <div className="text-[11px] font-mono font-bold text-foreground">
           ${equity.toLocaleString(undefined, { maximumFractionDigits: 0 })}
         </div>
       </div>
-      <div className="w-px h-5 bg-slate-700 shrink-0" />
+      <div className="w-px h-5 bg-secondary shrink-0" />
       <div className="shrink-0">
-        <div className="text-[9px] text-slate-500 uppercase">Margin</div>
-        <div className="text-[11px] font-mono font-bold text-slate-300">
+        <div className="text-[9px] text-muted-foreground uppercase">Margin</div>
+        <div className="text-[11px] font-mono font-bold text-foreground/80">
           ${margin.toLocaleString(undefined, { maximumFractionDigits: 0 })}
         </div>
       </div>
-      <div className="w-px h-5 bg-slate-700 shrink-0" />
+      <div className="w-px h-5 bg-secondary shrink-0" />
       <div className="shrink-0">
-        <div className="text-[9px] text-slate-500 uppercase">P&L</div>
+        <div className="text-[9px] text-muted-foreground uppercase">P&L</div>
         <div
           className={cn(
             "text-[11px] font-mono font-bold",
@@ -464,8 +464,8 @@ export function MobileSymbolSelector({
             className={cn(
               "shrink-0 px-3 py-2 rounded-xl text-xs transition active:scale-95",
               selected === s.symbol
-                ? "bg-violet-600 text-white ring-1 ring-violet-400"
-                : "bg-slate-800 text-slate-300 border border-slate-700",
+                ? "bg-foreground text-background ring-1 ring-border"
+                : "bg-secondary text-foreground/80 border border-border",
             )}
           >
             <div className="font-semibold">{s.symbol}</div>

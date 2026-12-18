@@ -25,6 +25,7 @@ import {
   type FanoutBus,
   type FeedSource,
 } from "./services/fanoutBus.ts";
+import { createMailer, type Mailer } from "./services/mailer.ts";
 import {
   applyHubSecurityHeaders,
   BoundedRateLimiter,
@@ -81,6 +82,8 @@ export interface HubServerDeps {
   bus: FanoutBus;
   alerts: AlertEngine;
   telegramBot?: TelegramBotService;
+  /** Account mailer override (tests); defaults to Resend from config env. */
+  mailer?: Mailer;
   bridge: FeedStatusProvider;
   getFeedSource: () => FeedSource;
   onRemoteIngest?: (payload: RemoteIngestPayload) => void;
@@ -145,7 +148,10 @@ export function isOriginAllowed(origin: string, allowedOrigins: readonly string[
 
 export function createHubServer(deps: HubServerDeps) {
   const { config, registry, store, aggregator, bus, alerts, bridge, getFeedSource, onRemoteIngest } = deps;
-  const auth = new AuthService(store);
+  const auth = new AuthService(store, {
+    mailer: deps.mailer ?? createMailer(config),
+    appBaseUrl: config.appBaseUrl,
+  });
   const telegramBot = deps.telegramBot ?? new TelegramBotService(store, config);
   const ipOpts = {
     trustFlyHeaders: config.trustFlyHeaders,
@@ -353,6 +359,7 @@ export function createHubServer(deps: HubServerDeps) {
         egressProtected: egress.isOverBudget(),
         symbols: symbolNames,
         telegramConfigured: Boolean(config.telegramBotToken),
+        mailerConfigured: auth.mailerConfigured,
         telegramBotUsername: telegramBot.getBotUsername(),
         lastTickAgeMs: tickHealth.lastTickAgeMs,
         staleCount: tickHealth.staleCount,
@@ -417,8 +424,9 @@ export function createHubServer(deps: HubServerDeps) {
         return;
       }
       try {
+        // Generic, enumeration-safe: no session until email confirmed.
         const result = await auth.register({ ...body, ip });
-        sendJsonTracked(res, 201, authSuccessBody(result));
+        sendJsonTracked(res, 201, result);
       } catch (err) {
         sendAuthError(res, err);
       }
@@ -474,6 +482,112 @@ export function createHubServer(deps: HubServerDeps) {
       }
       const issued = wsTickets.issue(identity.userId, identity.via, ip);
       sendJsonTracked(res, 200, issued);
+      return;
+    }
+
+    // ── Account email / password / profile ─────────────────────
+    // Public token endpoints (verify / resend / forgot / reset) are
+    // enumeration-safe and rate-limited inside AuthService. Session
+    // endpoints require a real account session — owner access tokens
+    // and loopback identity have no account profile to act on.
+    const bearerToken = (): string => {
+      const h = req.headers.authorization;
+      return h?.startsWith("Bearer ") ? h.slice(7).trim() : "";
+    };
+    const requireSessionUser = (): { userId: string; token: string } | null => {
+      const identity = resolveIdentity(req, reqUrl);
+      if (!identity || identity.via !== "session") return null;
+      return { userId: identity.userId, token: bearerToken() };
+    };
+    const authJsonRoute = async (
+      run: (body: Record<string, unknown>) => Promise<unknown>,
+      status = 200,
+    ): Promise<void> => {
+      const body = (await readBodyJson<Record<string, unknown>>(req, 16_384).catch(() => null)) ?? {};
+      try {
+        sendJsonTracked(res, status, await run(body));
+      } catch (err) {
+        sendAuthError(res, err);
+      }
+    };
+
+    if (pathname === "/api/auth/verify-email" && req.method === "POST") {
+      await authJsonRoute(async (body) => {
+        const { user } = await auth.verifyEmail({ token: body.token, ip: ip });
+        return { ok: true, emailVerified: true, user };
+      });
+      return;
+    }
+
+    if (pathname === "/api/auth/resend-confirmation" && req.method === "POST") {
+      await authJsonRoute((body) => auth.resendConfirmation({ email: body.email, ip: ip }));
+      return;
+    }
+
+    if (pathname === "/api/auth/forgot-password" && req.method === "POST") {
+      await authJsonRoute((body) => auth.forgotPassword({ email: body.email, ip: ip }));
+      return;
+    }
+
+    if (pathname === "/api/auth/reset-password" && req.method === "POST") {
+      await authJsonRoute((body) =>
+        auth.resetPassword({ token: body.token, newPassword: body.newPassword, ip: ip }),
+      );
+      return;
+    }
+
+    if (pathname === "/api/auth/change-password" && req.method === "POST") {
+      const session = requireSessionUser();
+      if (!session) {
+        sendJsonTracked(res, 401, { error: "Unauthorized", code: "UNAUTHORIZED" });
+        return;
+      }
+      await authJsonRoute((body) =>
+        auth.changePassword({
+          userId: session.userId,
+          currentSessionToken: session.token,
+          currentPassword: body.currentPassword,
+          newPassword: body.newPassword,
+        }),
+      );
+      return;
+    }
+
+    if (pathname === "/api/auth/change-email" && req.method === "POST") {
+      const session = requireSessionUser();
+      if (!session) {
+        sendJsonTracked(res, 401, { error: "Unauthorized", code: "UNAUTHORIZED" });
+        return;
+      }
+      await authJsonRoute((body) =>
+        auth.changeEmail({ userId: session.userId, newEmail: body.newEmail, password: body.password }),
+      );
+      return;
+    }
+
+    if (pathname === "/api/auth/profile" && req.method === "GET") {
+      const session = requireSessionUser();
+      if (!session) {
+        sendJsonTracked(res, 401, { error: "Unauthorized", code: "UNAUTHORIZED" });
+        return;
+      }
+      try {
+        sendJsonTracked(res, 200, { user: auth.getProfile(session.userId) });
+      } catch (err) {
+        sendAuthError(res, err);
+      }
+      return;
+    }
+
+    if (pathname === "/api/auth/profile" && req.method === "PATCH") {
+      const session = requireSessionUser();
+      if (!session) {
+        sendJsonTracked(res, 401, { error: "Unauthorized", code: "UNAUTHORIZED" });
+        return;
+      }
+      await authJsonRoute(async (body) => ({
+        user: auth.updateProfile(session.userId, { username: body.username, name: body.name }),
+      }));
       return;
     }
 
@@ -761,12 +875,6 @@ export function createHubServer(deps: HubServerDeps) {
               error: "Account storage quota reached. Remove old drawings or upgrade your plan.",
               code: "STORAGE_QUOTA_EXCEEDED",
             });
-            return;
-          }
-          // Per-entity size cap: sync blobs are KBs; 512KB is generous and
-          // stops one account filling the shared volume.
-          if (body.value.length > 512 * 1024) {
-            sendJson(res, 413, { error: "Value too large", code: "VALUE_TOO_LARGE" });
             return;
           }
           // Enforce tiered layout sync quota (free=1, pro=3, premium=7)

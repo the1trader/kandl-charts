@@ -52,7 +52,25 @@ import { BarReplayBar } from "./trading/BarReplayBar.tsx";
 import { formatTabTitle } from "./trading/tabTitle.ts";
 import { findPrevDayClose } from "./trading/useChartEnhancements.ts";
 import { BottomPanel } from "./trading/BottomPanel.tsx";
-import { ChartPanel } from "./trading/ChartPanel.tsx";
+import { ChartPane } from "./trading/ChartPane.tsx";
+import type { PaneSyncHandle } from "./trading/ChartPanel.tsx";
+import {
+  activePane as getActivePane,
+  cycleActivePane,
+  LAYOUT_GRID_CLASS,
+  LAYOUT_UPDATED_EVENT,
+  paneCellClass,
+  persistLayout,
+  readStoredLayout,
+  withActivePane,
+  withLayoutKind,
+  withPaneSymbol,
+  withPaneTimeframe,
+  withSyncPref,
+  type LayoutKind,
+  type LayoutSyncPrefs,
+  type MultiChartLayout,
+} from "./trading/multiChartLayout.ts";
 import { ChartToolbar } from "./trading/ChartToolbar.tsx";
 import { REPLAY_ENABLED, type Timeframe } from "./trading/constants.ts";
 import { CreateAlertModal } from "./trading/CreateAlertModal.tsx";
@@ -197,7 +215,8 @@ export function TradingPage() {
     tick,
     isDark,
     timeframe,
-    setTimeframe: handleTimeframeChange,
+    setTimeframe: terminalSetTimeframe,
+    setTimeframeForSymbol,
     candles,
     liveCandle,
     replayCandles,
@@ -275,6 +294,182 @@ export function TradingPage() {
     },
     [requireAuth, removeDrawing],
   );
+
+  // ── Split-screen multi-chart layout ──
+  // Pane state lives here; the terminal's selectedSymbol/timeframe mirror
+  // the ACTIVE pane so toolbar, watchlist, tab title, replay and alerts
+  // keep acting on it exactly as the single chart did. Layout switching
+  // is viewing — free, never auth-gated.
+  const [multiLayout, setMultiLayout] = useState<MultiChartLayout>(() =>
+    readStoredLayout({ symbol: selectedSymbol, timeframe }),
+  );
+  const [maximizedPaneId, setMaximizedPaneId] = useState<string | null>(null);
+  const [hoveredPaneId, setHoveredPaneId] = useState<string | null>(null);
+  const [isMobileViewport, setIsMobileViewport] = useState<boolean>(
+    () => typeof window !== "undefined" && window.innerWidth < 768,
+  );
+  useEffect(() => {
+    const mq = window.matchMedia("(max-width: 767px)");
+    const onChange = () => setIsMobileViewport(mq.matches);
+    onChange();
+    mq.addEventListener("change", onChange);
+    return () => mq.removeEventListener("change", onChange);
+  }, []);
+  const layoutRef = useRef(multiLayout);
+  useEffect(() => {
+    layoutRef.current = multiLayout;
+  }, [multiLayout]);
+  const syncHandlesRef = useRef(new Map<string, PaneSyncHandle>());
+
+  // Persist every layout change (scoped cache + account copy debounced).
+  useEffect(() => {
+    persistLayout(multiLayout);
+  }, [multiLayout]);
+
+  // Account copy applied from another device: re-read and align terminal.
+  useEffect(() => {
+    const onLayoutUpdated = () => {
+      const next = readStoredLayout({
+        symbol: layoutRef.current.panes[0]?.symbol ?? "XAUUSD",
+        timeframe: layoutRef.current.panes[0]?.timeframe ?? "15m",
+      });
+      setMultiLayout(next);
+      setMaximizedPaneId(null);
+      const pane = getActivePane(next);
+      setSelectedSymbol(pane.symbol);
+      setTimeframeForSymbol(pane.symbol, pane.timeframe);
+    };
+    window.addEventListener(LAYOUT_UPDATED_EVENT, onLayoutUpdated);
+    return () => window.removeEventListener(LAYOUT_UPDATED_EVENT, onLayoutUpdated);
+  }, [setSelectedSymbol, setTimeframeForSymbol]);
+
+  const alignTerminalToPane = useCallback(
+    (pane: { symbol: string; timeframe: Timeframe }) => {
+      setSelectedSymbol(pane.symbol);
+      setTimeframeForSymbol(pane.symbol, pane.timeframe);
+    },
+    [setSelectedSymbol, setTimeframeForSymbol],
+  );
+
+  // First mount: terminal follows the restored layout's active pane.
+  const layoutBootRef = useRef(false);
+  useEffect(() => {
+    if (layoutBootRef.current) return;
+    layoutBootRef.current = true;
+    alignTerminalToPane(getActivePane(layoutRef.current));
+  }, [alignTerminalToPane]);
+
+  const activatePane = useCallback(
+    (paneId: string) => {
+      const layout = layoutRef.current;
+      if (layout.activePaneId === paneId) return;
+      const next = withActivePane(layout, paneId);
+      setMultiLayout(next);
+      alignTerminalToPane(getActivePane(next));
+    },
+    [alignTerminalToPane],
+  );
+
+  /** Symbol change aimed at the active pane (toolbar/watchlist/keys). */
+  const handleSymbolChange = useCallback(
+    (symbol: string) => {
+      const layout = layoutRef.current;
+      const next = withPaneSymbol(layout, layout.activePaneId, symbol);
+      setMultiLayout(next);
+      // Pane keeps its timeframe across symbol changes (TradingView).
+      alignTerminalToPane(getActivePane(next));
+    },
+    [alignTerminalToPane],
+  );
+
+  /** Timeframe change aimed at the active pane. */
+  const handleTimeframeChange = useCallback(
+    (tf: Timeframe) => {
+      const layout = layoutRef.current;
+      setMultiLayout(withPaneTimeframe(layout, layout.activePaneId, tf));
+      terminalSetTimeframe(tf);
+    },
+    [terminalSetTimeframe],
+  );
+
+  const handleLayoutKind = useCallback(
+    (kind: LayoutKind) => {
+      const next = withLayoutKind(layoutRef.current, kind);
+      setMultiLayout(next);
+      setMaximizedPaneId(null);
+      alignTerminalToPane(getActivePane(next));
+    },
+    [alignTerminalToPane],
+  );
+
+  const handleLayoutSyncChange = useCallback(
+    (key: keyof LayoutSyncPrefs, value: boolean) => {
+      setMultiLayout(withSyncPref(layoutRef.current, key, value));
+    },
+    [],
+  );
+
+  // External symbol change (workspace sync from another device): fold it
+  // into the active pane with normal sync propagation. Our own handlers
+  // update layout + terminal together, so they never trip this.
+  const externalSymbolSeenRef = useRef(false);
+  useEffect(() => {
+    // Skip the mount run: boot alignment above owns the first sync.
+    if (!externalSymbolSeenRef.current) {
+      externalSymbolSeenRef.current = true;
+      return;
+    }
+    const layout = layoutRef.current;
+    if (getActivePane(layout).symbol !== selectedSymbol) {
+      setMultiLayout(withPaneSymbol(layout, layout.activePaneId, selectedSymbol));
+    }
+  }, [selectedSymbol]);
+
+  // Crosshair/time sync fan-out through imperative pane handles — no
+  // React state per mouse move.
+  const handlePaneCrosshair = useCallback((sourceId: string, timeSec: number | null) => {
+    if (!layoutRef.current.sync.crosshair) return;
+    for (const [id, handle] of syncHandlesRef.current) {
+      if (id !== sourceId) handle.setCrosshair(timeSec);
+    }
+  }, []);
+  const handlePaneTimeRange = useCallback(
+    (sourceId: string, range: { from: number; to: number }) => {
+      if (!layoutRef.current.sync.time) return;
+      for (const [id, handle] of syncHandlesRef.current) {
+        if (id !== sourceId) handle.setVisibleTimeRange(range.from, range.to);
+      }
+    },
+    [],
+  );
+  const registerPaneSyncHandle = useCallback(
+    (paneId: string, handle: PaneSyncHandle | null) => {
+      if (handle) syncHandlesRef.current.set(paneId, handle);
+      else syncHandlesRef.current.delete(paneId);
+    },
+    [],
+  );
+
+  // Alt+Enter maximize/restore active pane; Tab cycles panes.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (isEditableTarget(e.target) || document.querySelector('[role="dialog"]')) return;
+      const layout = layoutRef.current;
+      if (layout.panes.length < 2) return;
+      if (e.altKey && !e.metaKey && !e.ctrlKey && e.key === "Enter") {
+        e.preventDefault();
+        setMaximizedPaneId((prev) => (prev ? null : layout.activePaneId));
+      } else if (e.key === "Tab" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        const next = cycleActivePane(layout, e.shiftKey ? -1 : 1);
+        setMultiLayout(next);
+        if (maximizedPaneId) setMaximizedPaneId(next.activePaneId);
+        alignTerminalToPane(getActivePane(next));
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [alignTerminalToPane, maximizedPaneId]);
 
   // Browser tab title, TradingView-style: "XAUUSD 3,671.31 ▲ +0.36% Kandl
   // Charts", live with price (throttled ~1s), pair-driven. Landing keeps
@@ -690,7 +885,7 @@ export function TradingPage() {
                 : ordered.length - 1
               : (curIdx + step + ordered.length) % ordered.length;
           const nextSym = ordered[nextIdx];
-          if (nextSym) setSelectedSymbol(nextSym);
+          if (nextSym) handleSymbolChange(nextSym);
         }
         return;
       }
@@ -725,7 +920,7 @@ export function TradingPage() {
     openCreateAlert,
     quickTfInput,
     selectedSymbol,
-    setSelectedSymbol,
+    handleSymbolChange,
     showAlertModal,
     showShortcuts,
     symbols,
@@ -830,7 +1025,10 @@ export function TradingPage() {
       <ChartToolbar
         selectedSymbol={selectedSymbol}
         symbols={symbols}
-        onSymbolChange={setSelectedSymbol}
+        onSymbolChange={handleSymbolChange}
+        multiLayout={multiLayout}
+        onLayoutKind={handleLayoutKind}
+        onLayoutSyncChange={handleLayoutSyncChange}
         timeframe={timeframe}
         onTimeframeChange={handleTimeframeChange}
         activeIndicators={activeIndicators}
@@ -876,47 +1074,136 @@ export function TradingPage() {
       <div className="flex flex-col md:flex-row flex-1 overflow-hidden">
         {/* Chart + Bottom Panel */}
         <div className="flex flex-col flex-1 min-w-0">
-          {/* Chart Area */}
+          {/* Mobile pane switcher: one chart at a time, never a crammed grid */}
+          {isMobileViewport && multiLayout.panes.length > 1 && (
+            <div className="flex items-center gap-1 overflow-x-auto px-2 py-1 no-scrollbar">
+              {multiLayout.panes.map((pane) => (
+                <button
+                  key={pane.id}
+                  type="button"
+                  onClick={() => activatePane(pane.id)}
+                  aria-pressed={pane.id === multiLayout.activePaneId}
+                  className={cn(
+                    "shrink-0 rounded-md px-2 py-1 text-xs font-medium transition-colors",
+                    pane.id === multiLayout.activePaneId
+                      ? "bg-secondary text-foreground"
+                      : "text-muted-foreground hover:bg-secondary/60",
+                  )}
+                >
+                  {pane.symbol} · {pane.timeframe}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {/* Chart Area — split-screen pane grid */}
           <div className="flex-1 min-h-[200px] relative">
-            <ChartPanel
-              candles={displayedCandles}
-              selectedSymbol={selectedSymbol}
-              timeframe={replayCandles ? "1m" : timeframe}
-              isDark={isDark}
-              activeIndicators={activeIndicators}
-              drawingTool={drawingTool}
-              drawings={drawings}
-              onAddDrawing={gatedAddDrawing}
-              onUpdateDrawing={gatedUpdateDrawing}
-              onRemoveDrawing={gatedRemoveDrawing}
-              onDrawingComplete={() => setDrawingTool("none")}
-              onDrawingToolSelect={gatedSetDrawingTool}
-              onUndoDrawing={undoDrawing}
-              onRedoDrawing={redoDrawing}
-              magnetMode={chartPrefs.magnetMode}
-              stayInDrawingMode={chartPrefs.stayInDrawingMode}
-              positions={chartPositions}
-              orders={chartOrders}
-              tick={replayCandles || barReplayActive ? undefined : tick}
-              liveCandle={replayCandles || barReplayActive ? undefined : liveCandle}
-              pipDigits={pipDigits}
-              symbolInfo={symbolInfo}
-              onModifyPosition={handleChartModifyPosition}
-              replayTradeEvents={replayTradeEvents}
-              isReplaying={isReplaying || barReplayActive}
-              barReplayArmed={barReplay.status === "armed"}
-              onBarReplayPick={pickBarReplayStart}
-              activePlugins={activePlugins}
-              onTogglePlugin={handleTogglePlugin}
-              accountEquity={account?.equity ?? account?.balance ?? 0}
-              accountId={activeAccountId}
-              onQuickOrder={handleQuickOrder}
-              onClearDrawings={clearDrawings}
-              onClearIndicators={handleClearIndicators}
-              hasTrading={hasTrading}
-              onToggleIndicator={handleToggleIndicator}
-              onOpenCreateAlert={openCreateAlert}
-            />
+            {(() => {
+              const visibleIds = maximizedPaneId
+                ? [maximizedPaneId]
+                : isMobileViewport
+                  ? [multiLayout.activePaneId]
+                  : multiLayout.panes.map((pane) => pane.id);
+              const firstPaneBySymbol = new Set<string>();
+              const alertPaneIds = new Set<string>();
+              for (const pane of multiLayout.panes) {
+                if (!firstPaneBySymbol.has(pane.symbol)) {
+                  firstPaneBySymbol.add(pane.symbol);
+                  alertPaneIds.add(pane.id);
+                }
+              }
+              return (
+                <div
+                  className={cn(
+                    "grid h-full w-full gap-px bg-border/40",
+                    visibleIds.length > 1
+                      ? LAYOUT_GRID_CLASS[multiLayout.kind]
+                      : "grid-cols-1 grid-rows-1",
+                  )}
+                >
+                  {multiLayout.panes.map((pane, index) => {
+                    const isActive = pane.id === multiLayout.activePaneId;
+                    const isVisible = visibleIds.includes(pane.id);
+                    return (
+                      <div
+                        key={pane.id}
+                        data-pane-id={pane.id}
+                        onPointerDownCapture={() => activatePane(pane.id)}
+                        onPointerEnter={() => setHoveredPaneId(pane.id)}
+                        onPointerLeave={() =>
+                          setHoveredPaneId((prev) => (prev === pane.id ? null : prev))
+                        }
+                        className={cn(
+                          paneCellClass(multiLayout.kind, index, isActive && visibleIds.length > 1),
+                          "bg-background",
+                          !isVisible && "hidden",
+                        )}
+                      >
+                        <ChartPane
+                          pane={pane}
+                          isActive={isActive}
+                          showBranding={visibleIds[0] === pane.id}
+                          enableLineAlerts={alertPaneIds.has(pane.id)}
+                          isSyncSource={hoveredPaneId === pane.id}
+                          symbols={symbols}
+                          isDark={isDark}
+                          activeIndicators={activeIndicators}
+                          drawingTool={drawingTool}
+                          magnetMode={chartPrefs.magnetMode}
+                          stayInDrawingMode={chartPrefs.stayInDrawingMode}
+                          positions={chartPositions}
+                          orders={chartOrders}
+                          activePlugins={activePlugins}
+                          onTogglePlugin={handleTogglePlugin}
+                          accountEquity={account?.equity ?? account?.balance ?? 0}
+                          accountId={activeAccountId}
+                          hasTrading={hasTrading}
+                          requireAuth={requireAuth}
+                          onDrawingComplete={() => setDrawingTool("none")}
+                          onDrawingToolSelect={gatedSetDrawingTool}
+                          onModifyPosition={handleChartModifyPosition}
+                          onQuickOrder={handleQuickOrder}
+                          onClearDrawings={clearDrawings}
+                          onClearIndicators={handleClearIndicators}
+                          onToggleIndicator={handleToggleIndicator}
+                          onOpenCreateAlert={openCreateAlert}
+                          activeBundle={{
+                            candles: displayedCandles,
+                            timeframeOverride: replayCandles ? "1m" : undefined,
+                            tick: replayCandles || barReplayActive ? undefined : tick,
+                            liveCandle:
+                              replayCandles || barReplayActive ? undefined : liveCandle,
+                            drawings,
+                            onAddDrawing: gatedAddDrawing,
+                            onUpdateDrawing: gatedUpdateDrawing,
+                            onRemoveDrawing: gatedRemoveDrawing,
+                            onUndoDrawing: undoDrawing,
+                            onRedoDrawing: redoDrawing,
+                            isReplaying: isReplaying || barReplayActive,
+                            barReplayArmed: barReplay.status === "armed",
+                            onBarReplayPick: pickBarReplayStart,
+                            replayTradeEvents,
+                          }}
+                          onCrosshairTime={handlePaneCrosshair}
+                          onVisibleTimeRange={handlePaneTimeRange}
+                          registerSyncHandle={registerPaneSyncHandle}
+                        />
+                      </div>
+                    );
+                  })}
+                </div>
+              );
+            })()}
+
+            {maximizedPaneId && (
+              <button
+                type="button"
+                onClick={() => setMaximizedPaneId(null)}
+                className="absolute right-2 top-2 z-30 rounded-md border border-border bg-card/90 px-2 py-1 text-[11px] font-medium text-muted-foreground backdrop-blur-sm transition-colors hover:text-foreground"
+              >
+                Restore layout
+              </button>
+            )}
 
             <BarReplayBar
               state={barReplay}
@@ -1038,8 +1325,8 @@ export function TradingPage() {
             accountId={effectiveAccountId}
             onModifyPosition={setModifyingPosition}
             onModifyOrder={setModifyingOrder}
-            onSelectPositionSymbol={setSelectedSymbol}
-            onSelectOrderSymbol={setSelectedSymbol}
+            onSelectPositionSymbol={handleSymbolChange}
+            onSelectOrderSymbol={handleSymbolChange}
             height={bottomPanelHeight}
             isFeedConnected={isFeedConnected}
             hasTrading={hasTrading}
@@ -1090,7 +1377,7 @@ export function TradingPage() {
                   symbols={symbols}
                   ticks={ticks}
                   selectedSymbol={selectedSymbol}
-                  onSelect={setSelectedSymbol}
+                  onSelect={handleSymbolChange}
                   oneClick={oneClick}
                   accountId={activeAccountId}
                   isFeedConnected={isFeedConnected}

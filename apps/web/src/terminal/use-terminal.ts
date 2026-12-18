@@ -44,6 +44,8 @@ export interface TerminalContextValue {
   // Timeframe
   timeframe: Timeframe;
   setTimeframe: (timeframe: Timeframe) => void;
+  /** Set timeframe for a specific symbol (split-screen pane activation). */
+  setTimeframeForSymbol: (symbol: string, timeframe: Timeframe) => void;
 
   // Chart data
   candles: ReturnType<typeof useCandles>["data"];

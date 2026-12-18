@@ -72,6 +72,16 @@
     height: 100%;
     width: 100%;
     overflow: hidden;
+    overscroll-behavior: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  /* iOS Safari: track the visible viewport so the chart doesn't jump
+     or hide under the collapsing URL bar. */
+  @supports (height: 100dvh) {
+    #root {
+      height: 100dvh;
+    }
   }
 
   body {
@@ -238,13 +248,13 @@
     @apply p-1.5;
   }
 
-  /* Touch-friendly tap targets (#65) */
+  /* Touch targets: height only. A blanket min-width:44px blew out the
+     chart toolbar at 390px (8 timeframes alone = 352px) and every icon
+     row; primary controls size themselves to 36-44px tall instead. */
   button,
   a,
-  select,
-  input[type="checkbox"] {
-    min-height: 44px;
-    min-width: 44px;
+  select {
+    min-height: 36px;
   }
   input,
   select,
@@ -313,12 +323,6 @@
 
 /* Larger touch targets on mobile */
 @media (max-width: 767px) {
-  button,
-  [role="button"],
-  a {
-    min-height: 36px;
-  }
-
   /* Disable hover effects on touch */
   @media (hover: none) {
     .hover\:bg-secondary:active {
