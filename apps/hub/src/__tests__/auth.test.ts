@@ -81,9 +81,9 @@ class FakeMailer implements Mailer {
   }
   tokenFrom(email: string, param: "verify" | "reset"): string {
     const msg = this.lastTo(email);
-    // Confirmation links land on /verify-email?token=…; reset stays ?reset=.
-    const key = param === "verify" ? "token" : param;
-    const match = msg?.text.match(new RegExp(`[?&]${key}=([A-Za-z0-9_-]+)`));
+    // Confirmation links land on /verify-email?token=…; reset links on
+    // /reset-password?token=… (old /chart?reset= links still redeem).
+    const match = msg?.text.match(/[?&]token=([A-Za-z0-9_-]+)/);
     if (!match) throw new Error(`no ${param} link mailed to ${email}`);
     return match[1]!;
   }
@@ -255,6 +255,13 @@ describe("AuthService", () => {
     // Anti-spam: reset mail ONLY to the verified address.
     expect(mailer.messages.filter((m) => m.subject.includes("Reset"))).toHaveLength(1);
     expect(mailer.lastTo("new@example.com")?.subject).not.toContain("Reset");
+    // Reset mail lands on the dedicated page, with the full link visible
+    // in both text and HTML (fallback under the button).
+    const resetMail = mailer.lastTo("bob@example.com")!;
+    expect(resetMail.text).toContain("https://kandl.one/reset-password?token=");
+    expect(resetMail.html).toContain("https://kandl.one/reset-password?token=");
+    expect(resetMail.html).toContain("Copy this link into your browser");
+    expect(resetMail.text).not.toContain("/chart?reset=");
 
     await expect(auth.register({ email: "not-an-email", password: "password-123" })).rejects.toMatchObject({
       status: 400,
@@ -306,6 +313,65 @@ describe("AuthService", () => {
       expect.objectContaining({ code: "USERNAME_TAKEN" }),
     );
     expect(auth.getProfile(erin.id).username).toBe("erin_1");
+    store.close();
+  });
+
+  it("stale unverified username squat expires; fresh unverified and verified holders block", async () => {
+    const store = new SqliteStore(tmpDir());
+    const mailer = new FakeMailer();
+    let now = 1_700_000_000_000;
+    const auth = new AuthService(store, { mailer, now: () => now });
+
+    // Squatter signs up unverified and never confirms.
+    await auth.register({
+      email: "squatter@example.com",
+      password: "password-123",
+      username: "gold_trader",
+    });
+    // Fresh unverified holder still blocks (confirmation link live).
+    await expect(
+      auth.register({
+        email: "claimer@example.com",
+        password: "password-123",
+        username: "GOLD_TRADER",
+      }),
+    ).rejects.toMatchObject({ status: 409, code: "USERNAME_TAKEN" });
+
+    // Past the 24h confirmation window the squat is released and the
+    // claim succeeds; the stale account survives without the username.
+    now += 24 * 60 * 60 * 1000 + 1;
+    await auth.register({
+      email: "claimer@example.com",
+      password: "password-123",
+      username: "gold_trader",
+    });
+    expect(store.getUserByEmail("claimer@example.com")?.username).toBe("gold_trader");
+    expect(store.getUserByEmail("squatter@example.com")?.username).toBeNull();
+
+    // Profile claim releases a stale squat too.
+    await auth.register({
+      email: "squatter2@example.com",
+      password: "password-123",
+      username: "silver_fx",
+    });
+    const heidi = await registerAndVerify(auth, mailer, "heidi@example.com");
+    await expect(
+      Promise.resolve().then(() => auth.updateProfile(heidi.id, { username: "silver_fx" })),
+    ).rejects.toMatchObject({ code: "USERNAME_TAKEN" });
+    now += 24 * 60 * 60 * 1000 + 1;
+    expect(auth.updateProfile(heidi.id, { username: "silver_fx" }).username).toBe("silver_fx");
+    expect(store.getUserByEmail("squatter2@example.com")?.username).toBeNull();
+
+    // Verified holder blocks forever, however old the account is.
+    now += 365 * 24 * 60 * 60 * 1000;
+    await expect(
+      auth.register({
+        email: "late@example.com",
+        password: "password-123",
+        username: "silver_fx",
+      }),
+    ).rejects.toMatchObject({ status: 409, code: "USERNAME_TAKEN" });
+    expect(store.getUserByEmail("heidi@example.com")?.username).toBe("silver_fx");
     store.close();
   });
 

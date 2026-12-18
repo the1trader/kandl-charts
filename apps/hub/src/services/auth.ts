@@ -394,10 +394,10 @@ export class AuthService {
 
     const existing = this.store.getUserByEmail(email);
     if (username) {
-      const holder = this.store.getUserByUsername(username);
-      if (holder && holder.id !== existing?.id) {
-        throw new AuthError(409, "USERNAME_TAKEN", "That username is taken. Pick another.");
-      }
+      // Only a genuinely new account claims the username; a re-register
+      // of an existing email ignores it, so it must not release a squat
+      // it won't take.
+      this.assertUsernameClaimable(username, existing?.id, !existing);
     }
 
     if (existing) {
@@ -491,7 +491,7 @@ export class AuthService {
         await this.sendAccountMail(`reset:${email}`, async () => {
           const token = this.issueAuthToken(user.id, "password_reset", email, RESET_TOKEN_TTL_MS);
           return this.mailer.send(
-            passwordResetEmail(email, `${this.appBaseUrl}/chart?reset=${token}`),
+            passwordResetEmail(email, `${this.appBaseUrl}/reset-password?token=${token}`),
           );
         });
       }
@@ -621,10 +621,7 @@ export class AuthService {
       const username = normalizeUsername(patch.username);
       const usernameError = validateUsername(username);
       if (usernameError) throw new AuthError(400, "INVALID_USERNAME", usernameError);
-      const holder = this.store.getUserByUsername(username);
-      if (holder && holder.id !== user.id) {
-        throw new AuthError(409, "USERNAME_TAKEN", "That username is taken. Pick another.");
-      }
+      this.assertUsernameClaimable(username, user.id, true);
       update.username = username;
     }
     if (patch.name !== undefined) {
@@ -715,6 +712,33 @@ export class AuthService {
   logout(token: string): void {
     if (!token) return;
     this.store.deleteSession(hashSessionToken(token));
+  }
+
+  /**
+   * Username claim gate (register + profile). A verified holder always
+   * blocks, and so does a recent unverified one — its confirmation link
+   * is still live. But an unverified sign-up whose confirmation window
+   * (24h) has passed must not squat the name forever: when the caller
+   * will actually take the name (`releaseStaleSquat`), the stale
+   * holder's username is nulled and the claim proceeds. The stale
+   * account itself survives — it can still confirm via resend and pick
+   * a username afterwards.
+   */
+  private assertUsernameClaimable(
+    username: string,
+    selfId: string | undefined,
+    releaseStaleSquat: boolean,
+  ): void {
+    const holder = this.store.getUserByUsername(username);
+    if (!holder || holder.id === selfId) return;
+    const staleSquat =
+      holder.emailVerifiedAt == null &&
+      this.now() - holder.createdAt > CONFIRM_TOKEN_TTL_MS;
+    if (staleSquat && releaseStaleSquat) {
+      this.store.updateUserProfile(holder.id, { username: null });
+      return;
+    }
+    throw new AuthError(409, "USERNAME_TAKEN", "That username is taken. Pick another.");
   }
 
   private genericEmailResult(verificationRequired = true): GenericEmailResult {

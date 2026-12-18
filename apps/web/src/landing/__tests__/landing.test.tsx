@@ -22,6 +22,15 @@ describe("resolveRoute", () => {
     expect(isUnknownPath("/verify-email")).toBe(false);
   });
 
+  it("maps /forgot-password and /reset-password to the reset pages", () => {
+    expect(resolveRoute("/forgot-password")).toBe("forgot-password");
+    expect(resolveRoute("/forgot-password/")).toBe("forgot-password");
+    expect(resolveRoute("/reset-password")).toBe("reset-password");
+    expect(resolveRoute("/reset-password/")).toBe("reset-password");
+    expect(isUnknownPath("/forgot-password")).toBe(false);
+    expect(isUnknownPath("/reset-password")).toBe(false);
+  });
+
   it("falls back to the landing page for unknown paths", () => {
     expect(resolveRoute("/nope")).toBe("landing");
     expect(resolveRoute("/chart/extra")).toBe("landing");

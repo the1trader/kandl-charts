@@ -8,8 +8,12 @@ import { LandingPage } from "./landing/LandingPage.tsx";
 import {
   CHART_DESCRIPTION,
   CHART_TITLE,
+  FORGOT_PASSWORD_DESCRIPTION,
+  FORGOT_PASSWORD_TITLE,
   LANDING_DESCRIPTION,
   LANDING_TITLE,
+  RESET_PASSWORD_DESCRIPTION,
+  RESET_PASSWORD_TITLE,
   VERIFY_EMAIL_DESCRIPTION,
   VERIFY_EMAIL_TITLE,
   isUnknownPath,
@@ -20,6 +24,8 @@ import {
 } from "./landing/route.ts";
 import { Terminal } from "./terminal/Terminal.tsx";
 import { AuthGateProvider } from "./auth/index.ts";
+import { ForgotPasswordPage } from "./auth/ForgotPasswordPage.tsx";
+import { ResetPasswordPage } from "./auth/ResetPasswordPage.tsx";
 import { VerifyEmailPage } from "./auth/VerifyEmailPage.tsx";
 import { registerAllSyncEntities } from "./sync/registerEntities.ts";
 import { bootstrapUserSync } from "./sync/userSync.ts";
@@ -111,7 +117,8 @@ function TerminalRoute() {
 
 /**
  * "/" is the public landing page, "/chart" is the terminal,
- * "/verify-email" is the confirmation-link landing page.
+ * "/verify-email" is the confirmation-link landing page,
+ * "/forgot-password" + "/reset-password" are the password-reset pages.
  * Unknown paths show the landing page and normalize to "/" (query and hash
  * preserved). Query params (?hub=, ?token=, ?auth=signup) are forwarded into
  * the chart through the landing CTAs — see landing/route.ts.
@@ -151,7 +158,11 @@ export function Root() {
         ? CHART_TITLE
         : route === "verify-email"
           ? VERIFY_EMAIL_TITLE
-          : LANDING_TITLE;
+          : route === "forgot-password"
+            ? FORGOT_PASSWORD_TITLE
+            : route === "reset-password"
+              ? RESET_PASSWORD_TITLE
+              : LANDING_TITLE;
     let meta = document.querySelector<HTMLMetaElement>('meta[name="description"]');
     if (!meta) {
       meta = document.createElement("meta");
@@ -163,7 +174,11 @@ export function Root() {
         ? CHART_DESCRIPTION
         : route === "verify-email"
           ? VERIFY_EMAIL_DESCRIPTION
-          : LANDING_DESCRIPTION;
+          : route === "forgot-password"
+            ? FORGOT_PASSWORD_DESCRIPTION
+            : route === "reset-password"
+              ? RESET_PASSWORD_DESCRIPTION
+              : LANDING_DESCRIPTION;
   }, [route]);
 
   const navigate = (href: string) => {
@@ -173,6 +188,25 @@ export function Root() {
   };
 
   if (route === "chart") return <TerminalRoute />;
+
+  if (route === "forgot-password") {
+    return (
+      <div className="opencharts light" style={{ height: "100%", width: "100%" }}>
+        <ForgotPasswordPage onNavigate={navigate} />
+      </div>
+    );
+  }
+
+  if (route === "reset-password") {
+    return (
+      <div className="opencharts light" style={{ height: "100%", width: "100%" }}>
+        <ResetPasswordPage
+          token={new URLSearchParams(search).get("token")}
+          onNavigate={navigate}
+        />
+      </div>
+    );
+  }
 
   if (route === "verify-email") {
     return (
