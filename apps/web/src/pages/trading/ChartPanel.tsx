@@ -3354,23 +3354,25 @@ export function ChartPanel({
         }}
       />
 
-      {/* Kandl branding bottom-left + licence-required TradingView link */}
-      <div className="absolute bottom-8 left-3 z-10 flex items-baseline gap-1.5">
+      {/* Bottom-left belongs to Kandl branding. */}
+      <div className="absolute bottom-8 left-3 z-10 pointer-events-none">
         <KandlCanvasBadge isDark={isDark} />
-        <a
-          href="https://www.tradingview.com/"
-          target="_blank"
-          rel="noreferrer"
-          title="Charting library by TradingView"
-          className={
-            isDark
-              ? "pointer-events-auto text-[9px] text-white/35 hover:text-white/60"
-              : "pointer-events-auto text-[9px] text-slate-900/35 hover:text-slate-900/60"
-          }
-        >
-          Charting by TradingView
-        </a>
       </div>
+      {/* Licence-required TradingView attribution: small, bottom-right,
+          clear of the quick-scale bar and price axis. */}
+      <a
+        href="https://www.tradingview.com/"
+        target="_blank"
+        rel="noreferrer"
+        title="Charting library by TradingView"
+        className={
+          isDark
+            ? "absolute bottom-1 right-[92px] z-10 text-[9px] leading-none text-white/30 hover:text-white/55"
+            : "absolute bottom-1 right-[92px] z-10 text-[9px] leading-none text-slate-900/30 hover:text-slate-900/55"
+        }
+      >
+        Charting by TradingView
+      </a>
 
       {/* TradingView-style bottom-right quick scale bar (Log / % / Auto / Live) */}
       <ChartQuickScaleBar

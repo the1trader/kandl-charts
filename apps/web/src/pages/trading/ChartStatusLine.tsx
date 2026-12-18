@@ -238,7 +238,6 @@ function CheckRow({
 export function ChartStatusLine({
   selectedSymbol,
   symbolDisplayName,
-  timeframe,
   legend,
   countdown,
   tick,
@@ -345,10 +344,6 @@ export function ChartStatusLine({
             <span className="text-foreground font-medium text-[13px] tracking-tight">
               {titleText}
             </span>
-            <span className="text-muted-foreground/60">·</span>
-            <span className="text-foreground/80 text-[12px]">{timeframe}</span>
-            <span className="text-muted-foreground/60">·</span>
-            <span className="text-foreground/80 text-[12px]">Kandl</span>
           </span>
         )}
         {showOpenMarketStatus && marketStatus && (
