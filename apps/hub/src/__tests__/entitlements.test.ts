@@ -149,14 +149,14 @@ describe("Tiered plan entitlements", () => {
       maxBuiltInIndicators: 2,
       maxCustomIndicators: 1,
       maxTotalIndicators: 3,
-      maxLayoutSyncs: 1,
+      maxLayoutSyncs: 2,
       replayMaxBars: 2000,
       unlimitedDrawings: true,
     });
     expect(PLAN_LIMITS.pro).toMatchObject({
       maxActiveTabs: 3,
       alertsPerDay: 100,
-      maxLayoutSyncs: 3,
+      maxLayoutSyncs: 5,
       replayMaxBars: 5000,
       unlimitedDrawings: true,
     });

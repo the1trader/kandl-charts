@@ -1,6 +1,7 @@
 /**
  * Route decision for the hosted app: "/" is the public landing page,
- * "/chart" is the terminal. Everything else falls back to the landing page
+ * "/chart" is the terminal, "/verify-email" is the confirmation-link
+ * landing page. Everything else falls back to the landing page
  * (Root normalizes the URL to "/" so unknown paths never render blank).
  *
  * Query params are never dropped on the way into the chart: personal links
@@ -10,7 +11,7 @@
  * query string the visitor arrived with.
  */
 
-export type AppRoute = "landing" | "chart";
+export type AppRoute = "landing" | "chart" | "verify-email";
 
 export const LANDING_TITLE = "Kandl Charts — Live Forex & Metals Charting, Free to Watch";
 export const LANDING_DESCRIPTION =
@@ -20,16 +21,21 @@ export const CHART_TITLE = "Kandl Charts — Live Chart";
 export const CHART_DESCRIPTION =
   "Live Kandl Charts terminal: forex and metals prices with drawing tools, session boxes, alerts and bar replay.";
 
+export const VERIFY_EMAIL_TITLE = "Confirm your email — Kandl Charts";
+export const VERIFY_EMAIL_DESCRIPTION =
+  "Confirm your Kandl Charts account email to start drawing, saving favorites and customizing your chart.";
+
 export function resolveRoute(pathname: string): AppRoute {
   const path = pathname.replace(/\/+$/, "") || "/";
   if (path === "/chart") return "chart";
+  if (path === "/verify-email") return "verify-email";
   return "landing";
 }
 
-/** True when the path is neither "/" nor "/chart" and should normalize to "/". */
+/** True when the path is no known route and should normalize to "/". */
 export function isUnknownPath(pathname: string): boolean {
   const path = pathname.replace(/\/+$/, "") || "/";
-  return path !== "/" && path !== "/chart";
+  return path !== "/" && path !== "/chart" && path !== "/verify-email";
 }
 
 /**

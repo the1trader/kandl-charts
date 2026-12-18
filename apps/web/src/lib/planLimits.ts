@@ -11,6 +11,7 @@ export interface PlanLimits {
   maxBuiltInIndicators: number | null;
   maxCustomIndicators: number | null;
   maxTotalIndicators: number | null;
+  /** Maximum saved chart templates (free 2, pro 5, premium 7). */
   maxLayoutSyncs: number;
   replayMaxBars: number;
   unlimitedDrawings: true;
@@ -25,7 +26,7 @@ export const PLAN_LIMITS: Record<PlanTier, PlanLimits> = {
     maxBuiltInIndicators: 2,
     maxCustomIndicators: 1,
     maxTotalIndicators: 3,
-    maxLayoutSyncs: 1,
+    maxLayoutSyncs: 2,
     replayMaxBars: 2_000,
     unlimitedDrawings: true,
   },
@@ -37,7 +38,7 @@ export const PLAN_LIMITS: Record<PlanTier, PlanLimits> = {
     maxBuiltInIndicators: 10,
     maxCustomIndicators: 5,
     maxTotalIndicators: 15,
-    maxLayoutSyncs: 3,
+    maxLayoutSyncs: 5,
     replayMaxBars: 5_000,
     unlimitedDrawings: true,
   },
