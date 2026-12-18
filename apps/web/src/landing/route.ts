@@ -15,6 +15,7 @@
 export type AppRoute =
   | "landing"
   | "chart"
+  | "invite"
   | "verify-email"
   | "forgot-password"
   | "reset-password";
@@ -39,9 +40,14 @@ export const RESET_PASSWORD_TITLE = "Set a new password — Kandl Charts";
 export const RESET_PASSWORD_DESCRIPTION =
   "Choose a new password for your Kandl Charts account.";
 
+export const INVITE_TITLE = "Club member invite — Kandl Charts";
+export const INVITE_DESCRIPTION =
+  "Kandl Charts is for club members. Use your one-time invite link to create your account.";
+
 export function resolveRoute(pathname: string): AppRoute {
   const path = pathname.replace(/\/+$/, "") || "/";
   if (path === "/chart") return "chart";
+  if (path === "/invite") return "invite";
   if (path === "/verify-email") return "verify-email";
   if (path === "/forgot-password") return "forgot-password";
   if (path === "/reset-password") return "reset-password";
@@ -54,6 +60,7 @@ export function isUnknownPath(pathname: string): boolean {
   return (
     path !== "/" &&
     path !== "/chart" &&
+    path !== "/invite" &&
     path !== "/verify-email" &&
     path !== "/forgot-password" &&
     path !== "/reset-password"

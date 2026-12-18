@@ -43,6 +43,7 @@ export interface AuthStoreState {
   restore: () => Promise<void>;
   register: (input: {
     email: string;
+    inviteCode?: string;
     password: string;
     username?: string;
     name?: string;

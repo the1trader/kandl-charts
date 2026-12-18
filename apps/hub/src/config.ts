@@ -82,6 +82,10 @@ export interface HubConfig {
   trustCloudflareHeaders?: boolean;
   /** Trust Fly.io's Fly-Client-IP header (defaults to true when FLY_APP_NAME is set). */
   trustFlyHeaders?: boolean;
+  /** Sign-up gate: `invite` (club members only, default) or `open`. */
+  signupMode?: "invite" | "open";
+  /** Optional shared secret for agent invite generation via `x-admin-token` header. */
+  inviteAdminToken?: string;
 }
 
 /** Parse `ACCESS_TOKENS=alice:secret1,bob:secret2` or legacy bare tokens. */
@@ -257,5 +261,8 @@ export function loadConfig(): HubConfig {
       process.env.TRUST_FLY_HEADERS !== undefined
         ? process.env.TRUST_FLY_HEADERS === "1"
         : Boolean(process.env.FLY_APP_NAME),
+    // Club-members-only by default; only an explicit SIGNUP_MODE=open opens it.
+    signupMode: process.env.SIGNUP_MODE?.trim().toLowerCase() === "open" ? "open" : "invite",
+    inviteAdminToken: process.env.INVITE_ADMIN_TOKEN?.trim() || "",
   };
 }

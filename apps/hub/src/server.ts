@@ -11,7 +11,15 @@ import {
   type InstrumentRegistry,
 } from "./instruments.ts";
 import type { AlertEngine } from "./services/alertEngine.ts";
-import { AuthError, AuthService, isSessionToken, type PublicUser } from "./services/auth.ts";
+import {
+  AuthError,
+  AuthService,
+  isSessionToken,
+  normalizeEmail,
+  validateEmail,
+  type PublicUser,
+} from "./services/auth.ts";
+import { InviteService } from "./services/invites.ts";
 import { BarAggregator, type Timeframe } from "./services/barAggregator.ts";
 import {
   intervalApproxSeconds,
@@ -155,7 +163,9 @@ export function createHubServer(deps: HubServerDeps) {
   const auth = new AuthService(store, {
     mailer: deps.mailer ?? createMailer(config),
     appBaseUrl: config.appBaseUrl,
+    signupMode: config.signupMode,
   });
+  const invites = new InviteService(store, config.appBaseUrl);
   const telegramBot = deps.telegramBot ?? new TelegramBotService(store, config);
   const ipOpts = {
     trustFlyHeaders: config.trustFlyHeaders,
@@ -168,6 +178,7 @@ export function createHubServer(deps: HubServerDeps) {
   const authIpLimiter = new BoundedRateLimiter(30, 15 * 60_000);
   const subscribeLimiter = new BoundedRateLimiter(12, 60_000);
   const telegramActionLimiter = new BoundedRateLimiter(5, 60_000);
+  const adminLimiter = new BoundedRateLimiter(30, 60_000);
   const wsUpgradeLimiter = new BoundedRateLimiter(25, 60_000);
   const wsTickets = new WsTicketStore(30_000);
   const egress = new DailyEgressTracker(
@@ -242,6 +253,14 @@ export function createHubServer(deps: HubServerDeps) {
   };
 
   const clientIp = (req: http.IncomingMessage): string => extractClientIp(req, ipOpts);
+
+  /** Admin = ADMIN_USERS match by userId or account username (owner included). */
+  const isAdminIdentity = (identity: ResolvedIdentity | null): boolean => {
+    if (!identity) return false;
+    if (identity.userId === "owner" || config.adminUsers.has(identity.userId)) return true;
+    const username = identity.user?.username ?? store.getUserById(identity.userId)?.username;
+    return Boolean(username && config.adminUsers.has(username));
+  };
 
   // History backfill single-flight: many devices scrolling back over the
   // same range collapse into ONE upstream request, with a day-bucketed
@@ -349,7 +368,10 @@ export function createHubServer(deps: HubServerDeps) {
       res.setHeader("Access-Control-Allow-Origin", "*");
     }
     res.setHeader("Access-Control-Allow-Methods", "GET,PUT,POST,PATCH,DELETE,OPTIONS");
-    res.setHeader("Access-Control-Allow-Headers", "Content-Type,Authorization,X-Kandl-User,X-Bridge-Token");
+    res.setHeader(
+      "Access-Control-Allow-Headers",
+      "Content-Type,Authorization,X-Kandl-User,X-Bridge-Token,X-Admin-Token",
+    );
     if (req.method === "OPTIONS") {
       res.writeHead(204);
       res.end();
@@ -495,6 +517,7 @@ export function createHubServer(deps: HubServerDeps) {
         user: identity.user ?? null,
         identity: identity.userId,
         via: identity.via,
+        isAdmin: isAdminIdentity(identity),
         ...(identity.sessionExpiresAt ? { expiresAt: identity.sessionExpiresAt } : {}),
       });
       return;
@@ -625,6 +648,107 @@ export function createHubServer(deps: HubServerDeps) {
       const token = bearer || (typeof body?.token === "string" ? body.token : "");
       auth.logout(token);
       sendJsonTracked(res, 200, { ok: true });
+      return;
+    }
+
+    // ── Admin invites + allowlist (club-members sign-up gate) ──
+    // Auth: admin account session (ADMIN_USERS by userId/username) OR
+    // `x-admin-token` == INVITE_ADMIN_TOKEN (agent generation while
+    // Thomas is away). Codes/tokens are never logged.
+    if (
+      pathname === "/api/admin/invites" ||
+      pathname.startsWith("/api/admin/invites/") ||
+      pathname === "/api/admin/allowlist" ||
+      pathname.startsWith("/api/admin/allowlist/")
+    ) {
+      const adminLimit = adminLimiter.consume(`admin:${ip}`);
+      if (!adminLimit.allowed) {
+        res.setHeader("Retry-After", String(adminLimit.retryAfterSec));
+        sendJsonTracked(res, 429, {
+          error: "Too many admin requests. Please slow down.",
+          code: "RATE_LIMITED",
+          retryAfterSec: adminLimit.retryAfterSec,
+        });
+        return;
+      }
+      const headerToken =
+        typeof req.headers["x-admin-token"] === "string" ? req.headers["x-admin-token"].trim() : "";
+      const viaToken = Boolean(
+        config.inviteAdminToken && headerToken && safeTokenEqual(headerToken, config.inviteAdminToken),
+      );
+      const identity = viaToken ? null : resolveIdentity(req, reqUrl);
+      if (!viaToken && !isAdminIdentity(identity)) {
+        sendJsonTracked(res, 403, { error: "Admin permission required.", code: "ADMIN_REQUIRED" });
+        return;
+      }
+      const actor = viaToken
+        ? "agent-token"
+        : (identity?.user?.username ?? identity?.userId ?? "admin");
+
+      if (pathname === "/api/admin/invites" && req.method === "POST") {
+        const body = (await readBodyJson<Record<string, unknown>>(req, 16_384).catch(() => null)) ?? {};
+        const email = body.email != null && body.email !== "" ? normalizeEmail(body.email) : null;
+        if (email && validateEmail(email)) {
+          sendJsonTracked(res, 400, { error: "Enter a valid email address.", code: "INVALID_EMAIL" });
+          return;
+        }
+        const created = invites.createInvite({
+          email,
+          note: typeof body.note === "string" ? body.note : "",
+          expiresDays: typeof body.expiresDays === "number" ? body.expiresDays : undefined,
+          createdBy: actor,
+        });
+        sendJsonTracked(res, 201, created);
+        return;
+      }
+      if (pathname === "/api/admin/invites" && req.method === "GET") {
+        sendJsonTracked(res, 200, { invites: invites.listInvites(), counts: invites.counts() });
+        return;
+      }
+      if (pathname.startsWith("/api/admin/invites/") && req.method === "DELETE") {
+        const id = decodeURIComponent(pathname.slice("/api/admin/invites/".length));
+        const result = invites.revokeInvite(id);
+        if (result === "not-found") {
+          sendJsonTracked(res, 404, { error: "Invite not found.", code: "NOT_FOUND" });
+        } else if (result === "used") {
+          sendJsonTracked(res, 409, { error: "Invite already used.", code: "INVITE_USED" });
+        } else {
+          sendJsonTracked(res, 200, { ok: true, id, status: "revoked" });
+        }
+        return;
+      }
+      if (pathname === "/api/admin/allowlist" && req.method === "POST") {
+        const body = (await readBodyJson<Record<string, unknown>>(req, 16_384).catch(() => null)) ?? {};
+        const email = normalizeEmail(body.email);
+        if (validateEmail(email)) {
+          sendJsonTracked(res, 400, { error: "Enter a valid email address.", code: "INVALID_EMAIL" });
+          return;
+        }
+        const entry = invites.addAllowlist(
+          email,
+          typeof body.note === "string" ? body.note : "",
+          actor,
+        );
+        sendJsonTracked(res, 201, { ok: true, entry });
+        return;
+      }
+      if (pathname === "/api/admin/allowlist" && req.method === "GET") {
+        sendJsonTracked(res, 200, { allowlist: invites.listAllowlist() });
+        return;
+      }
+      if (pathname.startsWith("/api/admin/allowlist/") && req.method === "DELETE") {
+        const email = normalizeEmail(
+          decodeURIComponent(pathname.slice("/api/admin/allowlist/".length)),
+        );
+        const removed = invites.removeAllowlist(email);
+        sendJsonTracked(res, removed ? 200 : 404, {
+          ok: removed,
+          email,
+          ...(removed ? {} : { error: "Email not on allowlist.", code: "NOT_FOUND" }),
+        });
+        return;
+      }
+      sendJsonTracked(res, 404, { error: "Not found" });
       return;
     }
 
@@ -866,6 +990,7 @@ export function createHubServer(deps: HubServerDeps) {
         sendJsonTracked(res, 200, {
           userId,
           tier,
+          isAdmin: isAdminIdentity(identity),
           limits,
           usage: {
             alertsToday,

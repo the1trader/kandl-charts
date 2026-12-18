@@ -9,6 +9,8 @@ import {
   CHART_DESCRIPTION,
   CHART_TITLE,
   FORGOT_PASSWORD_DESCRIPTION,
+  INVITE_DESCRIPTION,
+  INVITE_TITLE,
   FORGOT_PASSWORD_TITLE,
   LANDING_DESCRIPTION,
   LANDING_TITLE,
@@ -27,6 +29,7 @@ import { AuthGateProvider } from "./auth/index.ts";
 import { ForgotPasswordPage } from "./auth/ForgotPasswordPage.tsx";
 import { ResetPasswordPage } from "./auth/ResetPasswordPage.tsx";
 import { VerifyEmailPage } from "./auth/VerifyEmailPage.tsx";
+import { captureInviteCode } from "./auth/invite.ts";
 import { registerAllSyncEntities } from "./sync/registerEntities.ts";
 import { bootstrapUserSync } from "./sync/userSync.ts";
 
@@ -162,7 +165,9 @@ export function Root() {
             ? FORGOT_PASSWORD_TITLE
             : route === "reset-password"
               ? RESET_PASSWORD_TITLE
-              : LANDING_TITLE;
+              : route === "invite"
+                ? INVITE_TITLE
+                : LANDING_TITLE;
     let meta = document.querySelector<HTMLMetaElement>('meta[name="description"]');
     if (!meta) {
       meta = document.createElement("meta");
@@ -178,7 +183,9 @@ export function Root() {
             ? FORGOT_PASSWORD_DESCRIPTION
             : route === "reset-password"
               ? RESET_PASSWORD_DESCRIPTION
-              : LANDING_DESCRIPTION;
+              : route === "invite"
+                ? INVITE_DESCRIPTION
+                : LANDING_DESCRIPTION;
   }, [route]);
 
   const navigate = (href: string) => {
@@ -186,6 +193,17 @@ export function Root() {
     setRoute(resolveRoute(window.location.pathname));
     setSearch(window.location.search);
   };
+
+  if (route === "invite") {
+    // Capture the one-time code to sessionStorage, strip it from the URL
+    // (never leave it in history/logs), and open sign-up in the terminal.
+    captureInviteCode(window.location.search);
+    const params = new URLSearchParams(window.location.search);
+    params.delete("code");
+    params.set("auth", "signup");
+    window.history.replaceState(null, "", `/chart?${params.toString()}`);
+    return <TerminalRoute />;
+  }
 
   if (route === "chart") return <TerminalRoute />;
 

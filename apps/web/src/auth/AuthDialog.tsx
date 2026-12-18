@@ -3,6 +3,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { KandlMark } from "../components/KandlLogo.tsx";
 import { AuthApiError, HUB_UNAVAILABLE_MESSAGE, authClient } from "./authClient.ts";
 import { ConfirmationSentView } from "./ConfirmationSent.tsx";
+import { clearStoredInviteCode, getStoredInviteCode } from "./invite.ts";
 import { useKandlAuthStore } from "./authStore.ts";
 import {
   Field,
@@ -70,6 +71,7 @@ function AuthDialogInner({
   const [username, setUsername] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [inviteCode, setInviteCode] = useState(() => getStoredInviteCode());
   const [fieldErrors, setFieldErrors] = useState<AuthFormErrors>({});
   const [formError, setFormError] = useState<string | null>(null);
   const [sent, setSent] = useState<SentState | null>(null);
@@ -113,7 +115,9 @@ function AuthDialogInner({
           password,
           username: username.trim().toLowerCase() || undefined,
           name: name.trim() || undefined,
+          inviteCode: inviteCode.trim() || undefined,
         });
+        clearStoredInviteCode();
         if (outcome.emailVerificationRequired) {
           // Account exists; confirmation pending. Only resume the gated
           // action when the hub also signed them in.
@@ -152,6 +156,10 @@ function AuthDialogInner({
           mailerConfigured: true,
           signedIn: false,
         });
+      } else if (err instanceof AuthApiError && err.code === "INVITE_REQUIRED") {
+        setFormError(
+          "Kandl is for club members — ask Thomas for an invite link, or sign up with the email he approved.",
+        );
       } else if (err instanceof AuthApiError && err.code === "EMAIL_TAKEN") {
         setFormError(err.message);
         setMode("login");
@@ -371,6 +379,28 @@ function AuthDialogInner({
                         describedBy={
                           fieldErrors.password ? `${formId}-password-error` : undefined
                         }
+                      />
+                    </Field>
+                  )}
+
+                  {mode === "signup" && (
+                    <Field
+                      id={`${formId}-invite`}
+                      label="Invite code"
+                      hint={
+                        inviteCode
+                          ? "Club member invite applied."
+                          : "Kandl is for club members — paste your invite code, or use the email Thomas approved."
+                      }
+                    >
+                      <input
+                        id={`${formId}-invite`}
+                        type="text"
+                        autoComplete="off"
+                        value={inviteCode}
+                        onChange={(e) => setInviteCode(e.target.value)}
+                        placeholder="Invite code"
+                        className={authInputClass()}
                       />
                     </Field>
                   )}

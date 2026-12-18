@@ -8,6 +8,7 @@ import {
   ResendMailer,
   type Mailer,
 } from "./mailer.ts";
+import { hashInviteCode } from "./invites.ts";
 import { BusyError, ConcurrencySemaphore } from "./security.ts";
 
 /**
@@ -212,54 +213,6 @@ export function isSessionToken(token: string): boolean {
   return token.startsWith(SESSION_TOKEN_PREFIX) && token.length > SESSION_TOKEN_PREFIX.length + 16;
 }
 
-/**
- * Fixed-window attempt limiter. Keys are caller-chosen (ip, ip+email).
- * In-memory only: a hub restart resets counters, which is acceptable for
- * the basic lockout this provides (credential stuffing still has to get
- * past scrypt cost + per-account caps while the hub is up).
- */
-export class AttemptLimiter {
-  private buckets = new Map<string, { count: number; windowStart: number }>();
-
-  constructor(
-    private readonly maxAttempts: number,
-    private readonly windowMs: number,
-    private readonly now: () => number = Date.now,
-  ) {}
-
-  /** Seconds until the caller may retry, or 0 when under the limit. */
-  retryAfterSec(key: string): number {
-    const bucket = this.buckets.get(key);
-    if (!bucket) return 0;
-    const elapsed = this.now() - bucket.windowStart;
-    if (elapsed >= this.windowMs) {
-      this.buckets.delete(key);
-      return 0;
-    }
-    if (bucket.count < this.maxAttempts) return 0;
-    return Math.max(1, Math.ceil((this.windowMs - elapsed) / 1000));
-  }
-
-  record(key: string): void {
-    const now = this.now();
-    const bucket = this.buckets.get(key);
-    if (!bucket || now - bucket.windowStart >= this.windowMs) {
-      this.buckets.set(key, { count: 1, windowStart: now });
-    } else {
-      bucket.count += 1;
-    }
-    if (this.buckets.size > 4096) {
-      for (const [k, b] of this.buckets) {
-        if (now - b.windowStart >= this.windowMs) this.buckets.delete(k);
-      }
-    }
-  }
-
-  clear(key: string): void {
-    this.buckets.delete(key);
-  }
-}
-
 export interface AuthServiceOptions {
   /** Transactional mailer; defaults to unconfigured (honest no-send). */
   mailer?: Mailer;
@@ -271,7 +224,7 @@ export interface AuthServiceOptions {
   loginFailureWindowMs?: number;
   /** Total login attempts per IP across all emails (default 25 / 15 min). */
   loginIpLimit?: number;
-  /** Registrations per ip before lockout (default 20 / hour). */
+  /** Gate-passed registrations per ip before lockout (default 5 / hour, persisted). */
   registerLimit?: number;
   registerWindowMs?: number;
   /** Max concurrent scrypt operations to prevent 256MB VM OOM (default 2). */
@@ -280,22 +233,44 @@ export interface AuthServiceOptions {
   maxQueuedScrypt?: number;
   /** Max persisted sessions per user (default 10). */
   maxSessionsPerUser?: number;
+  /**
+   * Sign-up gate. Production config defaults to "invite" (club members
+   * only: one-time invite code or allowlisted email); the service-level
+   * default stays "open" so direct unit construction is unchanged.
+   */
+  signupMode?: "invite" | "open";
   now?: () => number;
+}
+
+export const INVITE_REQUIRED_MESSAGE =
+  "Kandl is for club members — ask Thomas for an invite link, or sign up with the email he approved.";
+
+const HOUR_MS = 60 * 60 * 1000;
+const DAY_MS = 24 * HOUR_MS;
+/** Global auth-email budget vs Resend free 100/day: 80 total, of which
+ *  non-confirmation mail (reset/exists/change) may use at most 60 —
+ *  20/day stays reserved for legit invite-registration confirmations. */
+export const AUTH_EMAIL_DAILY_BUDGET = 80;
+export const AUTH_EMAIL_NONCONFIRM_DAILY_BUDGET = 60;
+
+interface RateRule {
+  bucket: string;
+  limits: Array<{ max: number; windowMs: number }>;
+  cooldownMs?: number;
 }
 
 export class AuthService {
   private readonly sessionTtlMs: number;
-  private readonly loginFailures: AttemptLimiter;
-  private readonly loginIpLimiter: AttemptLimiter;
-  private readonly registerAttempts: AttemptLimiter;
-  /** Token redemption attempts (verify/reset) per ip — same shape as login lockout. */
-  private readonly tokenAttempts: AttemptLimiter;
-  /** Outbound account mail per purpose+address: a victim address must not be mail-bombed. */
-  private readonly emailSends: AttemptLimiter;
+  private readonly loginFailureLimit: number;
+  private readonly loginFailureWindowMs: number;
+  private readonly loginIpLimit: number;
+  private readonly registerLimit: number;
+  private readonly registerWindowMs: number;
   private readonly mailer: Mailer;
   private readonly appBaseUrl: string;
   private readonly scryptGate: ConcurrencySemaphore;
   private readonly maxSessionsPerUser: number;
+  private readonly signupMode: "invite" | "open";
   private readonly now: () => number;
   private dummyHashPromise: Promise<string> | null = null;
 
@@ -309,23 +284,13 @@ export class AuthService {
   ) {
     this.sessionTtlMs = opts.sessionTtlMs ?? DEFAULT_SESSION_TTL_MS;
     this.now = opts.now ?? Date.now;
-    this.loginFailures = new AttemptLimiter(
-      opts.loginFailureLimit ?? 10,
-      opts.loginFailureWindowMs ?? 15 * 60 * 1000,
-      this.now,
-    );
-    this.loginIpLimiter = new AttemptLimiter(
-      opts.loginIpLimit ?? 25,
-      opts.loginFailureWindowMs ?? 15 * 60 * 1000,
-      this.now,
-    );
-    this.registerAttempts = new AttemptLimiter(
-      opts.registerLimit ?? 20,
-      opts.registerWindowMs ?? 60 * 60 * 1000,
-      this.now,
-    );
-    this.tokenAttempts = new AttemptLimiter(10, 15 * 60 * 1000, this.now);
-    this.emailSends = new AttemptLimiter(3, 60 * 60 * 1000, this.now);
+    this.loginFailureLimit = opts.loginFailureLimit ?? 10;
+    this.loginFailureWindowMs = opts.loginFailureWindowMs ?? 15 * 60 * 1000;
+    this.loginIpLimit = opts.loginIpLimit ?? 25;
+    // Persisted register cap per IP (was in-memory 20/hr): club sign-ups
+    // are invite-gated, so a tight cap only bites farming/NAT abuse.
+    this.registerLimit = opts.registerLimit ?? 5;
+    this.registerWindowMs = opts.registerWindowMs ?? HOUR_MS;
     this.mailer = opts.mailer ?? new ResendMailer();
     this.appBaseUrl = (opts.appBaseUrl?.trim() || "https://kandl.one").replace(/\/+$/, "");
     this.scryptGate = new ConcurrencySemaphore(
@@ -333,6 +298,55 @@ export class AuthService {
       opts.maxQueuedScrypt ?? 6,
     );
     this.maxSessionsPerUser = opts.maxSessionsPerUser ?? 10;
+    this.signupMode = opts.signupMode ?? "open";
+  }
+
+  // ── Persisted rate limiting (SQLite auth_rate_events) ──────
+  // Buckets are SHA-256 hashed so raw emails/IPs never sit in the DB.
+  // All checks+records are synchronous sqlite — no await between check
+  // and record, so concurrent requests cannot race past a cap.
+
+  private rateBucket(key: string): string {
+    return crypto.createHash("sha256").update(key, "utf8").digest("hex").slice(0, 32);
+  }
+
+  /** Seconds until under the cap, or 0. Mirrors AttemptLimiter semantics. */
+  private rateRetryAfterSec(key: string, max: number, windowMs: number): number {
+    const bucket = this.rateBucket(key);
+    const now = this.now();
+    if (this.store.countRateEvents(bucket, now - windowMs) < max) return 0;
+    const oldest = this.store.oldestRateEventAt(bucket, now - windowMs);
+    if (oldest == null) return 0;
+    return Math.max(1, Math.ceil((oldest + windowMs - now) / 1000));
+  }
+
+  private rateRecord(key: string): void {
+    this.store.recordRateEvent(this.rateBucket(key), this.now());
+  }
+
+  private rateClear(key: string): void {
+    this.store.clearRateEvents(this.rateBucket(key));
+  }
+
+  /**
+   * Atomically check every rule (windows + cooldown) and, only if all
+   * pass, record one event in each bucket. Returns false when capped —
+   * nothing is recorded, so over-limit probing doesn't extend lockouts.
+   */
+  private tryConsumeRates(rules: RateRule[]): boolean {
+    const now = this.now();
+    for (const rule of rules) {
+      const bucket = this.rateBucket(rule.bucket);
+      if (rule.cooldownMs) {
+        const last = this.store.lastRateEventAt(bucket);
+        if (last != null && now - last < rule.cooldownMs) return false;
+      }
+      for (const limit of rule.limits) {
+        if (this.store.countRateEvents(bucket, now - limit.windowMs) >= limit.max) return false;
+      }
+    }
+    for (const rule of rules) this.store.recordRateEvent(this.rateBucket(rule.bucket), now);
+    return true;
   }
 
   private async runScrypt<T>(fn: () => Promise<T>): Promise<T> {
@@ -363,10 +377,12 @@ export class AuthService {
     name?: unknown;
     firstName?: unknown;
     lastName?: unknown;
+    /** One-time club invite code (invite mode; alternative: allowlisted email). */
+    inviteCode?: unknown;
     ip?: string;
   }): Promise<GenericEmailResult> {
     const ip = input.ip || "unknown";
-    const retry = this.registerAttempts.retryAfterSec(`register:${ip}`);
+    const retry = this.rateRetryAfterSec(`register:${ip}`, this.registerLimit, this.registerWindowMs);
     if (retry > 0) {
       throw new AuthError(429, "RATE_LIMITED", "Too many sign-up attempts. Please try again later.", retry);
     }
@@ -388,9 +404,38 @@ export class AuthService {
       throw new AuthError(400, "INVALID_NAME", `Name must be at most ${NAME_MAX_LENGTH} characters.`);
     }
 
-    // Count only attempts that reached account creation, so a typo'd
-    // email doesn't burn the quota but account-farming does.
-    this.registerAttempts.record(`register:${ip}`);
+    // Club-members gate (invite mode): allowlisted email OR a valid
+    // one-time invite code. Checked before the existing-account lookup
+    // so the response never enumerates registered emails; existing
+    // members use login / resend-confirmation, which stay ungated.
+    // The code is only *consumed* atomically with new-user creation
+    // below — a re-register of an existing email never burns it.
+    let inviteCodeHash: string | null = null;
+    if (this.signupMode === "invite" && !this.store.isAllowlisted(email)) {
+      const code = typeof input.inviteCode === "string" ? input.inviteCode.trim() : "";
+      const invite = code ? this.store.getInviteByCodeHash(hashInviteCode(code)) : null;
+      const valid =
+        invite != null &&
+        invite.usedAt == null &&
+        invite.revokedAt == null &&
+        invite.expiresAt > this.now() &&
+        (invite.email == null || invite.email === email);
+      if (!valid) {
+        // Failed invite attempts are rate-limited per IP (code guessing),
+        // but never burn the email's confirmation quota.
+        const failRetry = this.rateRetryAfterSec(`invite-fail:${ip}`, 10, HOUR_MS);
+        if (failRetry > 0) {
+          throw new AuthError(429, "RATE_LIMITED", "Too many sign-up attempts. Please try again later.", failRetry);
+        }
+        this.rateRecord(`invite-fail:${ip}`);
+        throw new AuthError(403, "INVITE_REQUIRED", INVITE_REQUIRED_MESSAGE);
+      }
+      inviteCodeHash = invite.codeHash;
+    }
+
+    // Count only attempts that passed validation + invite gate, so a
+    // typo'd email or missing invite doesn't burn the register quota.
+    this.rateRecord(`register:${ip}`);
 
     const existing = this.store.getUserByEmail(email);
     if (username) {
@@ -424,8 +469,17 @@ export class AuthService {
       pendingEmail: null,
     };
     try {
-      this.store.createUser(user);
-    } catch {
+      if (inviteCodeHash) {
+        // Atomic consume: exactly one racer wins the one-time code.
+        const consumed = this.store.createUserWithInvite(user, inviteCodeHash, this.now());
+        if (!consumed) {
+          throw new AuthError(403, "INVITE_REQUIRED", INVITE_REQUIRED_MESSAGE);
+        }
+      } else {
+        this.store.createUser(user);
+      }
+    } catch (err) {
+      if (err instanceof AuthError) throw err;
       // Unique email/username race. Stay generic for email; a username
       // race is indistinguishable here, and the retry will surface
       // USERNAME_TAKEN cleanly if that was the cause.
@@ -472,9 +526,29 @@ export class AuthService {
   /** Generic: re-sends confirmation only if an unverified account exists. */
   async resendConfirmation(input: { email?: unknown; ip?: string }): Promise<GenericEmailResult> {
     const email = normalizeEmail(input.email);
+    const ip = input.ip || "unknown";
     if (!validateEmail(email)) {
-      const user = this.store.getUserByEmail(email);
-      if (user && user.emailVerifiedAt == null) await this.sendConfirmation(user);
+      // Persisted caps, recorded regardless of account existence so the
+      // response/state never probes existence: 3/day/email + 60s
+      // cooldown, 5/hour + 20/day per IP. Over-limit = silent drop.
+      const allowed = this.tryConsumeRates([
+        {
+          bucket: `resend:${email}`,
+          limits: [{ max: 3, windowMs: DAY_MS }],
+          cooldownMs: 60_000,
+        },
+        {
+          bucket: `resend-ip:${ip}`,
+          limits: [
+            { max: 5, windowMs: HOUR_MS },
+            { max: 20, windowMs: DAY_MS },
+          ],
+        },
+      ]);
+      if (allowed) {
+        const user = this.store.getUserByEmail(email);
+        if (user && user.emailVerifiedAt == null) await this.sendConfirmation(user);
+      }
     }
     return this.genericEmailResult();
   }
@@ -485,8 +559,29 @@ export class AuthService {
    */
   async forgotPassword(input: { email?: unknown; ip?: string }): Promise<GenericEmailResult> {
     const email = normalizeEmail(input.email);
+    const ip = input.ip || "unknown";
     if (!validateEmail(email)) {
-      const user = this.store.getUserByEmail(email);
+      // Persisted caps, recorded regardless of account existence:
+      // per-email 3/hour + 5/day + 60s cooldown; per-IP 5/hour +
+      // 20/day. Over-limit = same generic response, no email, no token.
+      const allowed = this.tryConsumeRates([
+        {
+          bucket: `forgot:${email}`,
+          limits: [
+            { max: 3, windowMs: HOUR_MS },
+            { max: 5, windowMs: DAY_MS },
+          ],
+          cooldownMs: 60_000,
+        },
+        {
+          bucket: `forgot-ip:${ip}`,
+          limits: [
+            { max: 5, windowMs: HOUR_MS },
+            { max: 20, windowMs: DAY_MS },
+          ],
+        },
+      ]);
+      const user = allowed ? this.store.getUserByEmail(email) : null;
       if (user && user.emailVerifiedAt != null) {
         await this.sendAccountMail(`reset:${email}`, async () => {
           const token = this.issueAuthToken(user.id, "password_reset", email, RESET_TOKEN_TTL_MS);
@@ -526,7 +621,7 @@ export class AuthService {
     const user = this.store.getUserById(input.userId);
     if (!user) throw new AuthError(401, "UNAUTHORIZED", "Unauthorized");
     const failKey = `change-password:${user.id}`;
-    const retry = this.loginFailures.retryAfterSec(failKey);
+    const retry = this.rateRetryAfterSec(failKey, this.loginFailureLimit, this.loginFailureWindowMs);
     if (retry > 0) {
       throw new AuthError(429, "RATE_LIMITED", "Too many attempts. Please try again later.", retry);
     }
@@ -536,10 +631,10 @@ export class AuthService {
       typeof input.currentPassword === "string" &&
       (await this.runScrypt(() => verifyPassword(input.currentPassword as string, user.passwordHash)));
     if (!ok) {
-      this.loginFailures.record(failKey);
+      this.rateRecord(failKey);
       throw new AuthError(401, "INVALID_CREDENTIALS", "Current password is incorrect.");
     }
-    this.loginFailures.clear(failKey);
+    this.rateClear(failKey);
     this.store.updatePasswordHash(user.id, await this.runScrypt(() => hashPassword(input.newPassword as string)));
     this.store.deleteSessionsForUser(user.id, hashSessionToken(input.currentSessionToken));
     this.store.deleteAuthTokensForUser(user.id, "password_reset");
@@ -559,7 +654,7 @@ export class AuthService {
     const user = this.store.getUserById(input.userId);
     if (!user) throw new AuthError(401, "UNAUTHORIZED", "Unauthorized");
     const failKey = `change-email:${user.id}`;
-    const retry = this.loginFailures.retryAfterSec(failKey);
+    const retry = this.rateRetryAfterSec(failKey, this.loginFailureLimit, this.loginFailureWindowMs);
     if (retry > 0) {
       throw new AuthError(429, "RATE_LIMITED", "Too many attempts. Please try again later.", retry);
     }
@@ -573,10 +668,10 @@ export class AuthService {
       typeof input.password === "string" &&
       (await this.runScrypt(() => verifyPassword(input.password as string, user.passwordHash)));
     if (!ok) {
-      this.loginFailures.record(failKey);
+      this.rateRecord(failKey);
       throw new AuthError(401, "INVALID_CREDENTIALS", "Password is incorrect.");
     }
-    this.loginFailures.clear(failKey);
+    this.rateClear(failKey);
     const holder = this.store.getUserByEmail(newEmail);
     if (holder && holder.id !== user.id) {
       // Authenticated probe still gets no explicit "exists" signal.
@@ -643,17 +738,17 @@ export class AuthService {
     const email = normalizeEmail(input.email);
     const ip = input.ip || "unknown";
     const ipKey = `login-ip:${ip}`;
-    const ipRetry = this.loginIpLimiter.retryAfterSec(ipKey);
+    const ipRetry = this.rateRetryAfterSec(ipKey, this.loginIpLimit, this.loginFailureWindowMs);
     if (ipRetry > 0) {
       throw new AuthError(429, "RATE_LIMITED", "Too many login attempts from this network. Please try again later.", ipRetry);
     }
     const failKey = `login:${ip}:${email}`;
-    const retry = this.loginFailures.retryAfterSec(failKey);
+    const retry = this.rateRetryAfterSec(failKey, this.loginFailureLimit, this.loginFailureWindowMs);
     if (retry > 0) {
       throw new AuthError(429, "RATE_LIMITED", "Too many failed login attempts. Please try again later.", retry);
     }
     if (typeof input.password !== "string" || input.password.length === 0 || input.password.length > PASSWORD_MAX_LENGTH) {
-      this.loginIpLimiter.record(ipKey);
+      this.rateRecord(ipKey);
       throw new AuthError(401, "INVALID_CREDENTIALS", "Invalid email or password.");
     }
 
@@ -664,11 +759,11 @@ export class AuthService {
     const hashToCheck = user?.passwordHash ?? (await this.dummyHash());
     const ok = await this.runScrypt(() => verifyPassword(input.password as string, hashToCheck));
     if (!user || !ok) {
-      this.loginFailures.record(failKey);
-      this.loginIpLimiter.record(ipKey);
+      this.rateRecord(failKey);
+      this.rateRecord(ipKey);
       throw new AuthError(401, "INVALID_CREDENTIALS", "Invalid email or password.");
     }
-    this.loginFailures.clear(failKey);
+    this.rateClear(failKey);
     if (user.emailVerifiedAt == null) {
       // Password proven, so naming the state leaks nothing new. The
       // account stays inert until the confirmation link is clicked.
@@ -757,16 +852,42 @@ export class AuthService {
   }
 
   /**
-   * Send account mail under the per-address cap (3/hour/purpose). When
-   * capped, silently skip: responses stay generic and a victim address
-   * can't be mail-bombed via register/resend/forgot.
+   * Send account mail under persisted caps: per-address/purpose
+   * (60s cooldown, 3/hour; confirmation 3/day, other 5/day) plus the
+   * global daily budget (80/day total vs Resend free 100/day;
+   * non-confirmation mail capped at 60/day so 20 stay reserved for
+   * invite-registration confirmations). No owner bypass. When capped,
+   * silently skip: responses stay generic and a victim address can't
+   * be mail-bombed via register/resend/forgot. Unconfigured mailer
+   * records nothing, so resend works once mail is set up.
    */
   private async sendAccountMail(
     key: string,
     send: () => Promise<{ sent: boolean }>,
   ): Promise<boolean> {
-    if (this.emailSends.retryAfterSec(key) > 0) return false;
-    this.emailSends.record(key);
+    if (!this.mailer.configured) return false;
+    const isConfirmation = key.startsWith("verify:");
+    const rules: RateRule[] = [
+      {
+        bucket: `mail:${key}`,
+        limits: [
+          { max: 3, windowMs: HOUR_MS },
+          { max: isConfirmation ? 3 : 5, windowMs: DAY_MS },
+        ],
+        cooldownMs: 60_000,
+      },
+      {
+        bucket: "auth-email:all",
+        limits: [{ max: AUTH_EMAIL_DAILY_BUDGET, windowMs: DAY_MS }],
+      },
+    ];
+    if (!isConfirmation) {
+      rules.push({
+        bucket: "auth-email:other",
+        limits: [{ max: AUTH_EMAIL_NONCONFIRM_DAILY_BUDGET, windowMs: DAY_MS }],
+      });
+    }
+    if (!this.tryConsumeRates(rules)) return false;
     try {
       const result = await send();
       return result.sent;
@@ -835,12 +956,12 @@ export class AuthService {
     purposes: AuthTokenPurpose[],
   ): { userId: string; purpose: AuthTokenPurpose; email: string } {
     const failKey = `token:${ip || "unknown"}`;
-    const retry = this.tokenAttempts.retryAfterSec(failKey);
+    const retry = this.rateRetryAfterSec(failKey, 10, 15 * 60 * 1000);
     if (retry > 0) {
       throw new AuthError(429, "RATE_LIMITED", "Too many attempts. Please try again later.", retry);
     }
     const fail = (): never => {
-      this.tokenAttempts.record(failKey);
+      this.rateRecord(failKey);
       throw invalidTokenError();
     };
     if (typeof rawToken !== "string" || rawToken.length < 16 || rawToken.length > 256) fail();
