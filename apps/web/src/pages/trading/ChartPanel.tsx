@@ -1732,6 +1732,10 @@ export function ChartPanel({
     drawingManagerRef.current?.setContractSize(symbolInfo?.contractSize ?? 0);
   }, [symbolInfo]);
   useEffect(() => {
+    // Label masks must match the canvas behind the text.
+    drawingManagerRef.current?.setBackground(colors.background);
+  }, [colors.background]);
+  useEffect(() => {
     const refresh = () => {
       styleDefaultsRef.current = getStyleDefaults();
       drawingManagerRef.current?.setStyleDefaults(styleDefaultsRef.current);
@@ -2475,18 +2479,48 @@ export function ChartPanel({
   // Global toolbar / hotkey command bridge (snapshot, settings, reset view, object tree)
   useEffect(() => {
     if (!isActivePane) return;
-    const captureMeta = () => ({
-      symbol: selectedSymbol,
-      timeframe,
-      priceText: tick ? tick.bid.toFixed(effectiveDigits) : undefined,
-      isDark,
-      // "@username" creator line when signed in; undefined = kandl.one only.
-      username: resolveSnapshotUsername(getAuthState().user),
-      capturedAtMs: Date.now(),
-      isLive: marketStatus === "live",
-      sessionAlignment,
-      pixelRatio: window.devicePixelRatio,
-    });
+    const captureMeta = () => {
+      // Price-tag anchor: last price's Y on the canvas (CSS px) + scale
+      // width, measured at capture so the tag sits on the price line
+      // even when the on-chart countdown badge is pref-hidden.
+      const anchorPrice = countdownAnchorPrice ?? tick?.bid ?? null;
+      let priceY: number | undefined;
+      let priceScaleWidth: number | undefined;
+      const series = candleSeriesRef.current;
+      const chart = chartRef.current;
+      if (series && anchorPrice != null && Number.isFinite(anchorPrice)) {
+        const coord = series.priceToCoordinate(anchorPrice);
+        if (typeof coord === "number" && Number.isFinite(coord)) priceY = coord;
+      }
+      if (chart) {
+        try {
+          const measured = chart.priceScale(activeScaleSide).width();
+          if (Number.isFinite(measured) && measured >= 44) {
+            priceScaleWidth = Math.round(measured);
+          }
+        } catch {
+          /* scale width is cosmetic; tag falls back to default width */
+        }
+      }
+      return {
+        symbol: selectedSymbol,
+        timeframe,
+        priceText:
+          anchorPrice != null ? anchorPrice.toFixed(effectiveDigits) : undefined,
+        isDark,
+        // "@username" creator line when signed in; undefined = kandl.one only.
+        username: resolveSnapshotUsername(getAuthState().user),
+        capturedAtMs: Date.now(),
+        isLive: marketStatus === "live",
+        sessionAlignment,
+        // Capture stamp in the chart's timezone, not UTC.
+        timezone: chartPrefs.timezone,
+        priceY,
+        priceScaleWidth,
+        scaleSide: activeScaleSide,
+        pixelRatio: window.devicePixelRatio,
+      };
+    };
     const onSnapshotCopy = () => {
       const chart = chartRef.current;
       if (!chart) return;
@@ -2533,7 +2567,7 @@ export function ChartPanel({
       window.removeEventListener("kandl:reset-view", onReset);
       window.removeEventListener("kandl:open-object-tree", onOpenObjTree);
     };
-  }, [isActivePane, selectedSymbol, timeframe, tick, effectiveDigits, isDark, marketStatus, sessionAlignment, handleResetView, openChartSettings]);
+  }, [isActivePane, selectedSymbol, timeframe, tick, countdownAnchorPrice, effectiveDigits, isDark, marketStatus, sessionAlignment, chartPrefs.timezone, activeScaleSide, handleResetView, openChartSettings]);
 
   // ── Replay trade event markers ─────────────────────────────
   useEffect(() => {
@@ -2784,6 +2818,7 @@ export function ChartPanel({
       timeframe: timeframeRef.current,
       accountEquity: accountEquityRef.current,
       contractSize: symbolInfoRef.current?.contractSize ?? 0,
+      background: colorsRef.current.background,
       callbacks: {
         onAdd: (d) => onAddDrawingRef.current(d),
         onUpdate: (d) => onUpdateDrawingRef.current?.(d),

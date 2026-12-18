@@ -3,16 +3,17 @@ import {
   drawKandlMark,
   normalizeSnapshotUsername,
   resolveSnapshotUsername,
-  SNAPSHOT_FOOTER_HEIGHT,
-  SNAPSHOT_FOOTER_MARK_SIZE,
   SNAPSHOT_HEADER_HEIGHT,
-  SNAPSHOT_HEADER_MARK_SIZE,
   SNAPSHOT_HEADER_TITLE_PX,
+  SNAPSHOT_OVERLAY_BOTTOM_OFFSET,
+  SNAPSHOT_OVERLAY_MARK_SIZE,
+  SNAPSHOT_OVERLAY_WORDMARK_PX,
   snapshotBarCloseCountdown,
   snapshotCreatorLine,
-  snapshotFooterLayout,
-  snapshotLiveLabel,
+  snapshotOverlayLayout,
+  snapshotPriceTagLayout,
   snapshotScale,
+  snapshotTimestampLabel,
   snapshotUsernameLabel,
   truncateToWidth,
 } from "../chartSnapshot.ts";
@@ -92,44 +93,104 @@ describe("snapshotBarCloseCountdown", () => {
   });
 });
 
-describe("snapshotLiveLabel", () => {
-  const captured = Date.UTC(2026, 11, 18, 19, 7, 27);
+describe("snapshotTimestampLabel", () => {
+  // 2026-12-18T19:43:05Z = 02:43 ICT next day in Bangkok.
+  const captured = Date.UTC(2026, 11, 18, 19, 43, 5);
 
-  it("shows Live + countdown intraday, plain Live on D/W", () => {
-    expect(snapshotLiveLabel("15m", captured, true, "utc")).toBe("Live · closes in 7:33");
-    expect(snapshotLiveLabel("1d", captured, true)).toBe("Live");
-    expect(snapshotLiveLabel("1w", captured, true)).toBe("Live");
+  it("stamps capture time in the chart timezone with its zone label", () => {
+    expect(snapshotTimestampLabel(captured, "Asia/Bangkok")).toBe(
+      "19 Dec 2026, 02:43 ICT",
+    );
+    expect(snapshotTimestampLabel(captured, "America/New_York")).toBe(
+      "18 Dec 2026, 14:43 EST",
+    );
   });
 
-  it("shows nothing when the feed is not live", () => {
-    expect(snapshotLiveLabel("15m", captured, false)).toBeNull();
-    expect(snapshotLiveLabel("15m", captured, undefined)).toBeNull();
+  it("keeps UTC only when the chart is set to UTC", () => {
+    expect(snapshotTimestampLabel(captured, "UTC")).toBe(
+      "18 Dec 2026, 19:43 UTC",
+    );
+  });
+
+  it("falls back to local time for local/invalid zones", () => {
+    const local = snapshotTimestampLabel(captured, "local");
+    expect(local).toMatch(/^\d{1,2} Dec 2026, \d{2}:\d{2} \S+$/);
+    expect(snapshotTimestampLabel(captured, "Not/AZone")).toBe(local);
+    expect(snapshotTimestampLabel(captured, undefined)).toBe(local);
   });
 });
 
-describe("snapshot branding size and placement", () => {
-  it("keeps the mark and header text readable at 1x", () => {
-    // Regression: generic 3-bar glyph at ~14px + 10px stamp text read as
-    // a wrong, almost-invisible logo in shared images (2026-12-19).
-    expect(SNAPSHOT_HEADER_MARK_SIZE).toBeGreaterThanOrEqual(30);
-    expect(SNAPSHOT_FOOTER_MARK_SIZE).toBeGreaterThanOrEqual(24);
-    expect(SNAPSHOT_HEADER_TITLE_PX).toBeGreaterThanOrEqual(15);
-    expect(SNAPSHOT_HEADER_HEIGHT).toBeGreaterThanOrEqual(60);
+describe("snapshot slim branding geometry", () => {
+  it("adds only the slim header height — no footer strip", () => {
+    // Regression: 64px header + 46px footer was overkill and stole
+    // chart space (Thomas, 2026-12-19). One 36px text header total.
+    expect(SNAPSHOT_HEADER_HEIGHT).toBe(36);
+    expect(SNAPSHOT_HEADER_TITLE_PX).toBeGreaterThanOrEqual(13);
+    expect(SNAPSHOT_OVERLAY_MARK_SIZE).toBe(20);
+    expect(SNAPSHOT_OVERLAY_WORDMARK_PX).toBe(14);
   });
 
-  it("puts branding in a footer strip below the chart, not over the axis", () => {
-    const footer = snapshotFooterLayout(900, 1);
-    expect(footer.height).toBe(SNAPSHOT_FOOTER_HEIGHT);
-    expect(footer.y + footer.height).toBe(900);
-    expect(footer.markSize).toBe(SNAPSHOT_FOOTER_MARK_SIZE);
-    expect(footer.wordmarkX).toBeGreaterThan(footer.markX + footer.markSize);
+  it("places the mark on-canvas bottom-left, above the time axis", () => {
+    const overlay = snapshotOverlayLayout(900, 1, 44);
+    expect(overlay.x).toBe(12);
+    expect(overlay.markSize).toBe(SNAPSHOT_OVERLAY_MARK_SIZE);
+    // Pill bottom clears the axis labels by the bottom offset.
+    expect(overlay.y + overlay.height).toBe(
+      900 - SNAPSHOT_OVERLAY_BOTTOM_OFFSET,
+    );
+    expect(overlay.wordmarkX).toBeGreaterThan(overlay.markX + overlay.markSize);
+    expect(overlay.x + overlay.width).toBeLessThan(200);
   });
 
-  it("scales footer placement with pixel ratio", () => {
-    const footer = snapshotFooterLayout(1800, 2);
-    expect(footer.height).toBe(SNAPSHOT_FOOTER_HEIGHT * 2);
-    expect(footer.markSize).toBe(SNAPSHOT_FOOTER_MARK_SIZE * 2);
-    expect(footer.y + footer.height).toBe(1800);
+  it("scales overlay placement with pixel ratio", () => {
+    const overlay = snapshotOverlayLayout(1800, 2, 88);
+    expect(overlay.markSize).toBe(SNAPSHOT_OVERLAY_MARK_SIZE * 2);
+    expect(overlay.y + overlay.height).toBe(
+      1800 - SNAPSHOT_OVERLAY_BOTTOM_OFFSET * 2,
+    );
+  });
+});
+
+describe("snapshotPriceTagLayout", () => {
+  const base = {
+    outWidth: 1200,
+    outHeight: 800,
+    headerHeight: SNAPSHOT_HEADER_HEIGHT,
+    scaleWidthCss: 68,
+    side: "right" as const,
+    hasCountdown: true,
+    scale: 1,
+  };
+
+  it("sits flush right, centred on the price line", () => {
+    const tag = snapshotPriceTagLayout({ ...base, priceY: 400 });
+    expect(tag.width).toBe(68);
+    expect(tag.height).toBe(30);
+    expect(tag.x + tag.width).toBe(1200);
+    expect(tag.y + tag.height / 2).toBe(400);
+  });
+
+  it("clamps inside the chart area at both extremes", () => {
+    const top = snapshotPriceTagLayout({ ...base, priceY: 10 });
+    expect(top.y).toBe(SNAPSHOT_HEADER_HEIGHT + 4);
+    const bottom = snapshotPriceTagLayout({ ...base, priceY: 900 });
+    expect(bottom.y + bottom.height).toBe(
+      800 - SNAPSHOT_OVERLAY_BOTTOM_OFFSET,
+    );
+  });
+
+  it("price-only tag is shorter; left scale flushes left; retina scales", () => {
+    const tag = snapshotPriceTagLayout({
+      ...base,
+      priceY: 400,
+      hasCountdown: false,
+      side: "left",
+      scale: 2,
+      headerHeight: SNAPSHOT_HEADER_HEIGHT * 2,
+    });
+    expect(tag.x).toBe(0);
+    expect(tag.height).toBe(36);
+    expect(tag.width).toBe(136);
   });
 });
 

@@ -7,8 +7,10 @@ import type {
 import {
   alignedBlockOrigin,
   alignedLineOffset,
+  labelMaskRect,
   lineLabelOrigin,
   resolveTextAlign,
+  segmentIntersectsRect,
   segmentTextAnchor,
   type AlignBox,
 } from "./text-align";
@@ -164,21 +166,21 @@ export function renderEntry(
 ): void {
   switch (e.d.type) {
     case "trendline":
-      renderTrendline(scope, e);
+      renderTrendline(scope, e, info);
       break;
     case "horizontal":
-      renderHorizontal(scope, e);
+      renderHorizontal(scope, e, info);
       break;
     case "horizontal-ray":
-      renderHorizontalRay(scope, e);
+      renderHorizontalRay(scope, e, info);
       break;
     case "path":
     case "brush":
     case "highlighter":
-      renderPath(scope, e);
+      renderPath(scope, e, info);
       break;
     case "callout":
-      renderCallout(scope, e);
+      renderCallout(scope, e, info);
       break;
     case "price-label":
       renderPriceLabel(scope, e, info);
@@ -187,7 +189,7 @@ export function renderEntry(
       renderRectangle(scope, e);
       break;
     case "cross-line":
-      renderCrossLine(scope, e);
+      renderCrossLine(scope, e, info);
       break;
     case "info-line":
     case "trend-angle":
@@ -204,7 +206,7 @@ export function renderEntry(
       renderPosition(scope, e, info);
       break;
     case "vertical":
-      renderVertical(scope, e);
+      renderVertical(scope, e, info);
       break;
     case "channel":
       renderChannel(scope, e);
@@ -213,16 +215,16 @@ export function renderEntry(
       renderFlatChannel(scope, e);
       break;
     case "arc":
-      renderArc(scope, e);
+      renderArc(scope, e, info);
       break;
     case "pitchfork":
-      renderPitchfork(scope, e);
+      renderPitchfork(scope, e, info);
       break;
     case "ellipse":
       renderEllipse(scope, e);
       break;
     case "arrow":
-      renderArrow(scope, e);
+      renderArrow(scope, e, info);
       break;
     case "triangle":
       renderTriangle(scope, e);
@@ -258,16 +260,6 @@ function extendBitmapSegment(a: BPt, b: BPt, d: DrawingLine, paneWidth: number):
   return a.x <= b.x ? [outL, outR] : [outR, outL];
 }
 
-function drawMidpointIfEnabled(
-  scope: BitmapCoordinatesRenderingScope,
-  e: ResolvedEntry,
-  a: BPt,
-  b: BPt,
-  stroke: string,
-): void {
-  if (e.d.showMidpoint && showHandles(e)) drawMidpointHandle(scope, a, b, stroke);
-}
-
 /** Stats readout at the geometric left/center/right of segment a→b. */
 function drawStatsIfEnabled(
   scope: BitmapCoordinatesRenderingScope,
@@ -289,7 +281,7 @@ function drawStatsIfEnabled(
   drawStatsBox(scope, anchor, e.stats, e.d, a);
 }
 
-function renderVertical(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntry): void {
+function renderVertical(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntry, info: DrawCtxInfo): void {
   if (e.x1 === null) return;
   const x = Math.round(e.x1 * scope.horizontalPixelRatio);
   strokeLine(
@@ -316,15 +308,20 @@ function renderVertical(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntry
         : align.h === "right"
           ? x + gap
           : x - block.width / 2;
+    const inset = Math.min(4 * scope.horizontalPixelRatio, Math.max(0, (scope.bitmapSize.width - block.width) / 2));
     origin.x = Math.min(
-      Math.max(origin.x, 0),
-      Math.max(0, scope.bitmapSize.width - block.width),
+      Math.max(origin.x, inset),
+      Math.max(inset, scope.bitmapSize.width - block.width - inset),
     );
-    drawTextBlock(scope, origin, block, e.d, align.h);
+    const mask = labelMaskRect(origin, block, 4 * scope.horizontalPixelRatio);
+    const struck = segmentIntersectsRect(
+      { x, y: 0 },
+      { x, y: scope.bitmapSize.height },
+      mask,
+    );
+    drawTextBlock(scope, origin, block, e.d, align.h, struck ? info.background : undefined);
   }
-  if (showHandles(e)) {
-    drawHandle(scope, { x, y: Math.round(scope.bitmapSize.height / 2) }, e.d.color);
-  }
+  // No middle handle: dragging the line body moves it (TV behaviour).
 }
 
 // Parallel channel: the main anchor line plus a copy offset by (price3 − price1),
@@ -353,7 +350,6 @@ function renderChannel(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntry)
   const stroke = lineColor(e.d);
   strokeLine(scope, ea, eb, stroke, e.d.width ?? LINE_WIDTH, dash);
   strokeLine(scope, a2, b2, stroke, e.d.width ?? LINE_WIDTH, dash);
-  drawMidpointIfEnabled(scope, e, a1, b1, stroke);
   drawStatsIfEnabled(scope, e, a1, b1);
   drawBoxLabel(
     scope,
@@ -404,7 +400,7 @@ function renderEllipse(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntry)
   if (showHandles(e)) drawRectHandles(scope, a, b, e.d.color);
 }
 
-function renderArrow(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntry): void {
+function renderArrow(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntry, info: DrawCtxInfo): void {
   if (e.x1 === null || e.y1 === null || e.x2 === null || e.y2 === null) return;
   const a = toBitmap(scope, e.x1, e.y1);
   const b = toBitmap(scope, e.x2, e.y2);
@@ -417,8 +413,7 @@ function renderArrow(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntry): 
   // Ends picker can add/remove heads on either end.
   if (e.d.arrowEnd !== false) drawArrowhead(scope, sa, sb, stroke);
   if (e.d.arrowStart) drawArrowhead(scope, sb, sa, stroke);
-  drawSegmentLabel(scope, a, b, e.d);
-  drawMidpointIfEnabled(scope, e, a, b, stroke);
+  drawSegmentLabel(scope, a, b, e.d, 0, info);
   drawStatsIfEnabled(scope, e, a, b);
   if (showHandles(e)) {
     drawHandle(scope, a, e.d.color);
@@ -529,9 +524,19 @@ function drawTextBlock(
   block: TextBlock,
   d: DrawingLine,
   h: DrawingTextAlignH,
+  maskColor?: string,
 ): void {
   const ctx = scope.context;
   ctx.save();
+  // Line knockout: where the drawing's own line would strike through
+  // its text (middle placement, steep lines, end labels), mask the
+  // padded text bounds with the chart background first — TV-style.
+  // A user text background already does this job.
+  if (maskColor && !d.textBg) {
+    const mask = labelMaskRect(origin, block, 4 * scope.horizontalPixelRatio);
+    ctx.fillStyle = maskColor;
+    ctx.fillRect(mask.x, mask.y, mask.width, mask.height);
+  }
   // Optional text-box background/border (Text tab) behind every label kind.
   if (d.textBg || d.textBorder) {
     const pad = 4 * scope.horizontalPixelRatio;
@@ -558,9 +563,14 @@ function drawTextBlock(
 
 /**
  * Label a line segment a→b: horizontal align picks the point along the
- * line (left end / middle / right end), vertical align puts the text
- * above / on / below the line. `leftInset` shifts the left anchor
- * right (horizontal ray's historical near-anchor label).
+ * line (left end / middle / right end) with the text flush to that end,
+ * vertical align puts the text above / on / below the line. The line
+ * is masked behind the text bounds wherever it would strike through
+ * (middle placement, steep segments), and the block is clamped inside
+ * the pane so end labels never clip under the price axis.
+ * `leftInset` shifts the left anchor right (horizontal ray's
+ * historical near-anchor label). `maskSegments` defaults to a→b; pass
+ * the drawn (extended) segment when it differs from the anchors.
  */
 function drawSegmentLabel(
   scope: BitmapCoordinatesRenderingScope,
@@ -568,17 +578,27 @@ function drawSegmentLabel(
   b: BPt,
   d: DrawingLine,
   leftInset = 0,
+  info?: DrawCtxInfo,
+  maskSegments?: ReadonlyArray<readonly [BPt, BPt]>,
 ): void {
   const block = measureTextBlock(scope, d);
   if (!block) return;
   const align = resolveTextAlign(d);
   const anchor = segmentTextAnchor(a, b, align.h);
   if (align.h === "left" && leftInset) anchor.x += leftInset;
-  const origin = lineLabelOrigin(anchor, block, align.v, 6 * scope.verticalPixelRatio, {
-    width: scope.bitmapSize.width,
-    height: scope.bitmapSize.height,
-  });
-  drawTextBlock(scope, origin, block, d, align.h);
+  const origin = lineLabelOrigin(
+    anchor,
+    block,
+    align.v,
+    6 * scope.verticalPixelRatio,
+    { width: scope.bitmapSize.width, height: scope.bitmapSize.height },
+    align.h,
+  );
+  const mask = labelMaskRect(origin, block, 4 * scope.horizontalPixelRatio);
+  const struck = (maskSegments ?? [[a, b] as const]).some(([sa, sb]) =>
+    segmentIntersectsRect(sa, sb, mask),
+  );
+  drawTextBlock(scope, origin, block, d, align.h, struck ? info?.background : undefined);
 }
 
 /** Label inside a shape's bounding box, aligned per the text settings. */
@@ -882,7 +902,7 @@ function drawLabelBox(
   ctx.restore();
 }
 
-function renderTrendline(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntry): void {
+function renderTrendline(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntry, info: DrawCtxInfo): void {
   if (e.x1 === null || e.y1 === null || e.x2 === null || e.y2 === null) return;
   const a = toBitmap(scope, e.x1, e.y1);
   const b = toBitmap(scope, e.x2, e.y2);
@@ -896,37 +916,13 @@ function renderTrendline(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntr
   if (showHandles(e)) {
     drawHandle(scope, a, stroke);
     drawHandle(scope, b, stroke);
-    if (e.d.showMidpoint) drawMidpointHandle(scope, a, b, stroke);
   }
-  drawSegmentLabel(scope, a, b, e.d);
+  drawSegmentLabel(scope, a, b, e.d, 0, info, [[sa, sb]]);
   if (e.d.alertEnabled) {
     const right = a.x >= b.x ? a : b;
     drawAlertBadge(scope, right.x, right.y);
   }
   drawStatsIfEnabled(scope, e, a, b);
-}
-
-// Smaller square handle at the anchor midpoint — grabbing it body-drags the
-// whole line (the hit-test already treats the line body as a move target).
-function drawMidpointHandle(
-  scope: BitmapCoordinatesRenderingScope,
-  a: BPt,
-  b: BPt,
-  color: string,
-): void {
-  const ctx = scope.context;
-  const half = 3 * scope.horizontalPixelRatio;
-  const mx = (a.x + b.x) / 2;
-  const my = (a.y + b.y) / 2;
-  ctx.save();
-  ctx.fillStyle = "#ffffff";
-  ctx.strokeStyle = color;
-  ctx.lineWidth = 1.5 * scope.horizontalPixelRatio;
-  ctx.beginPath();
-  ctx.rect(mx - half, my - half, half * 2, half * 2);
-  ctx.fill();
-  ctx.stroke();
-  ctx.restore();
 }
 
 // Δprice / % / bars / angle readout near the second anchor (TV-style).
@@ -965,7 +961,7 @@ function drawStatsBox(
   ctx.restore();
 }
 
-function renderHorizontal(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntry): void {
+function renderHorizontal(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntry, info: DrawCtxInfo): void {
   if (e.y1 === null) return;
   const y = Math.round(e.y1 * scope.verticalPixelRatio);
   const stroke = lineColor(e.d);
@@ -977,16 +973,15 @@ function renderHorizontal(scope: BitmapCoordinatesRenderingScope, e: ResolvedEnt
     e.d.width ?? LINE_WIDTH,
     dashFor(e.d.lineStyle),
   );
-  drawSegmentLabel(scope, { x: 0, y }, { x: scope.bitmapSize.width, y }, e.d);
-  if (showHandles(e))
-    drawHandle(scope, { x: Math.round(scope.bitmapSize.width / 2), y }, stroke);
+  drawSegmentLabel(scope, { x: 0, y }, { x: scope.bitmapSize.width, y }, e.d, 0, info);
+  // No centre handle: dragging the line body moves it (TV behaviour).
   if (e.d.alertEnabled) {
     drawAlertBadge(scope, scope.bitmapSize.width - 14 * scope.horizontalPixelRatio, y);
   }
 }
 
 // One-sided horizontal ray: starts at its anchor, extends to the right edge.
-function renderHorizontalRay(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntry): void {
+function renderHorizontalRay(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntry, info: DrawCtxInfo): void {
   if (e.x1 === null || e.y1 === null) return;
   const y = Math.round(e.y1 * scope.verticalPixelRatio);
   const x = Math.round(e.x1 * scope.horizontalPixelRatio);
@@ -1005,7 +1000,8 @@ function renderHorizontalRay(scope: BitmapCoordinatesRenderingScope, e: Resolved
     { x, y },
     { x: scope.bitmapSize.width, y },
     e.d,
-    48 * scope.horizontalPixelRatio,
+    32 * scope.horizontalPixelRatio,
+    info,
   );
   if (showHandles(e)) drawHandle(scope, { x, y }, stroke);
   if (e.d.alertEnabled) {
@@ -1014,7 +1010,7 @@ function renderHorizontalRay(scope: BitmapCoordinatesRenderingScope, e: Resolved
 }
 
 // Path: polyline through every clicked vertex, in click order.
-function renderPath(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntry): void {
+function renderPath(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntry, info: DrawCtxInfo): void {
   const pts = (e.pathPts ?? []).filter(
     (pt): pt is { x: number; y: number } => pt.x !== null && pt.y !== null,
   );
@@ -1042,6 +1038,12 @@ function renderPath(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntry): v
       toBitmap(scope, pts[0]!.x, pts[0]!.y),
       toBitmap(scope, pts[pts.length - 1]!.x, pts[pts.length - 1]!.y),
       e.d,
+      0,
+      info,
+      pts.slice(1).map((pt, i) => [
+        toBitmap(scope, pts[i]!.x, pts[i]!.y),
+        toBitmap(scope, pt.x, pt.y),
+      ] as const),
     );
   }
   if (e.d.type === "path" && (e.state === "preview" || showHandles(e))) {
@@ -1050,7 +1052,7 @@ function renderPath(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntry): v
 }
 
 // Callout: leader line from anchor point to a text box.
-function renderCallout(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntry): void {
+function renderCallout(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntry, info: DrawCtxInfo): void {
   if (e.x1 === null || e.y1 === null || e.x2 === null || e.y2 === null) return;
   const a = toBitmap(scope, e.x1, e.y1);
   const b = toBitmap(scope, e.x2, e.y2);
@@ -1060,7 +1062,12 @@ function renderCallout(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntry)
   if (block) {
     const align = resolveTextAlign(e.d);
     const origin = alignedBlockOrigin({ x: b.x, y: b.y, width: 0, height: 0 }, block, align);
-    drawTextBlock(scope, origin, block, e.d, align.h);
+    const inset = 4 * scope.horizontalPixelRatio;
+    origin.x = Math.min(Math.max(origin.x, inset), Math.max(inset, scope.bitmapSize.width - block.width - inset));
+    origin.y = Math.min(Math.max(origin.y, inset), Math.max(inset, scope.bitmapSize.height - block.height - inset));
+    const mask = labelMaskRect(origin, block, 4 * scope.horizontalPixelRatio);
+    const struck = segmentIntersectsRect(a, b, mask);
+    drawTextBlock(scope, origin, block, e.d, align.h, struck ? info.background : undefined);
   }
   if (showHandles(e)) drawHandle(scope, b, e.d.color);
 }
@@ -1135,14 +1142,17 @@ function renderRange(
   drawLabelBox(scope, at.x, at.y - 22 * scope.verticalPixelRatio, lines, d.color);
 }
 
-function renderCrossLine(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntry): void {
+function renderCrossLine(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntry, info: DrawCtxInfo): void {
   if (e.x1 === null || e.y1 === null) return;
   const x = Math.round(e.x1 * scope.horizontalPixelRatio);
   const y = Math.round(e.y1 * scope.verticalPixelRatio);
   const dash = dashFor(e.d.lineStyle);
   strokeLine(scope, { x: 0, y }, { x: scope.bitmapSize.width, y }, lineColor(e.d), e.d.width ?? LINE_WIDTH, dash);
   strokeLine(scope, { x, y: 0 }, { x, y: scope.bitmapSize.height }, lineColor(e.d), e.d.width ?? LINE_WIDTH, dash);
-  drawSegmentLabel(scope, { x: 0, y }, { x: scope.bitmapSize.width, y }, e.d);
+  drawSegmentLabel(scope, { x: 0, y }, { x: scope.bitmapSize.width, y }, e.d, 0, info, [
+    [{ x: 0, y }, { x: scope.bitmapSize.width, y }],
+    [{ x, y: 0 }, { x, y: scope.bitmapSize.height }],
+  ]);
   if (showHandles(e)) drawHandle(scope, { x, y }, e.d.color);
 }
 
@@ -1163,8 +1173,9 @@ function renderInfoLine(
     e.d.width ?? LINE_WIDTH,
     dashFor(e.d.lineStyle),
   );
-  drawSegmentLabel(scope, a, b, e.d);
-  drawMidpointIfEnabled(scope, e, a, b, lineColor(e.d));
+  drawSegmentLabel(scope, a, b, e.d, 0, info, [
+    [toBitmap(scope, seg.x1, seg.y1), toBitmap(scope, seg.x2, seg.y2)],
+  ]);
   const d = e.d;
   let lines: string[];
   if (d.type === "trend-angle") {
@@ -1211,7 +1222,6 @@ function renderFlatChannel(scope: BitmapCoordinatesRenderingScope, e: ResolvedEn
   ctx2.restore();
   strokeLine(scope, ea, eb, lineColor(e.d), e.d.width ?? LINE_WIDTH, dash);
   strokeLine(scope, ec, ed, lineColor(e.d), e.d.width ?? LINE_WIDTH, dash);
-  drawMidpointIfEnabled(scope, e, a, b, lineColor(e.d));
   drawStatsIfEnabled(scope, e, a, b);
   drawBoxLabel(
     scope,
@@ -1231,7 +1241,7 @@ function renderFlatChannel(scope: BitmapCoordinatesRenderingScope, e: ResolvedEn
 }
 
 // Arc: quadratic curve through start, control (3rd anchor), end.
-function renderArc(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntry): void {
+function renderArc(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntry, info: DrawCtxInfo): void {
   if (e.x1 === null || e.y1 === null || e.x2 === null || e.y2 === null || e.x3 == null || e.y3 == null) return;
   const a = toBitmap(scope, e.x1, e.y1);
   const b = toBitmap(scope, e.x2, e.y2);
@@ -1246,7 +1256,7 @@ function renderArc(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntry): vo
   ctx.quadraticCurveTo(c.x, c.y, b.x, b.y);
   ctx.stroke();
   ctx.restore();
-  drawSegmentLabel(scope, a, b, e.d);
+  drawSegmentLabel(scope, a, b, e.d, 0, info);
   if (showHandles(e)) {
     drawHandle(scope, a, e.d.color);
     drawHandle(scope, b, e.d.color);
@@ -1256,7 +1266,7 @@ function renderArc(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntry): vo
 
 // Pitchfork: median line from handle (p1) through midpoint of tine anchors
 // (p2, p3 at x1), tines parallel to median through each anchor, extended right.
-function renderPitchfork(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntry): void {
+function renderPitchfork(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntry, info: DrawCtxInfo): void {
   if (e.x1 === null || e.y1 === null || e.x2 === null || e.y2 === null || e.y3 == null) return;
   const midY = (e.y2 + e.y3) / 2;
   const dx = e.x2 - e.x1;
@@ -1279,7 +1289,7 @@ function renderPitchfork(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntr
   line(e.x1, e.y2);
   line(e.x1, e.y3);
   strokeLine(scope, toBitmap(scope, e.x1, e.y2), toBitmap(scope, e.x1, e.y3), lineColor(e.d), e.d.width ?? LINE_WIDTH, dash);
-  drawSegmentLabel(scope, toBitmap(scope, e.x1, e.y1), toBitmap(scope, e.x2, midY), e.d);
+  drawSegmentLabel(scope, toBitmap(scope, e.x1, e.y1), toBitmap(scope, e.x2, midY), e.d, 0, info);
   if (showHandles(e)) {
     drawHandle(scope, toBitmap(scope, e.x1, e.y1), e.d.color);
     drawHandle(scope, toBitmap(scope, e.x1, e.y2), e.d.color);

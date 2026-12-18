@@ -1093,13 +1093,6 @@ function DrawingSettingsDialogInner({
                 />
               )}
 
-              {caps.midpoint && (
-                <TvCheckbox
-                  label="Middle point"
-                  checked={Boolean(drawing.showMidpoint)}
-                  onChange={(showMidpoint) => patch({ showMidpoint })}
-                />
-              )}
               {caps.priceLabels && (
                 <TvCheckbox
                   label="Price labels"

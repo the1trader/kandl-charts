@@ -188,7 +188,7 @@ export function LayoutMenu() {
   };
 
   return (
-    <div ref={rootRef} className="relative shrink-0">
+    <div ref={rootRef} className="relative min-w-0">
       <button
         type="button"
         onClick={() => (open ? closeMenu() : setOpen(true))}
@@ -197,7 +197,7 @@ export function LayoutMenu() {
         aria-haspopup="dialog"
         aria-expanded={open}
         className={cn(
-          "flex items-center gap-1 rounded px-2 py-1 text-xs transition-colors",
+          "flex max-w-full items-center gap-1 rounded px-2 py-1 text-xs transition-colors",
           open ? "bg-secondary text-foreground" : "text-muted-foreground hover:text-foreground",
         )}
       >

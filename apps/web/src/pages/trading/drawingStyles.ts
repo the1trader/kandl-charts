@@ -24,7 +24,6 @@ export type StylePatch = Partial<
     | "italic"
     | "textAlignH"
     | "textAlignV"
-    | "showMidpoint"
     | "showPriceLabels"
     | "showDateLabel"
     | "fibLevels"
@@ -103,7 +102,6 @@ export function pickStyle(d: DrawingLine): StylePatch {
     italic: d.italic,
     textAlignH: d.textAlignH,
     textAlignV: d.textAlignV,
-    showMidpoint: d.showMidpoint,
     showPriceLabels: d.showPriceLabels,
     showDateLabel: d.showDateLabel,
     fibLevels: d.fibLevels,

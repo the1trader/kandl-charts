@@ -417,13 +417,22 @@ export function ChartToolbar({
 
   return (
     <div className="flex h-[calc(2.75rem+env(safe-area-inset-top))] pt-[env(safe-area-inset-top)] sm:h-10 sm:pt-0 items-center gap-0.5 px-1.5 sm:px-2 border-b border-border/50 bg-background text-[13px] shrink-0 overflow-x-auto md:overflow-visible flex-nowrap no-scrollbar">
-      {/* Centering spacer (Thomas 2026-12-19): balanced with the spacer
-          before the right cluster so the most-clicked group (symbol,
-          timeframes, replay, layout, templates, indicators) sits toward
-          the centre and mouse travel drops. lg+ only — below that the
-          group stays left and the toolbar scrolls as before; spacers
-          shrink to zero before anything can overlap the right cluster. */}
-      <div aria-hidden data-testid="toolbar-spacer-left" className="hidden lg:block flex-1 min-w-0" />
+      {/* Three-zone toolbar (Thomas 2026-12-19): LEFT zone anchors the
+          layout name at far left (clicked less often, fills the blank
+          the centred cluster left behind), CENTER zone is the
+          most-clicked group (symbol, timeframes, replay, templates,
+          indicators) centred over the chart for mouse travel, RIGHT
+          zone is utilities/profile. Left and right zones are equal
+          flex-1, so the centre group stays truly centred at desktop
+          widths; both shrink/truncate before anything overlaps. */}
+      <div
+        data-testid="toolbar-zone-left"
+        className="flex min-w-0 flex-1 items-center justify-start"
+      >
+        {/* Saved layouts (layout IDs): name + switch menu; renders
+            nothing until layouts are ready (fallback/anon unchanged) */}
+        <LayoutMenu />
+      </div>
 
       {/* Symbol Selector — TradingView style */}
       <div ref={symbolMenuRef} className="relative shrink-0">
@@ -722,10 +731,6 @@ export function ChartToolbar({
         <ReplayHUD accountId={replayAccountId} />
       )}
 
-      {/* Saved layouts (layout IDs): current name + switch menu; renders
-          nothing until layouts are ready, so fallback/anon is unchanged */}
-      <LayoutMenu />
-
       {/* Chart layout templates (save/load/autosave) */}
       {onSetIndicators && onSetPlugins && (
         <div className="hidden md:block">
@@ -846,10 +851,11 @@ export function ChartToolbar({
         )}
       </div>
 
-      <div aria-hidden data-testid="toolbar-spacer-right" className="flex-1 min-w-0 hidden md:block" />
-
       {/* Right Utility Cluster — TradingView / FreeChart action bar */}
-      <div className="flex items-center gap-0.5 shrink-0">
+      <div
+        data-testid="toolbar-zone-right"
+        className="flex min-w-0 flex-1 items-center justify-end gap-0.5"
+      >
         {onOpenCreateAlert && (
           <button
             type="button"

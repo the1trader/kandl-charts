@@ -202,6 +202,7 @@ export class DrawingsPrimitive extends PluginBase {
   private _intervalSec = 60;
   private _accountEquity = 0;
   private _contractSize = 0;
+  private _background = "#0b0e14";
   private readonly _paneViews = [new DrawingsPaneView(this)];
   private _axisViews: PriceAxisLabelView[] = [];
   private _timeAxisViews: TimeAxisLabelView[] = [];
@@ -250,11 +251,19 @@ export class DrawingsPrimitive extends PluginBase {
     this.requestUpdate();
   }
 
+  /** Chart background, so label masks match the canvas behind them. */
+  setBackground(background: string): void {
+    if (!background || this._background === background) return;
+    this._background = background;
+    this.requestUpdate();
+  }
+
   /** Account context the position tool reads for its $-risk / size readout. */
   drawInfo(): DrawCtxInfo {
     return {
       accountEquity: this._accountEquity,
       contractSize: this._contractSize,
+      background: this._background,
       priceFormat: (p: number) => this.series.priceFormatter().format(p),
     };
   }

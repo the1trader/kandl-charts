@@ -2,17 +2,19 @@ import { render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { ChartToolbar } from "../ChartToolbar.tsx";
 
-// Thomas 2026-12-19: most-clicked top cluster (symbol, timeframes,
-// replay, layout, templates, indicators) centred with balanced spacers
-// so mouse travel drops; right cluster stays far right. Spacers are
-// lg+/md+ only, so phone keeps the scrolling left-aligned toolbar.
+// Thomas 2026-12-19: three-zone toolbar. LEFT = layout name anchored
+// far left (fills the blank the centred cluster left), CENTER =
+// most-clicked group (symbol, timeframes, replay, templates,
+// indicators) centred for mouse travel, RIGHT = utilities/profile.
+// Equal flex-1 side zones keep the centre truly centred; zones
+// shrink/truncate before overlap, phone keeps scrolling.
 
 vi.mock("../../../layouts/index.ts", () => ({
   useLayouts: () => ({
-    status: "fallback",
-    layouts: [],
-    currentId: null,
-    currentName: null,
+    status: "ready",
+    layouts: [{ id: "abc1234567", name: "My layout", updatedAt: Date.now() }],
+    currentId: "abc1234567",
+    currentName: "My layout",
     limit: null,
     used: 0,
     tier: null,
@@ -64,32 +66,37 @@ function renderToolbar() {
   );
 }
 
-describe("ChartToolbar centering spacers", () => {
-  it("balances the clicked cluster between two equal spacers at desktop widths", () => {
+describe("ChartToolbar three zones", () => {
+  it("balances the centre cluster between equal flex-1 side zones", () => {
     renderToolbar();
-    const left = screen.getByTestId("toolbar-spacer-left");
-    const right = screen.getByTestId("toolbar-spacer-right");
-    // Equal flex growth either side = centred group; min-w-0 lets both
-    // collapse to zero before the group can overlap the right cluster.
-    for (const spacer of [left, right]) {
-      expect(spacer.className).toContain("flex-1");
-      expect(spacer.className).toContain("min-w-0");
+    const left = screen.getByTestId("toolbar-zone-left");
+    const right = screen.getByTestId("toolbar-zone-right");
+    for (const zone of [left, right]) {
+      expect(zone.className).toContain("flex-1");
+      expect(zone.className).toContain("min-w-0");
     }
-    // Left spacer only appears at lg+, right spacer from md+ (right
-    // cluster pinned far right at md, group centred from lg).
-    expect(left.className).toContain("hidden");
-    expect(left.className).toContain("lg:block");
-    expect(right.className).toContain("hidden");
-    expect(right.className).toContain("md:block");
+    expect(left.className).toContain("justify-start");
+    expect(right.className).toContain("justify-end");
   });
 
-  it("keeps symbol and timeframe controls between the spacers", () => {
+  it("layout name lives in the left zone, symbol/timeframes in the centre", () => {
     renderToolbar();
-    const left = screen.getByTestId("toolbar-spacer-left");
-    const right = screen.getByTestId("toolbar-spacer-right");
+    const left = screen.getByTestId("toolbar-zone-left");
+    const right = screen.getByTestId("toolbar-zone-right");
+    const layoutBtn = screen.getByRole("button", { name: /Layout: My layout/ });
+    expect(left.contains(layoutBtn)).toBe(true);
     const symbol = screen.getByRole("button", { name: /XAUUSD/ });
     const FOLLOWING = Node.DOCUMENT_POSITION_FOLLOWING;
     expect(left.compareDocumentPosition(symbol) & FOLLOWING).toBeTruthy();
     expect(symbol.compareDocumentPosition(right) & FOLLOWING).toBeTruthy();
+    expect(right.contains(symbol)).toBe(false);
+  });
+
+  it("layout menu still opens from the left position", async () => {
+    const { fireEvent } = await import("@testing-library/react");
+    renderToolbar();
+    fireEvent.click(screen.getByRole("button", { name: /Layout: My layout/ }));
+    expect(screen.getByRole("dialog", { name: "Layouts" })).toBeInTheDocument();
+    expect(screen.getByText("New layout")).toBeInTheDocument();
   });
 });
