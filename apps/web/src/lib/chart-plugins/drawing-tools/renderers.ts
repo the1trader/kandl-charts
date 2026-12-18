@@ -12,6 +12,17 @@ import {
   segmentTextAnchor,
   type AlignBox,
 } from "./text-align";
+import {
+  calcPosition,
+  formatBalance,
+  formatLots,
+  formatMoney,
+  formatPct,
+  positionCalcInput,
+  resolvePosStatsMode,
+  shouldShowPosStats,
+  type PositionCalc,
+} from "./position-calc";
 import type { DrawCtxInfo, ResolvedEntry, ResolvedFibLevel } from "./types";
 
 const HANDLE_RADIUS = 4;
@@ -409,6 +420,19 @@ function drawTextBlock(
 ): void {
   const ctx = scope.context;
   ctx.save();
+  // Optional text-box background/border (Text tab) behind every label kind.
+  if (d.textBg || d.textBorder) {
+    const pad = 4 * scope.horizontalPixelRatio;
+    if (d.textBg) {
+      ctx.fillStyle = d.textBgColor ?? "#1e222d";
+      ctx.fillRect(origin.x - pad, origin.y - pad, block.width + pad * 2, block.height + pad * 2);
+    }
+    if (d.textBorder) {
+      ctx.strokeStyle = d.textBorderColor ?? d.color;
+      ctx.lineWidth = scope.horizontalPixelRatio;
+      ctx.strokeRect(origin.x - pad, origin.y - pad, block.width + pad * 2, block.height + pad * 2);
+    }
+  }
   ctx.font = textFont(d, block.size);
   ctx.fillStyle = lineColor(d);
   ctx.textAlign = "left";
@@ -525,17 +549,47 @@ function renderPosition(
 ): void {
   const { x1, x2, y1, yStop, yTarget } = e;
   if (x1 === null || x2 === null || y1 === null || yStop == null || yTarget == null) return;
+  const d = e.d;
   const xa = Math.min(x1, x2);
   const xb = Math.max(x1, x2);
-  posZone(scope, xa, xb, y1, yTarget, POS_GREEN);
-  posZone(scope, xa, xb, y1, yStop, POS_RED);
-  strokeLine(scope, toBitmap(scope, xa, y1), toBitmap(scope, xb, y1), "#d1d4dc", 1.5, [5, 3]);
+  const profit = d.profitColor ?? POS_GREEN;
+  const loss = d.lossColor ?? POS_RED;
+  const fillAlpha = d.fillOpacity ?? 0.07;
+  posZone(scope, xa, xb, y1, yTarget, profit, fillAlpha);
+  posZone(scope, xa, xb, y1, yStop, loss, fillAlpha);
+  strokeLine(
+    scope,
+    toBitmap(scope, xa, y1),
+    toBitmap(scope, xb, y1),
+    d.posEntryColor ?? "#d1d4dc",
+    d.width ?? 1.5,
+    dashFor(d.lineStyle ?? "dashed"),
+  );
   if (showHandles(e)) renderPositionHandles(scope, e, xa, xb, y1);
-  const lines = positionReadout(e.d, info);
-  if (lines.length > 0) {
-    const at = toBitmap(scope, xb + 8, y1);
-    drawLabelBox(scope, at.x, at.y, lines, e.d.color);
+
+  // Stats visibility mode: always / hover-or-selected / selected-only.
+  // Hover uses the manager's existing hit-test state, so reveal is stable
+  // anywhere inside the zones with no extra mousemove cost.
+  const showStats = shouldShowPosStats(resolvePosStatsMode(d), e.state);
+  const input = positionCalcInput(d, info);
+  if (showStats && input) {
+    const calc = calcPosition(input);
+    if (d.compactStats) {
+      drawStatsPill(scope, xb - 6, y1, compactPositionLines(d, calc, info), d.color);
+    } else {
+      // Full mode: TV-like tags — target, stop, and the center RR/qty tag.
+      drawStatsPill(scope, xb - 6, yTarget, [levelTag("TP", d.targetPrice!, calc, d, info, true)], profit);
+      drawStatsPill(scope, xb - 6, yStop, [levelTag("SL", d.stopPrice!, calc, d, info, false)], loss);
+      drawStatsPill(scope, xb - 6, y1, fullCenterLines(d, calc), d.color);
+    }
   }
+
+  // The drawing's own text label, aligned inside the whole setup box.
+  const top = Math.min(yTarget, yStop);
+  const bottom = Math.max(yTarget, yStop);
+  const a = toBitmap(scope, xa, top);
+  const b = toBitmap(scope, xb, bottom);
+  drawBoxLabel(scope, { x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y }, d);
 }
 
 function posZone(
@@ -545,14 +599,15 @@ function posZone(
   yFrom: number,
   yTo: number,
   color: string,
+  fillAlpha: number,
 ): void {
   const ctx = scope.context;
   const a = toBitmap(scope, xa, Math.min(yFrom, yTo));
   const b = toBitmap(scope, xb, Math.max(yFrom, yTo));
   ctx.save();
-  ctx.fillStyle = hexToRgba(color, 0.12);
+  ctx.fillStyle = hexToRgba(color, Math.max(0, Math.min(1, fillAlpha)));
   ctx.fillRect(a.x, a.y, b.x - a.x, b.y - a.y);
-  ctx.strokeStyle = hexToRgba(color, 0.6);
+  ctx.strokeStyle = hexToRgba(color, 0.55);
   ctx.lineWidth = scope.verticalPixelRatio;
   ctx.strokeRect(a.x, a.y, b.x - a.x, b.y - a.y);
   ctx.restore();
@@ -572,29 +627,109 @@ function renderPositionHandles(
   drawHandle(scope, toBitmap(scope, xb, y1), e.d.color);
 }
 
-function positionReadout(d: DrawingLine, info: DrawCtxInfo): string[] {
-  if (d.stopPrice == null || d.targetPrice == null) return [];
-  const reward = Math.abs(d.targetPrice - d.price);
-  const risk = Math.abs(d.price - d.stopPrice);
-  const rr = risk > 0 ? reward / risk : 0;
+/** One TP/SL segment with the enabled parts (price / % / $). */
+function levelParts(
+  label: string,
+  price: number,
+  pct: number,
+  pnl: number,
+  d: DrawingLine,
+  info: DrawCtxInfo,
+  calc: PositionCalc,
+): string {
+  const parts = [label];
+  if (d.posShowPrice !== false) parts.push(info.priceFormat(price));
+  if (d.posShowPct !== false) parts.push(formatPct(pct));
+  if (d.posShowMoney !== false && calc.hasMoney) parts.push(formatMoney(pnl));
+  return parts.join(" ");
+}
+
+function levelTag(
+  label: string,
+  price: number,
+  calc: PositionCalc,
+  d: DrawingLine,
+  info: DrawCtxInfo,
+  isTarget: boolean,
+): string {
+  return levelParts(
+    label,
+    price,
+    isTarget ? calc.targetPct : calc.stopPct,
+    isTarget ? calc.tpPnl : calc.slPnl,
+    d,
+    info,
+    calc,
+  );
+}
+
+/**
+ * Compact stats: at most two short lines in a quiet pill —
+ * "Long · RR 2.00 · 0.20 lot" / "TP +$200 · SL −$100".
+ */
+function compactPositionLines(d: DrawingLine, calc: PositionCalc, info: DrawCtxInfo): string[] {
   const side = d.side === "short" ? "Short" : "Long";
-  const lines = [
-    `${side}  RR ${rr.toFixed(2)}`,
-    `T ${info.priceFormat(d.targetPrice)}  ${signPct(d.targetPrice, d.price)}`,
-    `S ${info.priceFormat(d.stopPrice)}  ${signPct(d.stopPrice, d.price)}`,
-  ];
-  if (info.accountEquity > 0 && risk > 0) {
-    const riskAmt = (info.accountEquity * (d.riskPct ?? 1)) / 100;
-    const qty = riskAmt / risk;
-    lines.push(`Risk $${riskAmt.toFixed(0)} · Qty ${qty >= 100 ? qty.toFixed(0) : qty.toFixed(2)}`);
+  const head = [side, `RR ${calc.rr.toFixed(2)}`];
+  if (calc.hasMoney) head.push(`${formatLots(calc, d.qtyPrecision ?? 2)} ${calc.qtyUnit}`);
+  const tp = levelTag("TP", d.targetPrice!, calc, d, info, true);
+  const sl = levelTag("SL", d.stopPrice!, calc, d, info, false);
+  return [head.join(" · "), `${tp} · ${sl}`];
+}
+
+function fullCenterLines(d: DrawingLine, calc: PositionCalc): string[] {
+  const side = d.side === "short" ? "Short" : "Long";
+  const head = [side, `RR ${calc.rr.toFixed(2)}`];
+  if (calc.hasMoney) head.push(`${formatLots(calc, d.qtyPrecision ?? 2)} ${calc.qtyUnit}`);
+  const lines = [head.join(" · ")];
+  if (calc.hasMoney && d.posShowMoney !== false) {
+    lines.push(`Bal TP ${formatBalance(calc.balanceTp)} · SL ${formatBalance(calc.balanceSl)}`);
   }
   return lines;
 }
 
-function signPct(v: number, entry: number): string {
-  if (entry === 0) return "0%";
-  const p = ((v - entry) / entry) * 100;
-  return `${p >= 0 ? "+" : ""}${p.toFixed(2)}%`;
+/**
+ * Small semi-transparent stats pill, vertically centered on `yMedia`,
+ * tucked inside the position's right edge (`rightEdgeMedia` is its right
+ * side) so it never spills over the price scale; clamped in-pane.
+ */
+function drawStatsPill(
+  scope: BitmapCoordinatesRenderingScope,
+  rightEdgeMedia: number,
+  yMedia: number,
+  lines: string[],
+  accent: string,
+): void {
+  if (lines.length === 0) return;
+  const ctx = scope.context;
+  const hpr = scope.horizontalPixelRatio;
+  const vpr = scope.verticalPixelRatio;
+  ctx.save();
+  ctx.font = `${Math.round(11 * vpr)}px sans-serif`;
+  const lineH = 14 * vpr;
+  const padX = 7 * hpr;
+  const padY = 4 * vpr;
+  const textW = Math.max(...lines.map((l) => ctx.measureText(l).width));
+  const width = textW + padX * 2;
+  const height = lines.length * lineH + padY * 2;
+  const bx = Math.min(
+    Math.max(rightEdgeMedia * hpr - width, 0),
+    Math.max(0, scope.bitmapSize.width - width),
+  );
+  const by = Math.min(
+    Math.max(yMedia * vpr - height / 2, 0),
+    Math.max(0, scope.bitmapSize.height - height),
+  );
+  ctx.fillStyle = "rgba(20, 24, 35, 0.72)";
+  ctx.beginPath();
+  ctx.roundRect(bx, by, width, height, 6 * hpr);
+  ctx.fill();
+  ctx.strokeStyle = hexToRgba(accent, 0.35);
+  ctx.lineWidth = hpr;
+  ctx.stroke();
+  ctx.fillStyle = "#e0e3ea";
+  ctx.textBaseline = "top";
+  lines.forEach((l, i) => ctx.fillText(l, bx + padX, by + padY + i * lineH));
+  ctx.restore();
 }
 
 // Reusable dark readout box (position stats, text labels).

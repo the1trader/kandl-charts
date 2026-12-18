@@ -45,6 +45,8 @@ import {
   detectCrossings,
   playAlertBeep,
 } from "../../lib/chart-plugins/drawing-tools/line-alerts.ts";
+import { applyOpacity } from "./settings/colorAlpha.ts";
+import { isDrawingVisibleOnTf } from "../../lib/chart-plugins/drawing-tools/drawing-visibility.ts";
 import { DrawingToolsManager } from "../../lib/chart-plugins/drawing-tools/manager.ts";
 import { CrosshairHighlightPrimitive } from "../../lib/chart-plugins/highlight-bar-crosshair/highlight-bar-crosshair.ts";
 import { SessionBreaks } from "../../lib/chart-plugins/session-breaks/session-breaks.ts";
@@ -1252,6 +1254,8 @@ function DrawingOverlays({
   selectedCount = 1,
   showSettings,
   currentTf,
+  accountEquity,
+  symbolContractSize,
   onPatchAll,
   onUpdate,
   onClone,
@@ -1264,6 +1268,8 @@ function DrawingOverlays({
   selectedCount?: number;
   showSettings: boolean;
   currentTf: string;
+  accountEquity?: number;
+  symbolContractSize?: number;
   onPatchAll?: (patch: Partial<DrawingLine>) => void;
   onUpdate: (d: DrawingLine) => void;
   onClone: () => void;
@@ -1278,6 +1284,8 @@ function DrawingOverlays({
       <DrawingSettingsDialog
         drawing={drawing}
         currentTf={currentTf}
+        accountEquity={accountEquity}
+        symbolContractSize={symbolContractSize}
         onUpdate={onUpdate}
         onRemove={onRemove}
         onClose={onCloseSettings}
@@ -1655,7 +1663,7 @@ export function ChartPanel({
   const visibleDrawings = useMemo(() => {
     if (chartPrefs.hideAllDrawings) return [];
     return drawings
-      .filter((d) => !d.hidden && (d.visibility !== "tf" || d.createdTf === timeframe))
+      .filter((d) => !d.hidden && isDrawingVisibleOnTf(d, timeframe))
       .map((d) => (chartPrefs.lockAllDrawings ? { ...d, locked: true } : d));
   }, [drawings, timeframe, chartPrefs.hideAllDrawings, chartPrefs.lockAllDrawings]);
 
@@ -1684,6 +1692,7 @@ export function ChartPanel({
   const magnetRef = useRef(magnetMode);
   const stayInModeRef = useRef(stayInDrawingMode);
   const accountEquityRef = useRef(accountEquity);
+  const symbolInfoRef = useRef(symbolInfo);
   const styleDefaultsRef = useRef(getStyleDefaults());
   const onAddDrawingRef = useRef(onAddDrawing);
   const onUpdateDrawingRef = useRef(onUpdateDrawing);
@@ -1708,6 +1717,10 @@ export function ChartPanel({
     accountEquityRef.current = accountEquity;
     drawingManagerRef.current?.setAccountEquity(accountEquity);
   }, [accountEquity]);
+  useEffect(() => {
+    symbolInfoRef.current = symbolInfo;
+    drawingManagerRef.current?.setContractSize(symbolInfo?.contractSize ?? 0);
+  }, [symbolInfo]);
   useEffect(() => {
     const refresh = () => {
       styleDefaultsRef.current = getStyleDefaults();
@@ -2410,15 +2423,15 @@ export function ChartPanel({
         mode:
           initPrefs.crosshairMode === "magnet" ? CrosshairMode.Magnet : CrosshairMode.Normal,
         vertLine: {
-          color: initColors.crosshair,
-          width: 1,
+          color: applyOpacity(initColors.crosshair, initPrefs.crosshairOpacity),
+          width: initPrefs.crosshairWidth as 1 | 2 | 3 | 4,
           style: toLineStyle(initPrefs.crosshairStyle),
           labelBackgroundColor: "#363a45",
           labelVisible: initPrefs.showCrosshairLabels,
         },
         horzLine: {
-          color: initColors.crosshair,
-          width: 1,
+          color: applyOpacity(initColors.crosshair, initPrefs.crosshairOpacity),
+          width: initPrefs.crosshairWidth as 1 | 2 | 3 | 4,
           style: toLineStyle(initPrefs.crosshairStyle),
           labelBackgroundColor: "#363a45",
           labelVisible: initPrefs.showCrosshairLabels,
@@ -2570,6 +2583,7 @@ export function ChartPanel({
       intervalSec: (timeframeMs(timeframeRef.current)) / 1000,
       timeframe: timeframeRef.current,
       accountEquity: accountEquityRef.current,
+      contractSize: symbolInfoRef.current?.contractSize ?? 0,
       callbacks: {
         onAdd: (d) => onAddDrawingRef.current(d),
         onUpdate: (d) => onUpdateDrawingRef.current?.(d),
@@ -2587,6 +2601,13 @@ export function ChartPanel({
           drawingMenuOpenedRef.current = true;
           setSelectedDrawingIds([id]);
           setContextMenu({ id, x: clientX, y: clientY });
+        },
+        // Right-click put an armed tool down (TV): suppress the chart menu
+        // for this click; the next right-click opens it.
+        onRightClickPutDown: () => {
+          drawingMenuOpenedRef.current = true;
+          setChartMenu(null);
+          setPriceScaleMenu(null);
         },
         onSelectTool: (t) => onDrawingToolSelectRef.current?.(t),
         onUndo: () => onUndoDrawingRef.current?.(),
@@ -2856,12 +2877,14 @@ export function ChartPanel({
       crosshair: {
         mode: chartPrefs.crosshairMode === "magnet" ? CrosshairMode.Magnet : CrosshairMode.Normal,
         vertLine: {
-          color: colors.crosshair,
+          color: applyOpacity(colors.crosshair, chartPrefs.crosshairOpacity),
+          width: chartPrefs.crosshairWidth as 1 | 2 | 3 | 4,
           style: chLineStyle,
           labelVisible: chartPrefs.showCrosshairLabels,
         },
         horzLine: {
-          color: colors.crosshair,
+          color: applyOpacity(colors.crosshair, chartPrefs.crosshairOpacity),
+          width: chartPrefs.crosshairWidth as 1 | 2 | 3 | 4,
           style: chLineStyle,
           labelVisible: chartPrefs.showCrosshairLabels,
         },
@@ -2910,6 +2933,8 @@ export function ChartPanel({
     chartPrefs.gridStyle,
     chartPrefs.crosshairMode,
     chartPrefs.crosshairStyle,
+    chartPrefs.crosshairWidth,
+    chartPrefs.crosshairOpacity,
     chartPrefs.showCrosshairLabels,
     chartPrefs.priceScaleMode,
     chartPrefs.priceScaleInverted,
@@ -3347,6 +3372,8 @@ export function ChartPanel({
         selectedCount={selectedDrawings.length}
         showSettings={showDrawingSettings}
         currentTf={timeframe}
+        accountEquity={accountEquity}
+        symbolContractSize={symbolInfo?.contractSize ?? 0}
         onPatchAll={handleBulkPatchDrawings}
         onUpdate={(d) => onUpdateDrawing?.(d)}
         onClone={handleCloneDrawing}

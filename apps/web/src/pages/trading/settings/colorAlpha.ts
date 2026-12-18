@@ -54,3 +54,16 @@ export function formatColorWithAlpha(hex: string, opacityPct: number): string {
   const alpha = Math.round((pct / 100) * 100) / 100;
   return `rgba(${parsed.r}, ${parsed.g}, ${parsed.b}, ${alpha})`;
 }
+
+/**
+ * Apply an explicit 0..100 opacity on top of a color's own alpha (the
+ * cursor-lines opacity slider over the picker color). 100 with an opaque
+ * color returns the color unchanged.
+ */
+export function applyOpacity(color: string, opacityPct: number): string {
+  const parsed = parseColorWithAlpha(color);
+  const pct = Math.min(100, Math.max(0, Math.round(opacityPct)));
+  const effective = Math.round((parsed.opacity * pct) / 100);
+  if (effective >= 100) return parsed.hex;
+  return formatColorWithAlpha(parsed.hex, effective);
+}

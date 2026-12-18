@@ -218,6 +218,12 @@ export interface DrawingLine {
   createdTf?: string;
   /** "all" (default) shows on every timeframe; "tf" only on createdTf. */
   visibility?: "all" | "tf";
+  /**
+   * TradingView-style timeframe-class visibility (minutes/hours/days/weeks/
+   * months). When set, it wins over the legacy `visibility` scope; an empty
+   * array hides the drawing on every timeframe.
+   */
+  visibilityClasses?: Array<"minutes" | "hours" | "days" | "weeks" | "months">;
   // ── Styling depth (Tier 4) ──
   /** Fill colour for shapes / channel / fib bands (defaults to `color`). */
   fillColor?: string;
@@ -252,6 +258,43 @@ export interface DrawingLine {
   targetPrice?: number;
   /** % of account equity risked — drives size/$ readout (default 1). */
   riskPct?: number;
+  /** Account size for the position calculator; undefined = live equity. */
+  accountSize?: number;
+  /** Risk input mode: percent of account (default) or absolute money. */
+  riskMode?: "pct" | "amount";
+  /** Absolute money risked when riskMode is "amount". */
+  riskAmount?: number;
+  /**
+   * Contract/lot size override (units per 1.0 lot). Undefined = the
+   * symbol's contractSize metadata (XAUUSD 100, EURUSD 100000, crypto 1).
+   * Deliberately NOT part of style defaults/templates — it is per-symbol.
+   */
+  contractSize?: number;
+  /** Leverage cap for quantity (TV-style); 0/undefined = off. */
+  leverage?: number;
+  /** Decimals the quantity is rounded/shown to (default 2). */
+  qtyPrecision?: number;
+  /**
+   * Compact stats pill. New positions default true; undefined on drawings
+   * saved before compact mode keeps the full readout.
+   */
+  compactStats?: boolean;
+  /** Profit-zone colour (default #089981). */
+  profitColor?: string;
+  /** Loss-zone colour (default #f23645). */
+  lossColor?: string;
+  /** Entry-line colour (default #d1d4dc); width/style reuse width/lineStyle. */
+  posEntryColor?: string;
+  /**
+   * When position stats render. New positions default "hover" (hidden at
+   * rest, revealed on hover or selection); undefined on older drawings
+   * keeps stats always visible.
+   */
+  posStatsMode?: "always" | "hover" | "select";
+  /** Position stats parts (all default true). */
+  posShowPrice?: boolean;
+  posShowPct?: boolean;
+  posShowMoney?: boolean;
   // ── Price alerts on lines ──
   /** When set, the platform alerts when price crosses this line. */
   alertEnabled?: boolean;

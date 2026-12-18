@@ -154,6 +154,7 @@ export class DrawingsPrimitive extends PluginBase {
   private _marquee: MarqueeRect | null = null;
   private _intervalSec = 60;
   private _accountEquity = 0;
+  private _contractSize = 0;
   private readonly _paneViews = [new DrawingsPaneView(this)];
   private _axisViews: PriceAxisLabelView[] = [];
 
@@ -195,10 +196,17 @@ export class DrawingsPrimitive extends PluginBase {
     this.requestUpdate();
   }
 
+  setContractSize(contractSize: number): void {
+    if (this._contractSize === contractSize) return;
+    this._contractSize = contractSize;
+    this.requestUpdate();
+  }
+
   /** Account context the position tool reads for its $-risk / size readout. */
   drawInfo(): DrawCtxInfo {
     return {
       accountEquity: this._accountEquity,
+      contractSize: this._contractSize,
       priceFormat: (p: number) => this.series.priceFormatter().format(p),
     };
   }

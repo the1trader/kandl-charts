@@ -24,9 +24,30 @@ export type StylePatch = Partial<
     | "textAlignH"
     | "textAlignV"
     | "showMidpoint"
+    | "showPriceLabels"
     | "showStats"
     | "alwaysShowStats"
     | "statsPosition"
+    | "textBg"
+    | "textBgColor"
+    | "textBorder"
+    | "textBorderColor"
+    // Position calculator + stats look. contractSize is deliberately
+    // excluded: it is per-symbol metadata, not a style.
+    | "accountSize"
+    | "riskMode"
+    | "riskPct"
+    | "riskAmount"
+    | "leverage"
+    | "qtyPrecision"
+    | "compactStats"
+    | "posStatsMode"
+    | "profitColor"
+    | "lossColor"
+    | "posEntryColor"
+    | "posShowPrice"
+    | "posShowPct"
+    | "posShowMoney"
   >
 >;
 
@@ -79,9 +100,28 @@ export function pickStyle(d: DrawingLine): StylePatch {
     textAlignH: d.textAlignH,
     textAlignV: d.textAlignV,
     showMidpoint: d.showMidpoint,
+    showPriceLabels: d.showPriceLabels,
     showStats: d.showStats,
     alwaysShowStats: d.alwaysShowStats,
     statsPosition: d.statsPosition,
+    textBg: d.textBg,
+    textBgColor: d.textBgColor,
+    textBorder: d.textBorder,
+    textBorderColor: d.textBorderColor,
+    accountSize: d.accountSize,
+    riskMode: d.riskMode,
+    riskPct: d.riskPct,
+    riskAmount: d.riskAmount,
+    leverage: d.leverage,
+    qtyPrecision: d.qtyPrecision,
+    compactStats: d.compactStats,
+    posStatsMode: d.posStatsMode,
+    profitColor: d.profitColor,
+    lossColor: d.lossColor,
+    posEntryColor: d.posEntryColor,
+    posShowPrice: d.posShowPrice,
+    posShowPct: d.posShowPct,
+    posShowMoney: d.posShowMoney,
   };
 }
 

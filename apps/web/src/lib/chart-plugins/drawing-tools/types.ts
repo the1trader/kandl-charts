@@ -46,6 +46,8 @@ export interface ResolvedEntry {
 /** Account context the position tool needs for $-risk / size readouts. */
 export interface DrawCtxInfo {
   accountEquity: number;
+  /** Symbol contract size (units per 1.0 lot); 0 = unknown. */
+  contractSize: number;
   priceFormat: (price: number) => string;
 }
 
@@ -87,6 +89,11 @@ export interface DrawingCallbacks {
   onRequestSettings?: (id: string) => void;
   /** Right-click on a drawing — open a context menu at the given client coords. */
   onContextMenu?: (id: string, clientX: number, clientY: number) => void;
+  /**
+   * Right-click put an armed tool down (TradingView): the chart context
+   * menu must stay closed for this click; the next right-click opens it.
+   */
+  onRightClickPutDown?: () => void;
   /** Alt+T/H/F/R shortcut pressed — arm the given tool. */
   onSelectTool?: (tool: DrawingTool) => void;
   onUndo?: () => void;
