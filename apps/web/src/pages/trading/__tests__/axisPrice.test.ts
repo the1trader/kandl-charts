@@ -27,8 +27,14 @@ describe("axis price helpers", () => {
   it("axis tag dedupes whole-pixel no-op updates (no jitter re-renders)", () => {
     const a = nextAxisTag(null, 100.4, 3649.19, 68);
     expect(a.y).toBe(100);
-    // Fractional y from the other event source, same whole pixel → same object.
-    expect(nextAxisTag(a, 100.49, 3649.2, 68)).toBe(a);
+    // Fractional y from the other event source, same whole pixel + price → same object.
+    expect(nextAxisTag(a, 100.49, 3649.19, 68)).toBe(a);
+    // Same pixel but the scale shifted: price must not go stale (tooltip
+    // mismatch Thomas screenshotted: 3648.16 tooltip vs 3648.60 tag).
+    const shifted = nextAxisTag(a, 100.49, 3648.6, 68);
+    expect(shifted).not.toBe(a);
+    expect(shifted.price).toBe(3648.6);
+    expect(shifted.y).toBe(100);
     const b = nextAxisTag(a, 101.2, 3649.11, 68);
     expect(b).not.toBe(a);
     expect(b.y).toBe(101);

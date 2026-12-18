@@ -45,7 +45,9 @@ import {
   detectCrossings,
   playAlertBeep,
 } from "../../lib/chart-plugins/drawing-tools/line-alerts.ts";
+import { plusButtonLaneShift, stackMarkerYs } from "./alertMarkerLayout.ts";
 import { isPriceAxisX, isTimeAxisY, nextAxisTag, roundToTick } from "./axisPrice.ts";
+import { CreateAlertModal } from "./CreateAlertModal.tsx";
 import { applyOpacity } from "./settings/colorAlpha.ts";
 import { isDrawingVisibleOnTf } from "../../lib/chart-plugins/drawing-tools/drawing-visibility.ts";
 import { DrawingToolsManager } from "../../lib/chart-plugins/drawing-tools/manager.ts";
@@ -125,6 +127,7 @@ import { formatPositionPnlLabel } from "./positionPnlLabel.ts";
 import { useSlTpDrag } from "./useSlTpDrag.ts";
 import {
   getHubFeedStatus,
+  kandlAlertsApi,
   subscribeHubFeedStatus,
   type PriceAlertItem,
 } from "../../adapter/kandl-hub.ts";
@@ -1150,26 +1153,27 @@ function useHiddenAlertMarkers(
   selectedSymbol: string,
   chartEpoch: number,
   priceTickKey: number | null,
-): { markers: HiddenAlertMarkerItem[]; scaleWidth: number } {
-  const [state, setState] = useState<{ markers: HiddenAlertMarkerItem[]; scaleWidth: number }>({
+): { markers: HiddenAlertMarkerItem[]; scaleWidth: number; paneHeight: number } {
+  const [state, setState] = useState<{
+    markers: HiddenAlertMarkerItem[];
+    scaleWidth: number;
+    paneHeight: number;
+  }>({
     markers: [],
     scaleWidth: 68,
+    paneHeight: 0,
   });
 
   const combined = useMemo(() => {
     if (!enabled) return [];
-    const list: Array<{
-      id: string;
-      symbol: string;
-      price: number;
-      condition: "above" | "below" | "cross";
-      note?: string;
-    }> = alerts.map((a) => ({
+    const list: Array<Omit<HiddenAlertMarkerItem, "y" | "displayY">> = alerts.map((a) => ({
       id: a.id,
       symbol: a.symbol,
       price: a.targetPrice,
       condition: a.condition,
       note: a.note || undefined,
+      enabled: a.enabled,
+      source: "hub" as const,
     }));
 
     // Also include alert-enabled horizontal line/ray drawings not already matched by a Hub alert
@@ -1185,6 +1189,8 @@ function useHiddenAlertMarkers(
         price: d.price,
         condition: "cross",
         note: d.text || undefined,
+        enabled: true,
+        source: "drawing" as const,
       });
     }
     return list;
@@ -1219,7 +1225,7 @@ function useHiddenAlertMarkers(
           next.push({ ...item, y: coord });
         }
       }
-      setState({ markers: next, scaleWidth: sw });
+      setState({ markers: next, scaleWidth: sw, paneHeight: height });
     };
     const schedule = () => {
       if (rafId) return;
@@ -1245,7 +1251,9 @@ function useHiddenAlertMarkers(
     };
   }, [chartRef, candleSeriesRef, containerRef, enabled, combined, chartEpoch, priceTickKey]);
 
-  return enabled && combined.length > 0 ? state : { markers: [], scaleWidth: state.scaleWidth };
+  return enabled && combined.length > 0
+    ? state
+    : { markers: [], scaleWidth: state.scaleWidth, paneHeight: state.paneHeight };
 }
 
 // Floating toolbar / settings dialog for the currently selected drawing.
@@ -2271,12 +2279,196 @@ export function ChartPanel({
     chartRef,
     candleSeriesRef,
     containerRef,
-    !chartPrefs.showAlertLines,
+    true,
     activeSymbolAlerts,
     drawings,
     selectedSymbol,
     chartEpoch,
     countdownAnchorPrice,
+  );
+
+  // ── Alert marker actions (TV: click → Edit / Pause / Delete popover) ──
+  const [editingAlert, setEditingAlert] = useState<PriceAlertItem | null>(null);
+  // Lines hidden → every alert is a bell; lines shown → only paused bells
+  // (active alerts already have their line + axis label).
+  const visibleAlertMarkers = useMemo(() => {
+    const list = chartPrefs.showAlertLines
+      ? hiddenAlertMarkers.markers.filter((m) => m.enabled === false)
+      : hiddenAlertMarkers.markers;
+    const stacked = stackMarkerYs(list);
+    return list.map((m) => ({ ...m, displayY: stacked.get(m.id) ?? m.y }));
+  }, [hiddenAlertMarkers.markers, chartPrefs.showAlertLines]);
+  const plusLaneShift = axisQuickAdd
+    ? plusButtonLaneShift(
+        axisQuickAdd.y,
+        visibleAlertMarkers.map((m) => m.displayY ?? m.y),
+      )
+    : 0;
+  const alertPriceFromY = useCallback((y: number): number | null => {
+    const price = candleSeriesRef.current?.coordinateToPrice(y);
+    return typeof price === "number" && Number.isFinite(price) && price > 0 ? price : null;
+  }, []);
+  const drawingForMarker = useCallback(
+    (marker: HiddenAlertMarkerItem) =>
+      marker.source === "drawing"
+        ? drawings.find((d) => `drawing-${d.id}` === marker.id)
+        : undefined,
+    [drawings],
+  );
+  const handleEditAlertMarker = useCallback(
+    (marker: HiddenAlertMarkerItem) => {
+      if (marker.source === "drawing") {
+        const d = drawingForMarker(marker);
+        if (d) {
+          setSelectedDrawingIds([d.id]);
+          setShowDrawingSettings(true);
+        }
+        return;
+      }
+      const alert = activeSymbolAlerts.find((a) => a.id === marker.id);
+      if (alert) setEditingAlert(alert);
+    },
+    [activeSymbolAlerts, drawingForMarker],
+  );
+  const handleToggleAlertMarker = useCallback(
+    (marker: HiddenAlertMarkerItem) => {
+      const paused = marker.enabled === false;
+      if (marker.source === "drawing") {
+        const d = drawingForMarker(marker);
+        if (!d) return;
+        onUpdateDrawing?.({ ...d, alertEnabled: false });
+        toast.withAction(
+          "info",
+          "Alert paused",
+          `${marker.symbol} alert line at ${marker.price.toFixed(effectiveDigits)}`,
+          {
+            label: "Undo",
+            onAction: () => onUpdateDrawing?.({ ...d, alertEnabled: true }),
+          },
+        );
+        return;
+      }
+      void kandlAlertsApi
+        .update(marker.id, { enabled: paused })
+        .then(() => {
+          toast.withAction(
+            "info",
+            paused ? "Alert resumed" : "Alert paused",
+            `${marker.symbol} at ${marker.price.toFixed(effectiveDigits)}`,
+            {
+              label: "Undo",
+              onAction: () => {
+                void kandlAlertsApi.update(marker.id, { enabled: !paused }).catch(() => {
+                  toast.error("Undo failed", "Could not restore the alert state");
+                });
+              },
+            },
+          );
+        })
+        .catch((err: unknown) => {
+          toast.error(
+            paused ? "Resume failed" : "Pause failed",
+            err instanceof Error ? err.message : "Could not update the alert",
+          );
+        });
+    },
+    [drawingForMarker, effectiveDigits, onUpdateDrawing],
+  );
+  const handleDeleteAlertMarker = useCallback(
+    (marker: HiddenAlertMarkerItem) => {
+      if (marker.source === "drawing") {
+        const d = drawingForMarker(marker);
+        if (!d) return;
+        onRemoveDrawing?.(d.id);
+        toast.withAction(
+          "info",
+          "Alert line deleted",
+          `${marker.symbol} at ${marker.price.toFixed(effectiveDigits)}`,
+          { label: "Undo", onAction: () => onAddDrawing(d) },
+        );
+        return;
+      }
+      const alert = activeSymbolAlerts.find((a) => a.id === marker.id);
+      void kandlAlertsApi
+        .remove(marker.id)
+        .then(() => {
+          toast.withAction(
+            "info",
+            "Alert deleted",
+            `${marker.symbol} at ${marker.price.toFixed(effectiveDigits)}`,
+            {
+              label: "Undo",
+              onAction: () => {
+                if (!alert) return;
+                void kandlAlertsApi
+                  .create({
+                    symbol: alert.symbol,
+                    condition: alert.condition,
+                    targetPrice: alert.targetPrice,
+                    note: alert.note,
+                    oneShot: alert.oneShot,
+                    sound: alert.sound,
+                    telegramEnabled: alert.telegramEnabled,
+                  })
+                  .then(async (created) => {
+                    // Recreate preserves every user field; a paused alert
+                    // is re-paused so Undo restores the exact prior state.
+                    if (!alert.enabled) {
+                      await kandlAlertsApi.update(created.id, { enabled: false });
+                    }
+                    toast.success("Alert restored", `${alert.symbol} at ${alert.targetPrice}`);
+                  })
+                  .catch(() => {
+                    toast.error("Undo failed", "Could not recreate the alert");
+                  });
+              },
+            },
+          );
+        })
+        .catch((err: unknown) => {
+          toast.error(
+            "Delete failed",
+            err instanceof Error ? err.message : "Could not delete the alert",
+          );
+        });
+    },
+    [activeSymbolAlerts, drawingForMarker, effectiveDigits, onAddDrawing, onRemoveDrawing],
+  );
+  const handleMoveAlertMarker = useCallback(
+    (marker: HiddenAlertMarkerItem, rawPrice: number) => {
+      const newPrice = roundToTick(rawPrice, symbolInfo?.tickSize ?? 0, effectiveDigits);
+      if (newPrice === marker.price) return;
+      const label = `${marker.symbol} ${marker.price.toFixed(effectiveDigits)} → ${newPrice.toFixed(effectiveDigits)}`;
+      if (marker.source === "drawing") {
+        const d = drawingForMarker(marker);
+        if (!d) return;
+        onUpdateDrawing?.({ ...d, price: newPrice });
+        toast.withAction("info", "Alert moved", label, {
+          label: "Undo",
+          onAction: () => onUpdateDrawing?.({ ...d, price: marker.price }),
+        });
+        return;
+      }
+      void kandlAlertsApi
+        .update(marker.id, { targetPrice: newPrice })
+        .then(() => {
+          toast.withAction("info", "Alert moved", label, {
+            label: "Undo",
+            onAction: () => {
+              void kandlAlertsApi
+                .update(marker.id, { targetPrice: marker.price })
+                .catch(() => toast.error("Undo failed", "Could not move the alert back"));
+            },
+          });
+        })
+        .catch((err: unknown) => {
+          toast.error(
+            "Move failed",
+            err instanceof Error ? err.message : "Could not move the alert",
+          );
+        });
+    },
+    [drawingForMarker, effectiveDigits, onUpdateDrawing, symbolInfo?.tickSize],
   );
 
   // Global toolbar / hotkey command bridge (snapshot, settings, reset view, object tree)
@@ -3596,13 +3788,31 @@ export function ChartPanel({
       )}
 
       {/* TradingView-style side-arrow alert markers when alert lines are hidden (hover expands + shows preview line) */}
-      {!chartPrefs.showAlertLines && hiddenAlertMarkers.markers.length > 0 && (
+      {visibleAlertMarkers.length > 0 && (
         <PriceAxisAlertMarkers
-          markers={hiddenAlertMarkers.markers}
+          markers={visibleAlertMarkers}
           pipDigits={effectiveDigits}
           priceScaleWidth={hiddenAlertMarkers.scaleWidth}
           alertColor={chartPrefs.colorAlertLine || "#f59e0b"}
-          onClickAlert={(marker) => onOpenCreateAlert?.(marker.price)}
+          lastPrice={countdownAnchorPrice}
+          lastPriceY={lastPriceY}
+          paneHeight={hiddenAlertMarkers.paneHeight}
+          priceFromY={alertPriceFromY}
+          onEditAlert={handleEditAlertMarker}
+          onToggleAlert={handleToggleAlertMarker}
+          onDeleteAlert={handleDeleteAlertMarker}
+          onMoveAlert={handleMoveAlertMarker}
+        />
+      )}
+
+      {editingAlert && (
+        <CreateAlertModal
+          open
+          onClose={() => setEditingAlert(null)}
+          symbol={editingAlert.symbol}
+          symbols={[{ name: editingAlert.symbol }]}
+          pipDigits={effectiveDigits}
+          editingAlert={editingAlert}
         />
       )}
 
@@ -3613,6 +3823,7 @@ export function ChartPanel({
           price={axisQuickAdd.price}
           pipDigits={effectiveDigits}
           priceScaleWidth={axisQuickAdd.scaleWidth}
+          laneShift={plusLaneShift}
           symbol={selectedSymbol}
           tick={tick}
           menuOpen={axisMenuOpen}

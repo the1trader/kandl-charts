@@ -37,8 +37,12 @@ export interface AxisTagState {
 
 /**
  * Next axis "+" tag state, or the previous object when nothing visibly
- * changed (whole-pixel y, same scale width) so React skips the re-render.
- * Price is recomputed by the caller from the rounded y.
+ * changed (whole-pixel y, same scale width, same price) so React skips
+ * the re-render. Price must stay truthful even at the same y: when the
+ * price scale shifts under a stationary cursor (live autoscale), the
+ * tooltip/tag price updates instead of going stale — that mismatch
+ * ("Quick actions at 3648.16" beside a 3648.60 last-price tag) is what
+ * Thomas screenshotted.
  */
 export function nextAxisTag(
   prev: AxisTagState | null,
@@ -47,7 +51,14 @@ export function nextAxisTag(
   scaleWidth: number,
 ): AxisTagState {
   const roundedY = Math.round(y);
-  if (prev && prev.y === roundedY && prev.scaleWidth === scaleWidth) return prev;
+  if (
+    prev &&
+    prev.y === roundedY &&
+    prev.scaleWidth === scaleWidth &&
+    Math.abs(prev.price - price) < 1e-9
+  ) {
+    return prev;
+  }
   return { y: roundedY, price, scaleWidth };
 }
 

@@ -8,12 +8,17 @@ import {
   ArrowUpFromLine,
   ArrowUpDown,
   Bell,
+  BellOff,
   BellPlus,
   Check,
   ClipboardCopy,
   Minus,
+  Pause,
+  Pencil,
+  Play,
   Plus,
   RotateCcw,
+  Trash2,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -21,6 +26,12 @@ import {
   updateChartPreferences,
 } from "../../hooks/useChartPreferences.ts";
 import { cn } from "../../lib/utils.ts";
+import {
+  alertTagOffsetY,
+  clampPopoverTop,
+  formatAlertDistance,
+  isMarkerDrag,
+} from "./alertMarkerLayout.ts";
 import { getTimezoneShortLabel, TRADINGVIEW_TIMEZONES } from "./timezones.ts";
 
 /** TradingView-style bottom-right floating quick scale & jump-to-live bar. */
@@ -122,6 +133,7 @@ export function PriceAxisQuickAddButton({
   price,
   pipDigits,
   priceScaleWidth = 72,
+  laneShift = 0,
   symbol,
   tick,
   menuOpen,
@@ -137,6 +149,8 @@ export function PriceAxisQuickAddButton({
   price: number;
   pipDigits: number;
   priceScaleWidth?: number;
+  /** Extra leftward shift so "+" clears the alert bell lane. */
+  laneShift?: number;
   symbol: string;
   tick?: { bid: number; ask: number };
   menuOpen: boolean;
@@ -213,7 +227,7 @@ export function PriceAxisQuickAddButton({
       )}
       <div
         ref={wrapRef}
-        style={{ top: Math.max(12, y - 9.5), right: axisWidth }}
+        style={{ top: Math.max(12, y - 9.5), right: axisWidth + laneShift }}
         className="absolute z-30"
         onMouseEnter={() => {
           setHovered(true);
@@ -452,38 +466,68 @@ export interface HiddenAlertMarkerItem {
   symbol: string;
   price: number;
   y: number;
+  /** Stacked chip y (near-identical prices offset so each chip is clickable). */
+  displayY?: number;
   condition: "above" | "below" | "cross";
   note?: string;
+  /** False = paused (dimmed/slashed bell, Resume reachable from chart). */
+  enabled?: boolean;
+  /** "hub" = server price alert; "drawing" = alert-enabled horizontal line. */
+  source?: "hub" | "drawing";
 }
 
+const ALERT_POPOVER_HEIGHT = 168;
+
 /**
- * TradingView-style subtle side-arrow alert markers when full alert lines are hidden.
- * Resting state: compact bell chip hugging the price-axis edge (Thomas's pick,
- * option D) — quiet neutral outline, accent bell, same glyph as the pill.
- * Hover state: expands into a sleek dark pill (`SYMBOL Crossing PRICE 🔔`), draws a
- * dashed horizontal preview line across the chart, and highlights the price on the axis.
- * Moving the cursor anywhere else collapses it back to the chip immediately.
+ * TradingView-style alert markers on the price axis.
+ * Resting: compact bell chip hugging the axis (paused = dimmed, slashed).
+ * Hover: pill (`SYMBOL Crossing PRICE`) + dashed guide + axis price tag.
+ * Click / right-click: anchored action popover — Edit, Pause/Resume,
+ * Delete — never straight into customization (TV). Double-click: Edit
+ * directly. Drag vertically: move the alert level, commit on release.
  */
 export function PriceAxisAlertMarkers({
   markers,
   pipDigits,
   priceScaleWidth = 68,
   alertColor = "#f59e0b",
-  onClickAlert,
+  lastPrice = null,
+  lastPriceY = null,
+  paneHeight = 0,
+  priceFromY,
+  onEditAlert,
+  onToggleAlert,
+  onDeleteAlert,
+  onMoveAlert,
 }: {
   markers: readonly HiddenAlertMarkerItem[];
   pipDigits: number;
   priceScaleWidth?: number;
   alertColor?: string;
-  onClickAlert?: (marker: HiddenAlertMarkerItem) => void;
+  lastPrice?: number | null;
+  lastPriceY?: number | null;
+  paneHeight?: number;
+  /** Convert a pane y to a price (drag-to-move). */
+  priceFromY?: (y: number) => number | null;
+  onEditAlert?: (marker: HiddenAlertMarkerItem) => void;
+  onToggleAlert?: (marker: HiddenAlertMarkerItem) => void;
+  onDeleteAlert?: (marker: HiddenAlertMarkerItem) => void;
+  onMoveAlert?: (marker: HiddenAlertMarkerItem, newPrice: number) => void;
 }) {
   const [hoveredId, setHoveredId] = useState<string | null>(null);
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [drag, setDrag] = useState<{ id: string; y: number; price: number } | null>(null);
+  const dragRef = useRef<{
+    id: string;
+    startClientY: number;
+    startY: number;
+    moved: boolean;
+  } | null>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
 
-  // Collapse the moment the cursor is anywhere else. mouseleave alone is not
-  // enough: chart pan/drag pointer-capture (and overlays sliding over the
-  // marker) can swallow it, leaving the pill + dashed line stuck on screen
-  // while the cursor is back out on the chart. Tracking the pointer at the
-  // window level makes "cursor elsewhere => arrow only" unconditional.
+  // Collapse hover pill the moment the cursor is anywhere else. mouseleave
+  // alone is not enough: chart pan pointer-capture can swallow it. The
+  // action popover is separate state — hover collapse never kills it.
   useEffect(() => {
     if (!hoveredId) return;
     const clear = () => setHoveredId(null);
@@ -491,60 +535,129 @@ export function PriceAxisAlertMarkers({
       const target = e.target as Element | null;
       if (!target?.closest?.(`[data-alert-marker="${hoveredId}"]`)) clear();
     };
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") clear();
-    };
     window.addEventListener("pointermove", onPointerMove, true);
-    window.addEventListener("pointerdown", onPointerMove, true);
     window.addEventListener("wheel", clear, true);
     window.addEventListener("blur", clear);
-    window.addEventListener("keydown", onKeyDown);
     return () => {
       window.removeEventListener("pointermove", onPointerMove, true);
-      window.removeEventListener("pointerdown", onPointerMove, true);
       window.removeEventListener("wheel", clear, true);
       window.removeEventListener("blur", clear);
-      window.removeEventListener("keydown", onKeyDown);
     };
   }, [hoveredId]);
 
+  // Popover: Esc / click elsewhere closes.
+  useEffect(() => {
+    if (!openId) return;
+    const onDown = (e: PointerEvent) => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) setOpenId(null);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpenId(null);
+    };
+    window.addEventListener("pointerdown", onDown, true);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("pointerdown", onDown, true);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [openId]);
+
   if (markers.length === 0) return null;
+
+  // Popover dies with its marker (deleted / symbol switch) — derived, so
+  // no effect-setState and no stale popover frame.
+  const effectiveOpenId =
+    openId && markers.some((m) => m.id === openId) ? openId : null;
 
   const scaleW = Math.max(52, Math.round(priceScaleWidth));
   const accent = toOpaqueBackground(alertColor || "#f59e0b");
 
+  const beginPointer = (m: HiddenAlertMarkerItem) => (e: React.PointerEvent) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    e.preventDefault();
+    dragRef.current = {
+      id: m.id,
+      startClientY: e.clientY,
+      startY: m.y,
+      moved: false,
+    };
+    const onMove = (ev: PointerEvent) => {
+      const d = dragRef.current;
+      if (!d || d.id !== m.id) return;
+      const dy = ev.clientY - d.startClientY;
+      if (!d.moved && !isMarkerDrag(dy)) return;
+      d.moved = true;
+      const y = d.startY + dy;
+      const price = priceFromY?.(y);
+      if (price != null && Number.isFinite(price) && price > 0) {
+        setDrag({ id: m.id, y, price });
+      }
+    };
+    const onUp = (ev: PointerEvent) => {
+      window.removeEventListener("pointermove", onMove, true);
+      window.removeEventListener("pointerup", onUp, true);
+      const d = dragRef.current;
+      dragRef.current = null;
+      setDrag(null);
+      if (!d) return;
+      if (d.moved) {
+        const y = d.startY + (ev.clientY - d.startClientY);
+        const price = priceFromY?.(y);
+        if (price != null && Number.isFinite(price) && price > 0) {
+          onMoveAlert?.(m, price);
+        }
+      } else {
+        // Plain click → action popover (Edit / Pause / Delete), TV-style.
+        setOpenId((prev) => (prev === m.id ? null : m.id));
+      }
+    };
+    window.addEventListener("pointermove", onMove, true);
+    window.addEventListener("pointerup", onUp, true);
+  };
+
   return (
-    <>
+    <div ref={rootRef} className="pointer-events-none absolute inset-0">
       {markers.map((m) => {
-        const isHovered = hoveredId === m.id;
-        const formattedPrice = m.price.toFixed(pipDigits);
+        const paused = m.enabled === false;
+        const isDrag = drag?.id === m.id;
+        const trueY = isDrag ? drag.y : m.y;
+        const chipY = isDrag ? drag.y : (m.displayY ?? m.y);
+        const shownPrice = isDrag ? drag.price : m.price;
+        const isHovered = hoveredId === m.id && !drag;
+        const isOpen = effectiveOpenId === m.id;
+        const showGuide = isHovered || isOpen || isDrag;
+        const formattedPrice = shownPrice.toFixed(pipDigits);
         const condWord =
           m.condition === "above"
             ? "Crossing Up"
             : m.condition === "below"
               ? "Crossing Down"
               : "Crossing";
-        const pillText = m.note
-          ? `${m.symbol} · ${m.note} (${formattedPrice})`
-          : `${m.symbol} ${condWord} ${formattedPrice}`;
+        const pillText = paused
+          ? `${m.symbol} ${condWord} ${formattedPrice} · Paused`
+          : m.note
+            ? `${m.symbol} · ${m.note} (${formattedPrice})`
+            : `${m.symbol} ${condWord} ${formattedPrice}`;
+        const distance = formatAlertDistance(m.price, lastPrice, pipDigits);
+        const markerAccent = paused ? "#64748b" : accent;
 
         return (
           <div key={m.id} className="pointer-events-none">
-            {/* Dashed horizontal guide line + right price-axis tag on hover */}
-            {isHovered && (
+            {showGuide && (
               <>
                 <div
                   style={{
-                    top: Math.round(m.y),
+                    top: Math.round(trueY),
                     left: 0,
                     right: scaleW,
-                    borderTopColor: accent,
+                    borderTopColor: markerAccent,
                   }}
                   className="pointer-events-none absolute z-[18] border-t border-dashed opacity-75"
                 />
                 <div
                   style={{
-                    top: Math.round(m.y),
+                    top: Math.round(trueY) + alertTagOffsetY(trueY, lastPriceY),
                     width: scaleW,
                   }}
                   className="pointer-events-none select-none absolute right-0 -translate-y-1/2 z-[26] rounded-l-[2px] bg-white px-1.5 py-[2px] text-center text-[11px] font-semibold tabular-nums leading-[14px] text-[#131722] shadow"
@@ -554,62 +667,67 @@ export function PriceAxisAlertMarkers({
               </>
             )}
 
-            {/* Interactive side-arrow marker (expands leftward on hover) */}
             <div
               data-alert-marker={m.id}
-              style={{
-                top: Math.round(m.y),
-                right: scaleW,
-              }}
+              style={{ top: Math.round(chipY), right: scaleW }}
               onMouseEnter={() => setHoveredId(m.id)}
               onMouseLeave={() => setHoveredId((prev) => (prev === m.id ? null : prev))}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setOpenId(m.id);
+              }}
+              onDoubleClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                setOpenId(null);
+                onEditAlert?.(m);
+              }}
               className="pointer-events-auto absolute -translate-y-1/2 z-[25] flex items-center"
             >
-              {isHovered ? (
+              {isHovered && !isOpen ? (
                 <button
                   type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setHoveredId(null);
-                    onClickAlert?.(m);
-                  }}
-                  title="Click to manage alert"
-                  className="group flex items-center gap-1.5 pr-1"
+                  onPointerDown={beginPointer(m)}
+                  title="Click for Edit / Pause / Delete · drag to move level"
+                  className="group flex cursor-grab items-center gap-1.5 pr-1 active:cursor-grabbing"
                 >
-                  <span className="inline-flex items-center gap-1.5 rounded-[4px] border border-white/25 bg-[#131722]/95 px-2 py-[3px] text-[11px] font-medium text-[#d1d4dc] shadow-lg backdrop-blur-sm whitespace-nowrap transition-all hover:border-white/45">
+                  <span
+                    className={cn(
+                      "inline-flex items-center gap-1.5 rounded-[4px] border border-white/25 bg-[#131722]/95 px-2 py-[3px] text-[11px] font-medium text-[#d1d4dc] shadow-lg backdrop-blur-sm whitespace-nowrap transition-all hover:border-white/45",
+                      paused && "opacity-70",
+                    )}
+                  >
                     <span>{pillText}</span>
-                    <Bell className="h-3 w-3 shrink-0" style={{ color: accent }} />
+                    {paused ? (
+                      <BellOff className="h-3 w-3 shrink-0" style={{ color: markerAccent }} />
+                    ) : (
+                      <Bell className="h-3 w-3 shrink-0" style={{ color: markerAccent }} />
+                    )}
                   </span>
                   <span
-                    style={{ borderTopColor: accent }}
+                    style={{ borderTopColor: markerAccent }}
                     className="w-3 border-t border-dashed opacity-85"
                   />
                 </button>
               ) : (
                 <button
                   type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setHoveredId(null);
-                    onClickAlert?.(m);
-                  }}
-                  aria-label={`Alert at ${formattedPrice}`}
+                  onPointerDown={beginPointer(m)}
+                  aria-label={`Alert at ${formattedPrice}${paused ? " (paused)" : ""}`}
                   title={pillText}
-                  className="group flex items-center justify-center py-1 pl-1.5 pr-0"
+                  className="group flex cursor-grab items-center justify-center py-1 pl-1.5 pr-0 active:cursor-grabbing"
                 >
-                  {/*
-                    Bell chip (option D): rounded chip flush to the price
-                    scale, quiet neutral outline (no loud amber frame),
-                    accent bell inside — same glyph as the hover pill, so
-                    resting and hover states read as one object.
-                  */}
                   <svg
                     width="22"
                     height="16"
                     viewBox="0 0 22 16"
                     fill="none"
                     aria-hidden="true"
-                    className="drop-shadow-[0_1px_2px_rgba(0,0,0,0.45)]"
+                    className={cn(
+                      "drop-shadow-[0_1px_2px_rgba(0,0,0,0.45)]",
+                      paused && "opacity-55",
+                    )}
                   >
                     <rect
                       x="2"
@@ -622,7 +740,7 @@ export function PriceAxisAlertMarkers({
                     />
                     <path
                       d="M7.6 11.4v-1c.7-.6 1-1.4 1-2.4a2.4 2.4 0 1 1 4.8 0c0 1 .3 1.8 1 2.4v1Z"
-                      stroke={accent}
+                      stroke={markerAccent}
                       strokeWidth="1.25"
                       strokeLinejoin="round"
                       className="opacity-90 transition-opacity group-hover:opacity-100"
@@ -631,17 +749,94 @@ export function PriceAxisAlertMarkers({
                       cx="11"
                       cy="12.8"
                       r="1"
-                      fill={accent}
+                      fill={markerAccent}
                       className="opacity-90 transition-opacity group-hover:opacity-100"
                     />
+                    {paused && (
+                      <path
+                        d="M5 13.5 17 2.5"
+                        stroke="#94a3b8"
+                        strokeWidth="1.4"
+                        strokeLinecap="round"
+                      />
+                    )}
                   </svg>
                 </button>
               )}
             </div>
+
+            {isOpen && (
+              <div
+                data-alert-popover={m.id}
+                style={{
+                  top: clampPopoverTop(chipY - 24, ALERT_POPOVER_HEIGHT, paneHeight),
+                  right: scaleW + 30,
+                }}
+                className="pointer-events-auto absolute z-[40] w-[232px] rounded-lg border border-border bg-card/98 py-1 shadow-2xl backdrop-blur-xl text-xs"
+                onMouseDown={(e) => e.stopPropagation()}
+                onContextMenu={(e) => e.preventDefault()}
+              >
+                <div className="px-3 pb-1.5 pt-2">
+                  <div className="flex items-center gap-1.5 font-semibold text-foreground">
+                    {paused ? (
+                      <BellOff className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                    ) : (
+                      <Bell className="h-3.5 w-3.5 shrink-0" style={{ color: accent }} />
+                    )}
+                    <span className="truncate">
+                      {m.symbol} · {condWord} {formattedPrice}
+                    </span>
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-muted-foreground">
+                    {paused ? "Paused" : "Active"}
+                    {distance ? ` · ${distance}` : ""}
+                    {m.note ? ` · ${m.note}` : ""}
+                  </div>
+                </div>
+                <div className="my-1 border-t border-border" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpenId(null);
+                    onEditAlert?.(m);
+                  }}
+                  className="flex w-full items-center gap-2.5 px-3 py-1.5 text-left text-foreground hover:bg-secondary transition-colors"
+                >
+                  <Pencil className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                  Edit alert…
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpenId(null);
+                    onToggleAlert?.(m);
+                  }}
+                  className="flex w-full items-center gap-2.5 px-3 py-1.5 text-left text-foreground hover:bg-secondary transition-colors"
+                >
+                  {paused ? (
+                    <Play className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                  ) : (
+                    <Pause className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                  )}
+                  {paused ? "Resume alert" : "Pause alert"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setOpenId(null);
+                    onDeleteAlert?.(m);
+                  }}
+                  className="flex w-full items-center gap-2.5 px-3 py-1.5 text-left text-red-400 hover:bg-secondary transition-colors"
+                >
+                  <Trash2 className="h-3.5 w-3.5 shrink-0" />
+                  Delete alert
+                </button>
+              </div>
+            )}
           </div>
         );
       })}
-    </>
+    </div>
   );
 }
 
