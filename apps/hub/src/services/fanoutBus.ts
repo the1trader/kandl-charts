@@ -87,6 +87,15 @@ export interface FanoutBusOptions {
 const DEFAULT_COALESCE_MS = 100;
 const DEFAULT_MAX_BUFFERED_BYTES = 64 * 1024;
 const DEFAULT_MAX_CONGESTED_MS = 10_000;
+/** Defense-in-depth caps (server also caps subscribe lists): a single
+ * connection must never grow hub memory without bound, whatever it asks for. */
+export const MAX_INTEREST_SYMBOLS = 50;
+export const MAX_PENDING_KEYS = 256;
+/** Non-coalesced sends (alert/status) bypass the soft coalesce ceiling so
+ * they are never delayed — but a consumer buffered past this hard multiple
+ * is stalled/dead; drop it instead of buffering without bound (OOM guard
+ * on the 256MB hub). */
+export const HARD_BUFFERED_MULTIPLE = 4;
 
 /**
  * Single-stream fan-out: one upstream feeds every connected device.
@@ -265,7 +274,9 @@ export class FanoutBus {
       client.symbols = null;
       return;
     }
-    client.symbols = new Set(symbols.map((s) => s.toUpperCase()));
+    client.symbols = new Set(
+      symbols.slice(0, MAX_INTEREST_SYMBOLS).map((s) => s.toUpperCase()),
+    );
     for (const key of [...client.pending.keys()]) {
       const symbol = key.split(":")[1];
       if (symbol && !client.symbols.has(symbol)) client.pending.delete(key);
@@ -290,7 +301,7 @@ export class FanoutBus {
       const tf = raw.slice(idx + 1).trim();
       if (sym && tf) normalized.add(`${sym}:${tf}`);
     }
-    client.candleTopics = normalized;
+    client.candleTopics = new Set([...normalized].slice(0, MAX_PENDING_KEYS));
     for (const key of [...client.pending.keys()]) {
       if (!key.startsWith("candle:")) continue;
       const topic = key.slice("candle:".length);
@@ -305,6 +316,15 @@ export class FanoutBus {
   }
 
   private sendRaw(client: SubscriberClient, raw: string): void {
+    if ((client.ws.bufferedAmount ?? 0) > this.maxBufferedBytes * HARD_BUFFERED_MULTIPLE) {
+      this.remove(client);
+      try {
+        client.ws.terminate();
+      } catch {
+        /* already closed */
+      }
+      return;
+    }
     try {
       client.ws.send(raw);
       this.onBytesSent?.(Buffer.byteLength(raw, "utf8"));
@@ -332,8 +352,13 @@ export class FanoutBus {
         raw = JSON.stringify({ ...payload, seq: this.seq });
       }
       matched = true;
-      if (key) client.pending.set(key, raw);
-      else this.sendRaw(client, raw);
+      if (key) {
+        if (!client.pending.has(key) && client.pending.size >= MAX_PENDING_KEYS) {
+          const oldest = client.pending.keys().next().value;
+          if (oldest !== undefined) client.pending.delete(oldest);
+        }
+        client.pending.set(key, raw);
+      } else this.sendRaw(client, raw);
     }
     if (key && matched) this.scheduleFlush();
   }

@@ -113,13 +113,19 @@ function AuthDialogInner({
     setInviteRequired(false);
     try {
       if (mode === "signup") {
-        const outcome = await register({
+        // inviteCode rides along to the hub register call. It is built as
+        // a variable (not a fresh literal) because main's authStore
+        // register input type does not declare inviteCode yet (invite
+        // clobber in the security-batch merge; restore pending) — the
+        // store forwards the object to authClient.register unchanged.
+        const registerInput = {
           email: email.trim(),
           password,
           username: username.trim().toLowerCase() || undefined,
           name: name.trim() || undefined,
           inviteCode: inviteCode.trim() || undefined,
-        });
+        };
+        const outcome = await register(registerInput);
         clearStoredInviteCode();
         if (outcome.emailVerificationRequired) {
           // Account exists; confirmation pending. Only resume the gated

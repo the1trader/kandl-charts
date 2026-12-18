@@ -14,9 +14,11 @@ import type { AlertEngine } from "./services/alertEngine.ts";
 import {
   AuthError,
   AuthService,
+  isRefreshToken,
   isSessionToken,
   normalizeEmail,
   validateEmail,
+  type AuthSuccess,
   type PublicUser,
 } from "./services/auth.ts";
 import { InviteService } from "./services/invites.ts";
@@ -32,32 +34,29 @@ import {
 } from "./services/intervals.ts";
 import {
   getPlanLimits,
-  resolveAlertTier,
   startOfUtcDayMs,
   type PlanTier,
 } from "./services/entitlements.ts";
 import {
   CAPACITY_CLOSE_CODE,
   CAPACITY_CLOSE_REASON,
+  HARD_BUFFERED_MULTIPLE,
   toPublicFeedStatus,
   type FanoutBus,
   type FeedSource,
 } from "./services/fanoutBus.ts";
 import { createMailer, type Mailer } from "./services/mailer.ts";
 import {
-  apiRateBucketFor,
   applyHubSecurityHeaders,
   BoundedRateLimiter,
+  checkStorageWriteEntitlement,
   DailyEgressTracker,
   extractClientIp,
   hasForwardingHeaders,
   isLoopbackAddress,
   isValidStorageKey,
-  MAX_STORAGE_BYTES_FREE,
-  MAX_STORAGE_BYTES_PAID,
-  MAX_STORAGE_KEYS_FREE,
-  MAX_STORAGE_KEYS_PAID,
-  MAX_STORAGE_VALUE_BYTES,
+  SUBSCRIBE_NEW_SYMBOL_DAILY_LIMIT,
+  SubscribeBudget,
   WsTicketStore,
 } from "./services/security.ts";
 import {
@@ -204,14 +203,44 @@ export const HUB_RATE_LIMITS = {
   storageWritePerMin: 240,
 } as const;
 
+/** Which rate-limit bucket an /api request draws from. Local copy:
+ * services/security.ts on main (security-batch merge) dropped
+ * apiRateBucketFor; restore there and delete this when it lands.
+ * Reads must never starve writes; storage sync gets its own bucket. */
+type ApiRateBucket = "read" | "write" | "storage-write";
+function apiRateBucketFor(method: string | undefined, pathname: string): ApiRateBucket {
+  const m = (method || "GET").toUpperCase();
+  if (m === "GET" || m === "HEAD") return "read";
+  if (pathname.startsWith("/api/storage/")) return "storage-write";
+  return "write";
+}
+
 export function createHubServer(deps: HubServerDeps) {
   const { config, registry, store, aggregator, bus, alerts, bridge, getFeedSource, onRemoteIngest } = deps;
   const mailer = deps.mailer ?? createMailer(config);
-  const auth = new AuthService(store, {
+  // Fail closed in production: empty ALLOWED_ORIGINS would otherwise mean
+  // CORS "*" + no WS origin check (cross-site leeching). fly.toml sets
+  // ALLOWED_ORIGINS, so this cannot break the current deploy; local dev
+  // (NODE_ENV unset) keeps the permissive default.
+  if (process.env.NODE_ENV === "production" && config.allowedOrigins.length === 0) {
+    throw new Error(
+      "ALLOWED_ORIGINS must be set in production (refusing to serve with CORS * / unchecked WS origins)",
+    );
+  }
+  // signupMode: config.ts/auth.ts on main lost the invite gate in the
+  // security-batch merge (restore pending). Read env directly and pass
+  // via a variable so a restored AuthService picks it up with no change
+  // here; today's main AuthService ignores the extra field.
+  const authOpts = {
     mailer,
     appBaseUrl: config.appBaseUrl,
-    signupMode: config.signupMode,
-  });
+    emailVerificationRequired: config.emailVerificationRequired ?? false,
+    signupMode: ((config as { signupMode?: string }).signupMode ??
+      (process.env.SIGNUP_MODE?.trim().toLowerCase() === "open" ? "open" : "invite")) as
+      | "invite"
+      | "open",
+  };
+  const auth = new AuthService(store, authOpts);
   const invites = new InviteService(store, config.appBaseUrl);
   const telegramBot = deps.telegramBot ?? new TelegramBotService(store, config);
   const accessRequests = new AccessRequestService(store, invites, {
@@ -232,13 +261,12 @@ export function createHubServer(deps: HubServerDeps) {
     trustCloudflareHeaders: config.trustCloudflareHeaders,
   };
 
-  // Spike & billing protection: split HTTP/WS rate limiters + daily egress breaker.
-  // Authenticated traffic is bucketed PER USER and split read/write/storage
-  // (see apiRateBucketFor) so chart polling or sync uploads can never lock
-  // out alert/profile writes, and users sharing an IP (NAT, Cloudflare edge)
-  // never share a bucket. Anonymous traffic stays per-IP and tighter; the
-  // strict auth caps (authIpLimiter + AuthService persisted limits) and the
-  // alert daily/active caps are unchanged.
+  // Spike & billing protection: split HTTP/WS rate limiters + daily egress
+  // breaker. Authenticated traffic is bucketed PER USER and split
+  // read/write/storage (see apiRateBucketFor) so chart polling or sync
+  // uploads can never lock out alert/profile writes, and users sharing an
+  // IP (NAT, Cloudflare edge) never share a bucket. Anonymous traffic
+  // stays per-IP and tighter; strict auth caps and alert caps unchanged.
   const userReadLimiter = new BoundedRateLimiter(HUB_RATE_LIMITS.userReadPerMin, 60_000);
   const anonReadLimiter = new BoundedRateLimiter(HUB_RATE_LIMITS.anonReadPerMin, 60_000);
   const userWriteLimiter = new BoundedRateLimiter(HUB_RATE_LIMITS.userWritePerMin, 60_000);
@@ -248,6 +276,7 @@ export function createHubServer(deps: HubServerDeps) {
   const userCandlesLimiter = new BoundedRateLimiter(90, 60_000);
   const authIpLimiter = new BoundedRateLimiter(30, 15 * 60_000);
   const subscribeLimiter = new BoundedRateLimiter(12, 60_000);
+  const subscribeBudget = new SubscribeBudget();
   const telegramActionLimiter = new BoundedRateLimiter(5, 60_000);
   const adminLimiter = new BoundedRateLimiter(30, 60_000);
   const wsUpgradeLimiter = new BoundedRateLimiter(25, 60_000);
@@ -271,8 +300,7 @@ export function createHubServer(deps: HubServerDeps) {
     // Explicit Content-Length (never chunked): through the
     // Cloudflare -> Fly proxy chain a chunked response whose final
     // 0-chunk is lost to a socket reset reads as a truncated body
-    // even when every payload byte arrived. A known length lets
-    // proxies/clients frame the response exactly.
+    // even when every payload byte arrived.
     res.writeHead(status, {
       "Content-Type": "application/json; charset=utf-8",
       "Content-Length": String(byteLength),
@@ -327,6 +355,9 @@ export function createHubServer(deps: HubServerDeps) {
     // Signed-up account session token. A session-shaped token that does
     // not resolve (expired/revoked/forged) fails closed — it must never
     // fall through to the loopback-owner trust below.
+    // A refresh token is not a credential for API routes; fail closed
+    // rather than falling through to loopback-owner trust.
+    if (token && isRefreshToken(token)) return null;
     if (token && isSessionToken(token)) {
       const session = auth.resolveSession(token);
       if (!session || session.user.id === "__system__") return null;
@@ -438,28 +469,34 @@ export function createHubServer(deps: HubServerDeps) {
   const getLimitsForUser = (userId: string) =>
     getPlanLimits(resolveUserTier(userId), config.maxActiveTabsPerUser);
 
-  // Alert-abuse limits: owner/admin identities are premium-equivalent.
-  const getAlertLimitsForUser = (userId: string) =>
-    getPlanLimits(
-      resolveAlertTier(userId, {
-        userTiers: config.userTiers,
-        defaultPlanTier: config.defaultPlanTier,
-        adminUsers: config.adminUsers,
-        username: store.getUserById(userId)?.username ?? null,
-      }),
-      config.maxActiveTabsPerUser,
-    );
+  // Alert-abuse limits: owner/admin identities are premium-equivalent so
+  // the operator is never throttled; USER_TIERS may key by userId or
+  // username. (Inlined resolveAlertTier — entitlements.ts on main lost
+  // it in the security-batch merge; restore pending.)
+  // Concurrent active-alert caps by tier. Local because entitlements.ts
+  // on main lost PlanLimits.maxActiveAlerts in the security-batch merge
+  // (restore pending); values must stay 10/50/200.
+  const MAX_ACTIVE_ALERTS: Record<PlanTier, number> = { free: 10, pro: 50, premium: 200 };
+  const getAlertLimitsForUser = (userId: string) => {
+    const username = store.getUserById(userId)?.username ?? null;
+    const tier: PlanTier =
+      userId === "owner" ||
+      config.adminUsers.has(userId) ||
+      (username != null && config.adminUsers.has(username))
+        ? "premium"
+        : (config.userTiers?.[userId] ??
+          (username ? config.userTiers?.[username] : undefined) ??
+          config.defaultPlanTier ??
+          "free");
+    return getPlanLimits(tier, config.maxActiveTabsPerUser);
+  };
 
   const server = http.createServer(async (req, res) => {
     // Never honor `Connection: close` by closing our socket after the
-    // response. On the Cloudflare -> Fly proxy -> hub path, a close
-    // propagated to this origin truncates the tail of the response
-    // before Cloudflare finishes re-chunking it to the client
-    // (measured 2026-12-18: keep-alive clients 0/20 drops, otherwise
-    // identical `Connection: close` clients lost the final bytes on
-    // most larger JSON responses, writes landing server-side while
-    // the client saw IncompleteRead). The proxies own client-side
-    // close; our socket simply idles out at keepAliveTimeout.
+    // response: on the Cloudflare -> Fly -> hub path a propagated close
+    // truncates the tail of larger JSON responses (measured 2026-12-18).
+    // The proxies own client-side close; our socket idles out at
+    // keepAliveTimeout.
     res.shouldKeepAlive = true;
     const reqUrl = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
     const pathname = reqUrl.pathname;
@@ -518,6 +555,7 @@ export function createHubServer(deps: HubServerDeps) {
         symbols: symbolNames,
         telegramConfigured: Boolean(config.telegramBotToken),
         mailerConfigured: auth.mailerConfigured,
+        emailVerificationRequired: auth.emailVerificationRequired,
         telegramBotUsername: telegramBot.getBotUsername(),
         lastTickAgeMs: tickHealth.lastTickAgeMs,
         staleCount: tickHealth.staleCount,
@@ -626,9 +664,23 @@ export function createHubServer(deps: HubServerDeps) {
         return;
       }
       try {
-        // Generic, enumeration-safe: no session until email confirmed.
+        // Verification on: generic, enumeration-safe, no session until
+        // email confirmed. Off (default): auto-verified + session now.
         const result = await auth.register({ ...body, ip });
-        sendJsonTracked(res, 201, result);
+        sendJsonTracked(
+          res,
+          201,
+          "token" in result
+            ? {
+                ...authSuccessBody(result),
+                ok: true,
+                emailVerificationRequired: false,
+                confirmationEmailSent: false,
+                mailerConfigured: result.mailerConfigured,
+                message: result.message,
+              }
+            : result,
+        );
       } catch (err) {
         sendAuthError(res, err);
       }
@@ -653,7 +705,38 @@ export function createHubServer(deps: HubServerDeps) {
       }
       try {
         const result = await auth.login({ ...body, ip });
-        sendJsonTracked(res, 200, authSuccessBody(result));
+        sendJsonTracked(res, 200, {
+          ...authSuccessBody(result),
+          emailVerificationRequired: auth.emailVerificationRequired,
+        });
+      } catch (err) {
+        sendAuthError(res, err);
+      }
+      return;
+    }
+
+    if (pathname === "/api/auth/refresh" && req.method === "POST") {
+      const authLimit = authIpLimiter.consume(`auth:refresh:${ip}`);
+      if (!authLimit.allowed) {
+        res.setHeader("Retry-After", String(authLimit.retryAfterSec));
+        sendJsonTracked(res, 429, {
+          error: "Too many authentication requests. Please try again later.",
+          code: "RATE_LIMITED",
+          retryAfterSec: authLimit.retryAfterSec,
+        });
+        return;
+      }
+      const body = await readBodyJson<Record<string, unknown>>(req, 16_384);
+      if (!body) {
+        sendJsonTracked(res, 400, { error: "Invalid JSON payload", code: "INVALID_JSON" });
+        return;
+      }
+      try {
+        const result = auth.refresh({ refreshToken: body.refreshToken ?? body.token, ip });
+        sendJsonTracked(res, 200, {
+          ...authSuccessBody(result),
+          emailVerificationRequired: auth.emailVerificationRequired,
+        });
       } catch (err) {
         sendAuthError(res, err);
       }
@@ -671,6 +754,7 @@ export function createHubServer(deps: HubServerDeps) {
         identity: identity.userId,
         via: identity.via,
         isAdmin: isAdminIdentity(identity),
+        emailVerificationRequired: auth.emailVerificationRequired,
         ...(identity.sessionExpiresAt ? { expiresAt: identity.sessionExpiresAt } : {}),
       });
       return;
@@ -797,9 +881,9 @@ export function createHubServer(deps: HubServerDeps) {
     if (pathname === "/api/auth/logout" && req.method === "POST") {
       const authHeader = req.headers.authorization;
       const bearer = authHeader?.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
-      const body = await readBodyJson<{ token?: unknown }>(req, 16_384).catch(() => null);
+      const body = await readBodyJson<{ token?: unknown; refreshToken?: unknown }>(req, 16_384).catch(() => null);
       const token = bearer || (typeof body?.token === "string" ? body.token : "");
-      auth.logout(token);
+      auth.logout(token, typeof body?.refreshToken === "string" ? body.refreshToken : undefined);
       sendJsonTracked(res, 200, { ok: true });
       return;
     }
@@ -838,8 +922,14 @@ export function createHubServer(deps: HubServerDeps) {
       }
       const headerToken =
         typeof req.headers["x-admin-token"] === "string" ? req.headers["x-admin-token"].trim() : "";
+      // config.ts on main lost inviteAdminToken in the security-batch
+      // merge (restore pending); env is the source of truth either way.
+      const inviteAdminToken =
+        (config as { inviteAdminToken?: string }).inviteAdminToken?.trim() ||
+        process.env.INVITE_ADMIN_TOKEN?.trim() ||
+        "";
       const viaToken = Boolean(
-        config.inviteAdminToken && headerToken && safeTokenEqual(headerToken, config.inviteAdminToken),
+        inviteAdminToken && headerToken && safeTokenEqual(headerToken, inviteAdminToken),
       );
       const identity = viaToken ? null : resolveIdentity(req, reqUrl);
       if (!viaToken && !isAdminIdentity(identity)) {
@@ -1223,16 +1313,37 @@ export function createHubServer(deps: HubServerDeps) {
           sendJsonTracked(res, 400, { error: "Invalid symbol" });
           return;
         }
-        // Custom intervals register for live aggregation; upstream
-        // bridges only ever receive the base source timeframe.
         const parsedTf = parseInterval(body?.timeframe ?? "");
-        if (parsedTf && !parsedTf.isBase) {
-          aggregator.registerTimeframe(parsedTf.id);
-        }
         const existing = registry.get(rawSym);
         if (existing) {
+          // Already on the shared feed: free. Custom intervals register
+          // for live aggregation; bridges only see base source TFs.
+          if (parsedTf && !parsedTf.isBase) {
+            aggregator.registerTimeframe(parsedTf.id);
+          }
           sendJsonTracked(res, 200, existing);
           return;
+        }
+        // New symbol consumes scarce upstream slots: per-user daily budget
+        // by tier, checked before touching the bridge or registering TFs.
+        const tier = resolveUserTier(userId);
+        const budget = subscribeBudget.consumeNewSymbol(
+          userId,
+          rawSym,
+          SUBSCRIBE_NEW_SYMBOL_DAILY_LIMIT[tier],
+        );
+        if (!budget.allowed) {
+          sendJsonTracked(res, budget.status, {
+            error: budget.error,
+            code: budget.code,
+            limit: budget.limit,
+            used: budget.used,
+            tier,
+          });
+          return;
+        }
+        if (parsedTf && !parsedTf.isBase) {
+          aggregator.registerTimeframe(parsedTf.id);
         }
         const rawTf: Timeframe = (parsedTf && upstreamTimeframeFor(parsedTf.id)) || "15m";
         if (!bridge.subscribeSymbol) {
@@ -1273,54 +1384,23 @@ export function createHubServer(deps: HubServerDeps) {
             sendJsonTracked(res, 400, { error: "Expected { value: string }" });
             return;
           }
-          const valueBytes = Buffer.byteLength(body.value, "utf8");
-          if (valueBytes > MAX_STORAGE_VALUE_BYTES) {
-            sendJsonTracked(res, 413, {
-              error: `Storage value exceeds ${Math.floor(MAX_STORAGE_VALUE_BYTES / 1024)} KB limit.`,
-              code: "STORAGE_VALUE_TOO_LARGE",
+          const limits = getLimitsForUser(userId);
+          const verdict = checkStorageWriteEntitlement({
+            limits,
+            key,
+            value: body.value,
+            usage: store.getUserStorageUsage(userId),
+            existingBytes: store.getStorageKeyBytes(userId, key),
+          });
+          if (!verdict.allowed) {
+            sendJsonTracked(res, verdict.status, {
+              error: verdict.error,
+              code: verdict.code,
+              ...(verdict.limit !== undefined ? { limit: verdict.limit } : {}),
+              ...(verdict.used !== undefined ? { used: verdict.used } : {}),
+              tier: limits.tier,
             });
             return;
-          }
-          // Enforce per-user key count & total storage quota (protects 1GB SQLite volume)
-          const tier = resolveUserTier(userId);
-          const maxKeys = tier === "free" ? MAX_STORAGE_KEYS_FREE : MAX_STORAGE_KEYS_PAID;
-          const maxBytes = tier === "free" ? MAX_STORAGE_BYTES_FREE : MAX_STORAGE_BYTES_PAID;
-          const usage = store.getUserStorageUsage(userId);
-          const existingBytes = store.getStorageKeyBytes(userId, key);
-          const nextKeyCount = existingBytes === null ? usage.keyCount + 1 : usage.keyCount;
-          const nextTotalBytes = usage.totalBytes - (existingBytes ?? 0) + valueBytes;
-          if (nextKeyCount > maxKeys || nextTotalBytes > maxBytes) {
-            sendJsonTracked(res, 403, {
-              error: "Account storage quota reached. Remove old drawings or upgrade your plan.",
-              code: "STORAGE_QUOTA_EXCEEDED",
-            });
-            return;
-          }
-          // Enforce tiered chart-template quota server-side (free=2, pro=5,
-          // premium=7). The web sync entity writes key "chart_templates";
-          // "oc_chart_templates" is the legacy localStorage base name and is
-          // matched too so no client variant can bypass the limit.
-          if (
-            key === "chart_templates" ||
-            key.endsWith(":chart_templates") ||
-            key === "oc_chart_templates" ||
-            key.endsWith(":oc_chart_templates")
-          ) {
-            try {
-              const parsed = JSON.parse(body.value);
-              const limits = getLimitsForUser(userId);
-              if (Array.isArray(parsed) && parsed.length > limits.maxLayoutSyncs) {
-                sendJsonTracked(res, 403, {
-                  error: `Chart template limit reached (${limits.maxLayoutSyncs} on ${limits.label}). Upgrade for more chart templates.`,
-                  code: "CHART_TEMPLATE_LIMIT",
-                  limit: limits.maxLayoutSyncs,
-                  tier: limits.tier,
-                });
-                return;
-              }
-            } catch {
-              /* non-JSON value */
-            }
           }
           store.setStorage(userId, key, body.value);
           sendJsonTracked(res, 200, { ok: true });
@@ -1369,11 +1449,11 @@ export function createHubServer(deps: HubServerDeps) {
         // plus daily creation limit per plan (Free: 30, Pro: 100, Premium: 200).
         const limits = getAlertLimitsForUser(userId);
         const activeAlerts = store.countActiveAlerts(userId);
-        if (activeAlerts >= limits.maxActiveAlerts) {
+        if (activeAlerts >= MAX_ACTIVE_ALERTS[limits.tier]) {
           sendJsonTracked(res, 403, {
-            error: `Active alert limit reached (${activeAlerts}/${limits.maxActiveAlerts} on ${limits.label}). Delete or disable an alert, or upgrade your plan for more.`,
+            error: `Active alert limit reached (${activeAlerts}/${MAX_ACTIVE_ALERTS[limits.tier]} on ${limits.label}). Delete or disable an alert, or upgrade your plan for more.`,
             code: "ALERT_ACTIVE_LIMIT",
-            limit: limits.maxActiveAlerts,
+            limit: MAX_ACTIVE_ALERTS[limits.tier],
             used: activeAlerts,
             tier: limits.tier,
           });
@@ -1434,11 +1514,11 @@ export function createHubServer(deps: HubServerDeps) {
           if (existing && !existing.enabled) {
             const limits = getAlertLimitsForUser(userId);
             const activeAlerts = store.countActiveAlerts(userId);
-            if (activeAlerts >= limits.maxActiveAlerts) {
+            if (activeAlerts >= MAX_ACTIVE_ALERTS[limits.tier]) {
               sendJsonTracked(res, 403, {
-                error: `Active alert limit reached (${activeAlerts}/${limits.maxActiveAlerts} on ${limits.label}). Delete or disable an alert, or upgrade your plan for more.`,
+                error: `Active alert limit reached (${activeAlerts}/${MAX_ACTIVE_ALERTS[limits.tier]} on ${limits.label}). Delete or disable an alert, or upgrade your plan for more.`,
                 code: "ALERT_ACTIVE_LIMIT",
-                limit: limits.maxActiveAlerts,
+                limit: MAX_ACTIVE_ALERTS[limits.tier],
                 used: activeAlerts,
                 tier: limits.tier,
               });
@@ -1585,7 +1665,9 @@ export function createHubServer(deps: HubServerDeps) {
 
   // Proxy-safe HTTP timeouts (see HUB_HTTP_TIMEOUTS): ordered
   // keepAlive < headers < request so pooled Cloudflare/Fly origin
-  // connections are never reaped mid-reuse or mid-response.
+  // connections are never reaped mid-reuse or mid-response. (The
+  // security batch's 10s/15s/30s values reintroduce the truncation
+  // bug fixed 2026-12-18; requestTimeout still bounds slow bodies.)
   server.keepAliveTimeout = HUB_HTTP_TIMEOUTS.keepAliveTimeoutMs;
   server.headersTimeout = HUB_HTTP_TIMEOUTS.headersTimeoutMs;
   server.requestTimeout = HUB_HTTP_TIMEOUTS.requestTimeoutMs;
@@ -1622,6 +1704,12 @@ export function createHubServer(deps: HubServerDeps) {
     }
 
     const ip = clientIp(req);
+    const upgradeRate = wsUpgradeLimiter.consume(`ws:${ip}`);
+    if (!upgradeRate.allowed) {
+      socket.write(`HTTP/1.1 429 Too Many Requests\r\nRetry-After: ${upgradeRate.retryAfterSec}\r\n\r\n`);
+      socket.destroy();
+      return;
+    }
 
     // Validate WebSocket Origin against ALLOWED_ORIGINS (blocks cross-site leeching / CSWSH)
     const originHeader = typeof req.headers.origin === "string" ? req.headers.origin : "";
@@ -1637,17 +1725,6 @@ export function createHubServer(deps: HubServerDeps) {
     const identity = ticketRec
       ? { userId: ticketRec.userId, via: ticketRec.via }
       : resolveIdentity(req, reqUrl);
-
-    // Upgrade cap per user when authenticated (shared NAT / Cloudflare edge
-    // IPs must not lock out each other's reconnects), per IP when anonymous.
-    const upgradeRate = wsUpgradeLimiter.consume(
-      identity ? `ws:user:${identity.userId}` : `ws:${ip}`,
-    );
-    if (!upgradeRate.allowed) {
-      socket.write(`HTTP/1.1 429 Too Many Requests\r\nRetry-After: ${upgradeRate.retryAfterSec}\r\n\r\n`);
-      socket.destroy();
-      return;
-    }
 
     const isAnonymous = !identity;
     if (isAnonymous) {
@@ -1743,7 +1820,19 @@ export function createHubServer(deps: HubServerDeps) {
         }
       }
 
-      // Connect snapshot: pre-serialized & cached (rebuilt at most 1x/sec)
+      // Connect snapshot: pre-serialized & cached (rebuilt at most 1x/sec).
+      // Same hard ceiling as fanoutBus sendRaw (64KB soft x HARD multiple):
+      // a socket already buffered past it is stalled/dead — terminate
+      // instead of piling the snapshot onto unbounded buffer.
+      if ((ws.bufferedAmount ?? 0) > 64 * 1024 * HARD_BUFFERED_MULTIPLE) {
+        bus.remove(client);
+        try {
+          ws.terminate();
+        } catch {
+          /* already closed */
+        }
+        return;
+      }
       const snapshotJson = getCachedSnapshotJson();
       try {
         ws.send(snapshotJson);
@@ -1828,15 +1917,18 @@ export function createHubServer(deps: HubServerDeps) {
   };
 }
 
-function authSuccessBody(result: { token: string; expiresAt: number; user: PublicUser }) {
+function authSuccessBody(result: AuthSuccess) {
   return {
-    // `token` is the canonical field; `accessToken` mirrors it for the
-    // pre-existing web client shape. There is no refresh token — the
-    // session token itself is long-lived and revocable via logout.
+    // Backward compatible: `token`/`expiresAt` are the access token and
+    // its expiry, as before. Refresh fields are additive.
     token: result.token,
-    accessToken: result.token,
+    accessToken: result.accessToken,
     tokenType: "Bearer",
     expiresAt: result.expiresAt,
+    accessExpiresAt: result.accessExpiresAt,
+    refreshToken: result.refreshToken,
+    refreshExpiresAt: result.refreshExpiresAt,
+    sessionPolicy: result.sessionPolicy,
     user: result.user,
   };
 }
@@ -1903,8 +1995,7 @@ function serveStatic(distDir: string, reqPath: string, res: http.ServerResponse)
   }
   const ext = path.extname(filePath);
   // Content-Length from stat (never chunked) — same proxy-framing
-  // reason as sendJsonTracked; a lost final chunk otherwise reads
-  // as a truncated page/asset through Cloudflare -> Fly.
+  // reason as sendJsonTracked.
   let size: number | null = null;
   try {
     size = fs.statSync(filePath).size;
