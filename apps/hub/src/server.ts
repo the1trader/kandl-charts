@@ -384,6 +384,13 @@ export function createHubServer(deps: HubServerDeps) {
         lastTickAgeMs: tickHealth.lastTickAgeMs,
         staleCount: tickHealth.staleCount,
         totalSymbols: tickHealth.totalSymbols,
+        process: {
+          rssMb: Math.round(process.memoryUsage().rss / 1048576),
+          heapUsedMb: Math.round(process.memoryUsage().heapUsed / 1048576),
+          uptimeSec: Math.round(process.uptime()),
+          wsClients: bus.count(),
+          wsAnonymous: bus.countAnonymous(),
+        },
         adapter: {
           status: adapterStatus,
           reason: adapterStatus === "ok" ? undefined : "Market data stream temporarily unavailable",
