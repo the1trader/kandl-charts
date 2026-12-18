@@ -400,18 +400,18 @@ export function ChartToolbar({
   const pipDigits = getPipDigits(symbolInfo, selectedSymbol);
 
   return (
-    <div className="flex h-10 items-center gap-0.5 px-2 border-b border-border/50 bg-background text-[13px] shrink-0 overflow-x-auto md:overflow-visible flex-nowrap no-scrollbar">
+    <div className="flex h-[calc(2.75rem+env(safe-area-inset-top))] pt-[env(safe-area-inset-top)] sm:h-10 sm:pt-0 items-center gap-0.5 px-1.5 sm:px-2 border-b border-border/50 bg-background text-[13px] shrink-0 overflow-x-auto md:overflow-visible flex-nowrap no-scrollbar">
       {/* Symbol Selector — TradingView style */}
       <div ref={symbolMenuRef} className="relative shrink-0">
         <button
           type="button"
           onClick={() => setShowSymbolSearch((v) => !v)}
           title="Symbol Search (⌘K)"
-          className="flex items-center gap-1.5 px-2 py-1 rounded-md hover:bg-secondary font-medium text-[13px] tracking-tight"
+          className="flex min-h-9 items-center gap-1.5 px-1.5 sm:px-2 py-1 rounded-md hover:bg-secondary font-medium text-[13px] tracking-tight"
         >
-          <Search className="h-3.5 w-3.5 text-muted-foreground" />
+          <Search className="hidden h-3.5 w-3.5 text-muted-foreground sm:block" />
           {selectedSymbol}
-          <ChevronDown className="h-3 w-3 opacity-60" />
+          <ChevronDown className="hidden h-3 w-3 opacity-60 sm:block" />
         </button>
 
         {showSymbolSearch && (
@@ -422,7 +422,7 @@ export function ChartToolbar({
               onClick={() => setShowSymbolSearch(false)}
             >
               <div
-                className="fixed inset-x-0 top-0 bg-card border-b border-border shadow-2xl flex flex-col max-h-[85vh]"
+                className="fixed inset-x-0 top-0 bg-card border-b border-border shadow-2xl flex flex-col max-h-[85dvh] pt-[env(safe-area-inset-top)]"
                 onClick={(e) => e.stopPropagation()}
               >
                 <div className="flex items-center gap-2 p-3 border-b border-border">
@@ -663,7 +663,7 @@ export function ChartToolbar({
             disabled={isReplaying}
             title={isReplaying ? "Timeframe is fixed to 1m during replay" : `Switch to ${tf}`}
             className={cn(
-              "px-2 py-1 rounded-md text-[13px] transition-colors",
+              "min-h-9 px-1.5 sm:px-2 py-1 rounded-md text-[13px] transition-colors",
               tf === timeframe
                 ? "bg-secondary text-foreground font-medium"
                 : "hover:bg-secondary/60 text-muted-foreground hover:text-foreground",
@@ -678,10 +678,12 @@ export function ChartToolbar({
       <div className="h-4 border-l border-border mx-0.5 hidden sm:block" />
 
       {/* Chart Style Selector (Candles / Hollow / Heikin-Ashi / Bars / Line / Area) */}
-      <ChartStyleDropdown
-        style={chartPrefs.chartStyle}
-        onChange={(chartStyle) => updateChartPreferences({ chartStyle })}
-      />
+      <div className="hidden min-[480px]:block">
+        <ChartStyleDropdown
+          style={chartPrefs.chartStyle}
+          onChange={(chartStyle) => updateChartPreferences({ chartStyle })}
+        />
+      </div>
 
       {/* Bar Replay — TradingView-style, works for everyone (no account) */}
       {onToggleBarReplay && (
@@ -713,12 +715,14 @@ export function ChartToolbar({
 
       {/* Chart layout templates (save/load/autosave) */}
       {onSetIndicators && onSetPlugins && (
+        <div className="hidden md:block">
         <ChartTemplatesMenu
           activeIndicators={activeIndicators}
           onSetIndicators={onSetIndicators}
           activePlugins={activePlugins}
           onSetPlugins={onSetPlugins}
         />
+        </div>
       )}
 
       <div className="h-4 border-l border-border mx-1 hidden md:block" />
@@ -748,7 +752,7 @@ export function ChartToolbar({
           </button>
 
           {showIndicatorMenu && (
-            <div className="absolute top-full left-0 z-50 mt-1 w-72 bg-card border border-border rounded-lg shadow-xl p-2 space-y-0.5">
+            <div className="absolute top-full left-0 z-50 mt-1 w-72 bg-card border border-border rounded-lg shadow-xl p-2 space-y-0.5 max-sm:fixed max-sm:inset-x-2 max-sm:top-[calc(2.75rem+env(safe-area-inset-top))] max-sm:mt-1 max-sm:w-auto max-sm:max-h-[70dvh] max-sm:overflow-y-auto">
               {INDICATOR_REGISTRY.map((ind) => (
                 <button
                   key={ind.type}
@@ -888,7 +892,9 @@ export function ChartToolbar({
           </button>
         )}
 
-        <SnapshotDropdown tick={tick} pipDigits={pipDigits} />
+        <div className="hidden sm:block">
+          <SnapshotDropdown tick={tick} pipDigits={pipDigits} />
+        </div>
 
         <button
           type="button"
@@ -903,7 +909,7 @@ export function ChartToolbar({
           type="button"
           onClick={toggleTheme}
           title={isDark ? "Switch to Light Theme" : "Switch to Dark Theme"}
-          className="p-1.5 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors"
+          className="hidden p-1.5 rounded hover:bg-secondary text-muted-foreground hover:text-foreground transition-colors sm:block"
         >
           {isDark ? <Sun className="h-3.5 w-3.5" /> : <Moon className="h-3.5 w-3.5" />}
         </button>
@@ -965,12 +971,14 @@ function AccountCluster() {
   if (status === "authenticated" && user) {
     return (
       <div className="flex items-center gap-1">
-        <span
-          className="hidden max-w-[120px] truncate text-xs font-medium text-foreground xl:inline"
-          title={user.email}
+        <button
+          type="button"
+          onClick={() => window.dispatchEvent(new CustomEvent("kandl:open-profile"))}
+          className="hidden max-w-[140px] truncate rounded-md px-1.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-secondary xl:inline"
+          title={`${user.email} — open profile`}
         >
-          {user.name || user.email}
-        </span>
+          {user.username ? `@${user.username}` : user.name || user.email}
+        </button>
         <button
           type="button"
           onClick={() => void logout()}
@@ -986,14 +994,14 @@ function AccountCluster() {
       <button
         type="button"
         onClick={() => openAuth("login")}
-        className="rounded-md px-1.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
+        className="hidden rounded-md px-1.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground sm:block"
       >
         Log in
       </button>
       <button
         type="button"
         onClick={() => openAuth("signup")}
-        className="rounded-md bg-foreground px-2.5 py-1 text-[13px] font-medium text-background transition-opacity hover:opacity-85"
+        className="min-h-9 rounded-md bg-foreground px-2 sm:px-2.5 py-1 text-[13px] font-medium text-background transition-opacity hover:opacity-85"
       >
         Sign up
       </button>

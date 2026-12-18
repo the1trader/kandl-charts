@@ -60,6 +60,12 @@ export interface HubConfig {
   userTiers?: Record<string, PlanTier>;
   /** Maximum concurrent sessions per user (default 3; extra sessions are rejected, existing ones stay). */
   maxActiveTabsPerUser?: number;
+  /** Resend API key for account email (confirmation / reset). Empty = mailer unconfigured. */
+  resendApiKey?: string;
+  /** Verified sender for account email, e.g. "Kandl <no-reply@kandl.one>". */
+  mailFrom?: string;
+  /** Public app base URL for email links (default https://kandl.one). */
+  appBaseUrl?: string;
 }
 
 /** Parse `ACCESS_TOKENS=alice:secret1,bob:secret2` or legacy bare tokens. */
@@ -204,5 +210,8 @@ export function loadConfig(): HubConfig {
       return map;
     })(),
     maxActiveTabsPerUser: Math.max(1, Number(process.env.MAX_ACTIVE_TABS_PER_USER || 3)),
+    resendApiKey: process.env.RESEND_API_KEY?.trim() || "",
+    mailFrom: process.env.MAIL_FROM?.trim() || "",
+    appBaseUrl: (process.env.APP_BASE_URL?.trim() || "https://kandl.one").replace(/\/+$/, ""),
   };
 }

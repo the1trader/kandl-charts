@@ -6,19 +6,14 @@ import {
   Clock,
   Eye,
   History,
-  Minus,
   MonitorSmartphone,
-  MousePointer2,
   PenTool,
   SlidersHorizontal,
-  Square,
   Star,
-  TrendingUp,
-  Type,
   UserPlus,
 } from "lucide-react";
 import { KandlMark } from "../components/KandlLogo.tsx";
-import { ChartMock } from "./ChartMock.tsx";
+import { KANDL_DESKTOP_SCREENSHOT, KANDL_PHONE_SCREENSHOT } from "./screenshots.ts";
 
 /**
  * Public landing page at "/". Light-dominant, mobile-first, one primary CTA
@@ -272,60 +267,21 @@ export function LandingPage({
             </p>
           </div>
 
-          {/* Chart visual */}
+          {/* Real terminal screenshot */}
           <figure className="mx-auto mt-10 max-w-5xl sm:mt-12">
-            <div className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-[0_24px_60px_-24px_rgba(19,23,34,0.25)]">
-              <div className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-slate-200 px-3 py-2.5 sm:px-4">
-                <span className="flex items-center gap-2 text-sm font-bold tracking-tight">
-                  <KandlMark className="h-5 w-5" />
-                  XAUUSD
-                  <span className="font-medium text-slate-500">Gold</span>
-                </span>
-                <span className="flex items-center gap-1" aria-hidden="true">
-                  {["1m", "5m", "15m", "1H", "4H"].map((tf) => (
-                    <span
-                      key={tf}
-                      className={
-                        tf === "15m"
-                          ? "rounded-md bg-[#089981]/10 px-2 py-1 text-xs font-bold text-[#067a68]"
-                          : "rounded-md px-2 py-1 text-xs font-medium text-slate-500"
-                      }
-                    >
-                      {tf}
-                    </span>
-                  ))}
-                </span>
-                <span className="ml-auto inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-2.5 py-1 text-[11px] font-semibold text-slate-600">
-                  <Clock className="h-3.5 w-3.5" aria-hidden="true" />
-                  Sessions by ONE club
-                </span>
-              </div>
-              <div className="flex">
-                <div
-                  aria-hidden="true"
-                  className="hidden w-11 shrink-0 flex-col items-center gap-1 border-r border-slate-200 py-3 text-slate-500 min-[420px]:flex"
-                >
-                  {[MousePointer2, TrendingUp, Minus, Square, PenTool, Type].map((Icon, i) => (
-                    <span
-                      key={i}
-                      className={
-                        i === 1
-                          ? "flex h-8 w-8 items-center justify-center rounded-lg bg-[#2962ff]/10 text-[#2962ff]"
-                          : "flex h-8 w-8 items-center justify-center rounded-lg"
-                      }
-                    >
-                      <Icon className="h-[18px] w-[18px]" />
-                    </span>
-                  ))}
-                </div>
-                <div className="min-w-0 flex-1 px-1 py-2 sm:px-2">
-                  <ChartMock />
-                </div>
-              </div>
+            <div className="overflow-hidden rounded-2xl border border-slate-200 bg-[#131722] shadow-[0_24px_60px_-24px_rgba(19,23,34,0.35)]">
+              <img
+                src={KANDL_DESKTOP_SCREENSHOT}
+                alt="Kandl Charts terminal showing XAUUSD on the 15-minute timeframe with Sessions by ONE club session boxes, drawing tools and watchlist"
+                width={1600}
+                height={866}
+                className="block h-auto w-full"
+                loading="eager"
+              />
             </div>
             <figcaption className="mt-3 text-center text-[13px] text-slate-500">
-              Illustrative preview — session boxes, trend line and fib levels. Open the chart for
-              live prices.
+              The actual Kandl terminal — XAUUSD 15m with Sessions by ONE club. Open the chart
+              for live prices.
             </figcaption>
           </figure>
 
@@ -411,6 +367,21 @@ export function LandingPage({
                 </li>
               ))}
             </ol>
+            <figure className="mx-auto mt-12 max-w-[320px]">
+              <div className="overflow-hidden rounded-[28px] border border-slate-200 bg-[#131722] shadow-[0_24px_60px_-24px_rgba(19,23,34,0.35)]">
+                <img
+                  src={KANDL_PHONE_SCREENSHOT}
+                  alt="Kandl Charts on a phone showing XAUUSD candles with a Sessions by ONE club session box and drawing tools"
+                  width={640}
+                  height={1148}
+                  className="block h-auto w-full"
+                  loading="lazy"
+                />
+              </div>
+              <figcaption className="mt-3 text-center text-[13px] text-slate-500">
+                Same chart, same account, on your phone.
+              </figcaption>
+            </figure>
           </div>
         </section>
 

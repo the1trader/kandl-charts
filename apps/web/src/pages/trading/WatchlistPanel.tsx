@@ -616,7 +616,7 @@ function GenericWatchlistPanel({
         }}
         onContextMenu={onRowContextMenu}
         className={cn(
-          "relative w-full flex items-center justify-between px-2.5 py-1.5 text-xs hover:bg-secondary/80 border-b border-border/30 group transition-colors",
+          "relative w-full flex items-center justify-between px-2.5 py-2.5 sm:py-1.5 text-xs hover:bg-secondary/80 border-b border-border/30 group transition-colors",
           s.name === selectedSymbol && "bg-secondary",
           isDragging && "opacity-40",
           isDropTarget && "border-t-2 border-t-primary",
@@ -757,7 +757,7 @@ function GenericWatchlistPanel({
               }}
               title="Add symbol to watchlist"
               aria-label="Add symbol to watchlist"
-              className="flex h-6 w-6 items-center justify-center rounded text-muted-foreground hover:bg-card hover:text-foreground transition-colors"
+              className="flex h-9 w-9 sm:h-6 sm:w-6 items-center justify-center rounded text-muted-foreground hover:bg-card hover:text-foreground transition-colors"
             >
               <Plus className="h-3.5 w-3.5" />
             </button>
@@ -766,7 +766,7 @@ function GenericWatchlistPanel({
               onClick={() => handleAddSectionAt(0, "SECTION")}
               title="Add section divider"
               aria-label="Add section divider"
-              className="flex h-6 w-6 items-center justify-center rounded text-muted-foreground hover:bg-card hover:text-foreground transition-colors"
+              className="flex h-9 w-9 sm:h-6 sm:w-6 items-center justify-center rounded text-muted-foreground hover:bg-card hover:text-foreground transition-colors"
             >
               <FolderPlus className="h-3.5 w-3.5" />
             </button>
@@ -776,7 +776,7 @@ function GenericWatchlistPanel({
                 onClick={() => setShowSettingsMenu((v) => !v)}
                 title="Watchlist settings"
                 aria-label="Watchlist settings"
-                className="flex h-6 w-6 items-center justify-center rounded text-muted-foreground hover:bg-card hover:text-foreground transition-colors"
+                className="flex h-9 w-9 sm:h-6 sm:w-6 items-center justify-center rounded text-muted-foreground hover:bg-card hover:text-foreground transition-colors"
               >
                 <MoreHorizontal className="h-3.5 w-3.5" />
               </button>
@@ -859,7 +859,7 @@ function GenericWatchlistPanel({
             placeholder="Filter symbols..."
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
-            className="w-full rounded border border-border/70 bg-background/80 pl-6 pr-6 py-1 text-xs focus:border-primary focus:outline-none"
+            className="w-full rounded border border-border/70 bg-background/80 pl-6 pr-6 py-2 sm:py-1 text-xs focus:border-primary focus:outline-none"
           />
           {filter && (
             <button

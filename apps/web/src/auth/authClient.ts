@@ -13,6 +13,8 @@ import { safeStorage } from "../lib/safe-storage.ts";
 export interface AuthUser {
   id: string;
   email: string;
+  username?: string | null;
+  emailVerified?: boolean;
   name: string;
   firstName: string | null;
   lastName: string | null;
@@ -25,6 +27,26 @@ export interface AuthSession {
   token: string;
   expiresAt: number;
   user: AuthUser;
+}
+
+/** Register may or may not sign the user in: when email confirmation is
+ *  required the hub can withhold the session until the link is clicked. */
+export interface RegisterResult {
+  user: AuthUser;
+  token?: string;
+  sessionToken?: string;
+  accessToken?: string;
+  expiresAt?: number;
+  emailVerificationRequired?: boolean;
+  mailerConfigured?: boolean;
+}
+
+export interface OkResult {
+  ok?: boolean;
+  user?: AuthUser;
+  emailVerificationRequired?: boolean;
+  mailerConfigured?: boolean;
+  [key: string]: unknown;
 }
 
 export interface MeResponse {
@@ -103,9 +125,65 @@ export function getStoredAccessToken(): string {
   return safeStorage.getItem("kandl_access_token")?.trim() ?? "";
 }
 
+function jsonPatch(body: unknown, token?: string): RequestInit {
+  return {
+    method: "PATCH",
+    headers: {
+      "Content-Type": "application/json",
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+    body: JSON.stringify(body),
+  };
+}
+
 export const authClient = {
-  register(input: { email: string; password: string; name?: string }): Promise<AuthSession> {
-    return authFetch<AuthSession>("/api/auth/register", jsonPost(input));
+  register(input: {
+    email: string;
+    password: string;
+    username?: string;
+    name?: string;
+  }): Promise<RegisterResult> {
+    return authFetch<RegisterResult>("/api/auth/register", jsonPost(input));
+  },
+
+  verifyEmail(token: string): Promise<OkResult> {
+    return authFetch<OkResult>("/api/auth/verify-email", jsonPost({ token }));
+  },
+
+  resendConfirmation(email: string): Promise<OkResult> {
+    return authFetch<OkResult>("/api/auth/resend-confirmation", jsonPost({ email }));
+  },
+
+  forgotPassword(email: string): Promise<OkResult> {
+    return authFetch<OkResult>("/api/auth/forgot-password", jsonPost({ email }));
+  },
+
+  resetPassword(token: string, newPassword: string): Promise<OkResult> {
+    return authFetch<OkResult>("/api/auth/reset-password", jsonPost({ token, newPassword }));
+  },
+
+  changePassword(token: string, currentPassword: string, newPassword: string): Promise<OkResult> {
+    return authFetch<OkResult>(
+      "/api/auth/change-password",
+      jsonPost({ currentPassword, newPassword }, token),
+    );
+  },
+
+  changeEmail(token: string, newEmail: string, password: string): Promise<OkResult> {
+    return authFetch<OkResult>("/api/auth/change-email", jsonPost({ newEmail, password }, token));
+  },
+
+  getProfile(token: string): Promise<{ user: AuthUser }> {
+    return authFetch<{ user: AuthUser }>("/api/auth/profile", {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+  },
+
+  updateProfile(
+    token: string,
+    input: { username?: string; name?: string },
+  ): Promise<{ user: AuthUser }> {
+    return authFetch<{ user: AuthUser }>("/api/auth/profile", jsonPatch(input, token));
   },
 
   login(input: { email: string; password: string }): Promise<AuthSession> {

@@ -1,4 +1,5 @@
 export { AuthDialog, type AuthDialogProps } from "./AuthDialog.tsx";
+export { OPEN_PROFILE_EVENT, ProfileDialog, dispatchOpenProfile } from "./ProfileDialog.tsx";
 export {
   AuthGateProvider,
   REQUIRE_AUTH_EVENT,
@@ -14,6 +15,8 @@ export {
   type AuthSession,
   type AuthUser,
   type MeResponse,
+  type OkResult,
+  type RegisterResult,
 } from "./authClient.ts";
 export {
   AUTH_CHANGED_EVENT,
@@ -25,10 +28,12 @@ export {
   useKandlAuthStore,
   type AuthStatus,
   type AuthStoreState,
+  type RegisterOutcome,
 } from "./authStore.ts";
 export {
   hasAuthFormErrors,
   validateAuthForm,
+  validateUsername,
   type AuthFormErrors,
   type AuthFormValues,
   type AuthMode,

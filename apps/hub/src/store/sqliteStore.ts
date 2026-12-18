@@ -37,6 +37,26 @@ export interface StoredUser {
   /** `scrypt$N$r$p$saltB64$hashB64` — never a plaintext password. */
   passwordHash: string;
   createdAt: number;
+  /** Chosen username, stored lowercase; unique case-insensitively. Null = not set yet. */
+  username: string | null;
+  /** Epoch ms when the current email was confirmed. Null = unconfirmed. */
+  emailVerifiedAt: number | null;
+  /** New email awaiting confirmation (change-email flow). Current email stays active until confirmed. */
+  pendingEmail: string | null;
+}
+
+export type AuthTokenPurpose = "email_verify" | "email_change" | "password_reset";
+
+export interface StoredAuthToken {
+  /** SHA-256 hex of the raw token — the raw token is never stored. */
+  tokenHash: string;
+  userId: string;
+  purpose: AuthTokenPurpose;
+  /** Target address for email_verify / email_change; account email for reset. */
+  email: string;
+  createdAt: number;
+  expiresAt: number;
+  usedAt: number | null;
 }
 
 export interface StoredSession {
@@ -194,6 +214,19 @@ export class SqliteStore {
       CREATE INDEX IF NOT EXISTS idx_auth_sessions_expiry
         ON auth_sessions(expires_at);
 
+      CREATE TABLE IF NOT EXISTS auth_tokens (
+        token_hash TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        purpose TEXT NOT NULL,
+        email TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        used_at INTEGER
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_auth_tokens_user
+        ON auth_tokens(user_id, purpose);
+
       CREATE TABLE IF NOT EXISTS telegram_links (
         user_id TEXT PRIMARY KEY,
         chat_id TEXT NOT NULL,
@@ -255,6 +288,34 @@ export class SqliteStore {
     } catch {
       /* already migrated */
     }
+    // Account columns (username / email confirmation / pending email).
+    // Grandfather rule: accounts that existed BEFORE email confirmation
+    // shipped are marked verified at their creation time — they must not
+    // be locked out by a feature that didn't exist when they signed up.
+    // The backfill runs only in the same boot that adds the column, so
+    // later unconfirmed sign-ups are never auto-verified by a restart.
+    const addedVerifiedAt = this.addColumnIfMissing("users", "email_verified_at", "INTEGER");
+    this.addColumnIfMissing("users", "username", "TEXT");
+    this.addColumnIfMissing("users", "pending_email", "TEXT");
+    if (addedVerifiedAt) {
+      this.db.exec(
+        `UPDATE users SET email_verified_at = created_at WHERE email_verified_at IS NULL`,
+      );
+    }
+    this.db.exec(
+      `CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username
+         ON users(username COLLATE NOCASE) WHERE username IS NOT NULL`,
+    );
+  }
+
+  /** Additive column migration. Returns true when the column was added now. */
+  private addColumnIfMissing(table: string, column: string, decl: string): boolean {
+    const cols = this.db.prepare(`PRAGMA table_info(${table})`).all() as Array<{
+      name?: unknown;
+    }>;
+    if (cols.some((c) => String(c.name) === column)) return false;
+    this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${decl}`);
+    return true;
   }
 
   upsertCandles(symbol: string, timeframe: string, bars: readonly StoredCandle[]): void {
@@ -535,10 +596,19 @@ export class SqliteStore {
   createUser(user: StoredUser): void {
     this.db
       .prepare(
-        `INSERT INTO users (id, email, name, password_hash, created_at)
-         VALUES (?, ?, ?, ?, ?)`,
+        `INSERT INTO users (id, email, name, password_hash, created_at, username, email_verified_at, pending_email)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(user.id, user.email, user.name, user.passwordHash, user.createdAt);
+      .run(
+        user.id,
+        user.email,
+        user.name,
+        user.passwordHash,
+        user.createdAt,
+        user.username,
+        user.emailVerifiedAt,
+        user.pendingEmail,
+      );
   }
 
   getUserByEmail(email: string): StoredUser | null {
@@ -595,6 +665,111 @@ export class SqliteStore {
     const res = this.db
       .prepare(`DELETE FROM auth_sessions WHERE expires_at <= ?`)
       .run(nowMs);
+    return Number(res.changes);
+  }
+
+  getUserByUsername(username: string): StoredUser | null {
+    const row = this.db
+      .prepare(`SELECT * FROM users WHERE username = ? COLLATE NOCASE`)
+      .get(username) as Record<string, unknown> | undefined;
+    return row ? mapUserRow(row) : null;
+  }
+
+  updateUserProfile(userId: string, patch: { username?: string | null; name?: string }): void {
+    if (patch.username !== undefined) {
+      this.db.prepare(`UPDATE users SET username = ? WHERE id = ?`).run(patch.username, userId);
+    }
+    if (patch.name !== undefined) {
+      this.db.prepare(`UPDATE users SET name = ? WHERE id = ?`).run(patch.name, userId);
+    }
+  }
+
+  markEmailVerified(userId: string, verifiedAt: number): void {
+    this.db
+      .prepare(`UPDATE users SET email_verified_at = ? WHERE id = ?`)
+      .run(verifiedAt, userId);
+  }
+
+  setPendingEmail(userId: string, pendingEmail: string | null): void {
+    this.db.prepare(`UPDATE users SET pending_email = ? WHERE id = ?`).run(pendingEmail, userId);
+  }
+
+  /** Promote pending_email to the active email and mark it verified. */
+  applyEmailChange(userId: string, newEmail: string, verifiedAt: number): void {
+    this.db
+      .prepare(
+        `UPDATE users SET email = ?, email_verified_at = ?, pending_email = NULL WHERE id = ?`,
+      )
+      .run(newEmail, verifiedAt, userId);
+  }
+
+  updatePasswordHash(userId: string, passwordHash: string): void {
+    this.db.prepare(`UPDATE users SET password_hash = ? WHERE id = ?`).run(passwordHash, userId);
+  }
+
+  /** Revoke sessions for a user, optionally keeping one (current device). */
+  deleteSessionsForUser(userId: string, exceptTokenHash?: string): number {
+    const res = exceptTokenHash
+      ? this.db
+          .prepare(`DELETE FROM auth_sessions WHERE user_id = ? AND token_hash != ?`)
+          .run(userId, exceptTokenHash)
+      : this.db.prepare(`DELETE FROM auth_sessions WHERE user_id = ?`).run(userId);
+    return Number(res.changes);
+  }
+
+  createAuthToken(token: StoredAuthToken): void {
+    this.db
+      .prepare(
+        `INSERT INTO auth_tokens (token_hash, user_id, purpose, email, created_at, expires_at, used_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        token.tokenHash,
+        token.userId,
+        token.purpose,
+        token.email,
+        token.createdAt,
+        token.expiresAt,
+        token.usedAt,
+      );
+  }
+
+  getAuthToken(tokenHash: string): StoredAuthToken | null {
+    const row = this.db
+      .prepare(`SELECT * FROM auth_tokens WHERE token_hash = ?`)
+      .get(tokenHash) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    return {
+      tokenHash: String(row.token_hash),
+      userId: String(row.user_id),
+      purpose: String(row.purpose) as AuthTokenPurpose,
+      email: String(row.email),
+      createdAt: Number(row.created_at),
+      expiresAt: Number(row.expires_at),
+      usedAt: row.used_at != null ? Number(row.used_at) : null,
+    };
+  }
+
+  /** Single-use consumption: only succeeds if unused. Returns false on replay. */
+  consumeAuthToken(tokenHash: string, usedAt: number): boolean {
+    const res = this.db
+      .prepare(`UPDATE auth_tokens SET used_at = ? WHERE token_hash = ? AND used_at IS NULL`)
+      .run(usedAt, tokenHash);
+    return res.changes > 0;
+  }
+
+  /** Invalidate outstanding tokens (e.g. older confirmation links when a new one is issued). */
+  deleteAuthTokensForUser(userId: string, purpose?: AuthTokenPurpose): number {
+    const res = purpose
+      ? this.db
+          .prepare(`DELETE FROM auth_tokens WHERE user_id = ? AND purpose = ? AND used_at IS NULL`)
+          .run(userId, purpose)
+      : this.db.prepare(`DELETE FROM auth_tokens WHERE user_id = ? AND used_at IS NULL`).run(userId);
+    return Number(res.changes);
+  }
+
+  deleteExpiredAuthTokens(nowMs: number): number {
+    const res = this.db.prepare(`DELETE FROM auth_tokens WHERE expires_at <= ?`).run(nowMs);
     return Number(res.changes);
   }
 
@@ -895,6 +1070,9 @@ function mapUserRow(r: Record<string, unknown>): StoredUser {
     name: String(r.name ?? ""),
     passwordHash: String(r.password_hash),
     createdAt: Number(r.created_at ?? 0),
+    username: r.username != null ? String(r.username) : null,
+    emailVerifiedAt: r.email_verified_at != null ? Number(r.email_verified_at) : null,
+    pendingEmail: r.pending_email != null ? String(r.pending_email) : null,
   };
 }
 

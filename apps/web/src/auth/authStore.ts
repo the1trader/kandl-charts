@@ -26,6 +26,13 @@ export const AUTH_CHANGED_EVENT = "kandl-auth-changed";
 
 export type AuthStatus = "unknown" | "anonymous" | "authenticated" | "owner";
 
+export interface RegisterOutcome {
+  user: AuthUser;
+  signedIn: boolean;
+  emailVerificationRequired: boolean;
+  mailerConfigured: boolean;
+}
+
 export interface AuthStoreState {
   status: AuthStatus;
   user: AuthUser | null;
@@ -34,9 +41,17 @@ export interface AuthStoreState {
   /** null = not probed yet; false = no hub reachable (demo fallback). */
   hubAvailable: boolean | null;
   restore: () => Promise<void>;
-  register: (input: { email: string; password: string; name?: string }) => Promise<AuthUser>;
+  register: (input: {
+    email: string;
+    password: string;
+    username?: string;
+    name?: string;
+  }) => Promise<RegisterOutcome>;
   login: (input: { email: string; password: string }) => Promise<AuthUser>;
   logout: () => Promise<void>;
+  /** Merge a fresh user record (profile edit, email change, verify). */
+  applyUser: (user: AuthUser) => void;
+  refreshProfile: () => Promise<void>;
 }
 
 export function getSessionToken(): string {
@@ -67,6 +82,9 @@ function initialState(): Pick<AuthStoreState, "status" | "user" | "identity" | "
 }
 
 let restoreInFlight: Promise<void> | null = null;
+/** Bumped on every local user update so a slow profile refresh cannot
+ *  overwrite a fresher edit (e.g. username just saved). */
+let userGeneration = 0;
 
 export const useKandlAuthStore = create<AuthStoreState>((set, get) => {
   const applyAnonymous = (hubAvailable: boolean) => {
@@ -93,14 +111,18 @@ export const useKandlAuthStore = create<AuthStoreState>((set, get) => {
 
     restore: () => {
       if (restoreInFlight) return restoreInFlight;
+      const generation = userGeneration;
       restoreInFlight = (async () => {
         const token = getSessionToken();
         try {
           const me = await authClient.me(token || undefined);
           if (me.user) {
-            safeStorage.setJSON(SESSION_USER_KEY, me.user);
-            set({ status: "authenticated", user: me.user, identity: me.identity, hubAvailable: true });
-            emitAuthChanged("authenticated", me.user);
+            if (generation === userGeneration) {
+              safeStorage.setJSON(SESSION_USER_KEY, me.user);
+              set({ user: me.user });
+            }
+            set({ status: "authenticated", identity: me.identity, hubAvailable: true });
+            emitAuthChanged("authenticated", get().user);
           } else {
             // Access-token / loopback owner: full access, no account.
             set({ status: "owner", user: null, identity: me.identity, hubAvailable: true });
@@ -131,9 +153,39 @@ export const useKandlAuthStore = create<AuthStoreState>((set, get) => {
     },
 
     register: async (input) => {
-      const session = await authClient.register(input);
-      applySession(session.token, session.user);
-      return session.user;
+      const result = await authClient.register(input);
+      const token = result.sessionToken ?? result.token ?? result.accessToken;
+      const emailVerificationRequired = Boolean(result.emailVerificationRequired);
+      if (token) {
+        applySession(token, result.user);
+      }
+      return {
+        user: result.user,
+        signedIn: Boolean(token),
+        emailVerificationRequired,
+        // Unknown counts as configured: only an explicit false means the
+        // hub cannot send mail, and the UI must not claim "email sent".
+        mailerConfigured: result.mailerConfigured !== false,
+      };
+    },
+
+    applyUser: (user) => {
+      userGeneration += 1;
+      safeStorage.setJSON(SESSION_USER_KEY, user);
+      set({ user, identity: user.id });
+      emitAuthChanged(get().status, user);
+    },
+
+    refreshProfile: async () => {
+      const token = getSessionToken();
+      if (!token) return;
+      const generation = userGeneration;
+      try {
+        const { user } = await authClient.getProfile(token);
+        if (user && generation === userGeneration) get().applyUser(user);
+      } catch {
+        // Profile endpoint optional during rollout; /me already covers us.
+      }
     },
 
     login: async (input) => {

@@ -1306,7 +1306,7 @@ function ObjectTreeOverlay({
         title="Object tree (drawings & indicators)"
         onClick={onToggle}
         className={cn(
-          "absolute bottom-7 left-[106px] z-10 p-1.5 rounded-md border border-border bg-card/90 shadow",
+          "absolute bottom-7 left-[106px] max-sm:left-14 z-10 p-1.5 rounded-md border border-border bg-card/90 shadow",
           open ? "text-primary" : "text-muted-foreground hover:text-foreground",
         )}
       >

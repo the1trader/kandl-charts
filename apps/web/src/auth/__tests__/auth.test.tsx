@@ -3,11 +3,13 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AuthGateProvider, useAuthGate } from "../AuthGate.tsx";
 import { useKandlAuthStore } from "../authStore.ts";
-import { validateAuthForm } from "../validation.ts";
+import { validateAuthForm, validateUsername } from "../validation.ts";
 
 const USER = {
   id: "usr_test-1",
   email: "alice@example.com",
+  username: "alice_t",
+  emailVerified: true,
   name: "Alice",
   firstName: "Alice",
   lastName: null,
@@ -254,5 +256,132 @@ describe("AuthGateProvider", () => {
     });
     expect(useKandlAuthStore.getState().status).toBe("anonymous");
     expect(window.localStorage.getItem("kandl_session_token")).toBeNull();
+  });
+});
+
+describe("username + account flows", () => {
+  it("validates usernames like the hub", () => {
+    expect(validateUsername("alice_t")).toBeUndefined();
+    expect(validateUsername("")).toBeUndefined();
+    expect(validateUsername("ab")).toMatch(/3–20/);
+    expect(validateUsername("Alice!")).toMatch(/3–20/);
+    expect(
+      validateAuthForm("signup", { name: "", username: "bad name", email: "a@b.co", password: "password-123" }).username,
+    ).toMatch(/3–20/);
+  });
+
+  it("sign-up with confirmation required shows check-email state, honest when mailer is off", async () => {
+    stubFetch((url) => {
+      if (url.endsWith("/api/auth/register")) {
+        return Promise.resolve(
+          jsonResponse(201, {
+            user: { ...USER, emailVerified: false },
+            emailVerificationRequired: true,
+            mailerConfigured: false,
+          }),
+        );
+      }
+      return liveHubHandler(url);
+    });
+    const user = userEvent.setup();
+    render(
+      <AuthGateProvider>
+        <GateProbe onAction={vi.fn()} />
+      </AuthGateProvider>,
+    );
+    await waitFor(() => expect(screen.getByTestId("status")).toHaveTextContent("anonymous"));
+    await user.click(screen.getByRole("button", { name: "Draw trend line" }));
+    await user.type(screen.getByLabelText(/Username/), "alice_t");
+    await user.type(screen.getByLabelText("Email"), "alice@example.com");
+    await user.type(screen.getByLabelText("Password"), "password-123");
+    await user.click(screen.getByRole("button", { name: "Sign up free" }));
+    expect(await screen.findByRole("heading", { name: "Confirm your email" })).toBeInTheDocument();
+    expect(screen.getByText(/no link has been sent/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Resend confirmation email" })).toBeInTheDocument();
+    // No session was issued, so still anonymous.
+    expect(screen.getByTestId("status")).toHaveTextContent("anonymous");
+  });
+
+  it("forgot password uses enumeration-safe copy", async () => {
+    stubFetch((url) => {
+      if (url.endsWith("/api/auth/forgot-password")) {
+        return Promise.resolve(jsonResponse(200, { ok: true }));
+      }
+      return liveHubHandler(url);
+    });
+    const user = userEvent.setup();
+    render(
+      <AuthGateProvider>
+        <GateProbe onAction={vi.fn()} />
+      </AuthGateProvider>,
+    );
+    await waitFor(() => expect(screen.getByTestId("status")).toHaveTextContent("anonymous"));
+    await user.click(screen.getByRole("button", { name: "Draw trend line" }));
+    await user.click(screen.getByRole("button", { name: "Log in" }));
+    await user.click(screen.getByRole("button", { name: "Forgot password?" }));
+    await user.type(screen.getByLabelText("Email"), "nobody@example.com");
+    await user.click(screen.getByRole("button", { name: "Send reset link" }));
+    expect(await screen.findByText(/If an account exists for/)).toBeInTheDocument();
+  });
+
+  it("reset deep link opens set-new-password and completes", async () => {
+    window.history.replaceState(null, "", "/chart?reset=tok123");
+    const calls: string[] = [];
+    stubFetch((url) => {
+      calls.push(url);
+      if (url.endsWith("/api/auth/reset-password")) {
+        return Promise.resolve(jsonResponse(200, { ok: true }));
+      }
+      return liveHubHandler(url);
+    });
+    const user = userEvent.setup();
+    render(
+      <AuthGateProvider>
+        <GateProbe onAction={vi.fn()} />
+      </AuthGateProvider>,
+    );
+    expect(await screen.findByRole("heading", { name: "Set a new password" })).toBeInTheDocument();
+    expect(window.location.search).not.toContain("reset=");
+    await user.type(screen.getByLabelText("New password"), "new-password-123");
+    await user.click(screen.getByRole("button", { name: "Set new password" }));
+    expect(await screen.findByRole("heading", { name: "Password updated" })).toBeInTheDocument();
+    expect(calls.some((u) => u.endsWith("/api/auth/reset-password"))).toBe(true);
+    window.history.replaceState(null, "", "/");
+  });
+
+  it("profile dialog edits username and shows verified email", async () => {
+    window.localStorage.setItem("kandl_session_token", "ks1_testtoken");
+    window.localStorage.setItem("kandl_session_user", JSON.stringify(USER));
+    stubFetch((url, init) => {
+      if (url.endsWith("/api/auth/me")) {
+        return Promise.resolve(jsonResponse(200, { user: USER, identity: USER.id, via: "session" }));
+      }
+      if (url.endsWith("/api/auth/profile") && init?.method === "PATCH") {
+        const body = JSON.parse(String(init.body)) as { username?: string };
+        return Promise.resolve(jsonResponse(200, { user: { ...USER, username: body.username } }));
+      }
+      if (url.endsWith("/api/auth/profile")) {
+        return Promise.resolve(jsonResponse(200, { user: USER }));
+      }
+      return liveHubHandler(url);
+    });
+    const user = userEvent.setup();
+    render(
+      <AuthGateProvider>
+        <GateProbe onAction={vi.fn()} />
+      </AuthGateProvider>,
+    );
+    await waitFor(() => expect(screen.getByTestId("status")).toHaveTextContent("authenticated"));
+    act(() => {
+      window.dispatchEvent(new CustomEvent("kandl:open-profile"));
+    });
+    expect(await screen.findByRole("heading", { name: "Your profile" })).toBeInTheDocument();
+    expect(screen.getByText("Verified")).toBeInTheDocument();
+    const usernameInput = screen.getByLabelText("Username");
+    await user.clear(usernameInput);
+    await user.type(usernameInput, "alice_new");
+    await user.click(screen.getByRole("button", { name: "Save profile" }));
+    expect(await screen.findByText("Profile saved.")).toBeInTheDocument();
+    expect(useKandlAuthStore.getState().user?.username).toBe("alice_new");
   });
 });
