@@ -146,6 +146,14 @@ export interface AuthSuccess {
   refreshToken: string;
   refreshExpiresAt: number;
   user: PublicUser;
+  /**
+   * Concurrent-session policy, stated plainly so clients can message it:
+   * at most `maxSessionsPerUser` device sessions (token families) per
+   * account; signing in beyond that revokes the OLDEST session whole.
+   * Live chart tabs are capped separately per plan (maxActiveTabs,
+   * enforced at WS upgrade with a user-facing message).
+   */
+  sessionPolicy: { maxSessionsPerUser: number; overflow: "oldest_revoked" };
 }
 
 export class AuthError extends Error {
@@ -272,6 +280,7 @@ export class AttemptLimiter {
     private readonly maxAttempts: number,
     private readonly windowMs: number,
     private readonly now: () => number = Date.now,
+    private readonly maxKeys = 8_192,
   ) {}
 
   /** Seconds until the caller may retry, or 0 when under the limit. */
@@ -295,9 +304,20 @@ export class AttemptLimiter {
     } else {
       bucket.count += 1;
     }
-    if (this.buckets.size > 4096) {
+    // Hard memory bound: an attacker spraying unique keys (ip:email)
+    // must not grow this map without limit inside one window.
+    if (this.buckets.size > this.maxKeys) {
       for (const [k, b] of this.buckets) {
         if (now - b.windowStart >= this.windowMs) this.buckets.delete(k);
+      }
+      if (this.buckets.size > this.maxKeys) {
+        const toDrop = Math.max(1, Math.floor(this.maxKeys / 4));
+        let dropped = 0;
+        for (const k of this.buckets.keys()) {
+          this.buckets.delete(k);
+          dropped += 1;
+          if (dropped >= toDrop) break;
+        }
       }
     }
   }
@@ -326,6 +346,16 @@ export interface AuthServiceOptions {
   loginFailureWindowMs?: number;
   /** Total login attempts per IP across all emails (default 25 / 15 min). */
   loginIpLimit?: number;
+  /**
+   * Failed logins per ACCOUNT (email) across ALL IPs before lockout
+   * (default 15 / 15 min). Without this, credential stuffing with
+   * rotating IPs faces only scrypt cost per guess. Keyed by the
+   * supplied email whether or not the account exists, so the 429
+   * confirms nothing. Trade-off: an attacker can lock a victim out
+   * for one window — bounded, self-healing, and preferable to
+   * unbounded guessing. Cleared on successful login.
+   */
+  loginAccountFailureLimit?: number;
   /** Registrations per ip before lockout (default 20 / hour). */
   registerLimit?: number;
   registerWindowMs?: number;
@@ -344,6 +374,7 @@ export class AuthService {
   private readonly refreshReuseGraceMs: number;
   private readonly onSecurityEvent: AuthServiceOptions["onSecurityEvent"];
   private readonly loginFailures: AttemptLimiter;
+  private readonly loginAccountFailures: AttemptLimiter;
   private readonly loginIpLimiter: AttemptLimiter;
   private readonly registerAttempts: AttemptLimiter;
   /** Token redemption attempts (verify/reset) per ip — same shape as login lockout. */
@@ -357,6 +388,11 @@ export class AuthService {
   private readonly maxSessionsPerUser: number;
   private readonly now: () => number;
   private dummyHashPromise: Promise<string> | null = null;
+  /** Monotonic session-issue clock: pruneExcessUserSessions orders by
+   *  last_seen_at, and same-millisecond logins tie — the tie could evict
+   *  the NEWEST session instead of the oldest. Stamping each new family
+   *  strictly after the previous issue makes eviction order correct. */
+  private lastSessionIssuedAt = 0;
 
   get mailerConfigured(): boolean {
     return this.mailer.configured;
@@ -379,6 +415,11 @@ export class AuthService {
     this.now = opts.now ?? Date.now;
     this.loginFailures = new AttemptLimiter(
       opts.loginFailureLimit ?? 10,
+      opts.loginFailureWindowMs ?? 15 * 60 * 1000,
+      this.now,
+    );
+    this.loginAccountFailures = new AttemptLimiter(
+      opts.loginAccountFailureLimit ?? 15,
       opts.loginFailureWindowMs ?? 15 * 60 * 1000,
       this.now,
     );
@@ -729,6 +770,11 @@ export class AuthService {
     if (retry > 0) {
       throw new AuthError(429, "RATE_LIMITED", "Too many failed login attempts. Please try again later.", retry);
     }
+    const accountKey = `login-account:${email}`;
+    const accountRetry = email ? this.loginAccountFailures.retryAfterSec(accountKey) : 0;
+    if (accountRetry > 0) {
+      throw new AuthError(429, "RATE_LIMITED", "Too many failed login attempts. Please try again later.", accountRetry);
+    }
     if (typeof input.password !== "string" || input.password.length === 0 || input.password.length > PASSWORD_MAX_LENGTH) {
       this.loginIpLimiter.record(ipKey);
       throw new AuthError(401, "INVALID_CREDENTIALS", "Invalid email or password.");
@@ -742,10 +788,12 @@ export class AuthService {
     const ok = await this.runScrypt(() => verifyPassword(input.password as string, hashToCheck));
     if (!user || !ok) {
       this.loginFailures.record(failKey);
+      if (email) this.loginAccountFailures.record(accountKey);
       this.loginIpLimiter.record(ipKey);
       throw new AuthError(401, "INVALID_CREDENTIALS", "Invalid email or password.");
     }
     this.loginFailures.clear(failKey);
+    this.loginAccountFailures.clear(accountKey);
     if (user.emailVerifiedAt == null) {
       if (!this.verificationRequired) {
         // Self-heal accounts registered while confirmation was required
@@ -981,7 +1029,8 @@ export class AuthService {
   }
 
   private issueSession(user: StoredUser, familyExpiresAt?: number): AuthSuccess {
-    const now = this.now();
+    const now = Math.max(this.now(), this.lastSessionIssuedAt + 1);
+    this.lastSessionIssuedAt = now;
     this.store.deleteExpiredSessions(now);
     this.store.deleteExpiredRefreshTokens(now);
     const familyId = crypto.randomUUID();
@@ -989,14 +1038,20 @@ export class AuthService {
       user,
       familyId,
       familyExpiresAt ?? now + this.refreshTtlMs,
+      now,
     );
     this.store.pruneExcessUserSessions(user.id, this.maxSessionsPerUser);
     return result;
   }
 
   /** Mint an access+refresh pair inside an existing family. */
-  private issueInFamily(user: StoredUser, familyId: string, familyExpiresAt: number): AuthSuccess {
-    const now = this.now();
+  private issueInFamily(
+    user: StoredUser,
+    familyId: string,
+    familyExpiresAt: number,
+    issuedAt?: number,
+  ): AuthSuccess {
+    const now = issuedAt ?? this.now();
     const accessToken = SESSION_TOKEN_PREFIX + crypto.randomBytes(32).toString("base64url");
     const refreshToken = REFRESH_TOKEN_PREFIX + crypto.randomBytes(32).toString("base64url");
     const accessExpiresAt = Math.min(now + this.accessTtlMs, familyExpiresAt);
@@ -1017,6 +1072,10 @@ export class AuthService {
       rotatedAt: null,
     });
     return {
+      sessionPolicy: {
+        maxSessionsPerUser: this.maxSessionsPerUser,
+        overflow: "oldest_revoked",
+      },
       token: accessToken,
       accessToken,
       expiresAt: accessExpiresAt,

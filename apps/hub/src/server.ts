@@ -26,6 +26,7 @@ import {
 import {
   CAPACITY_CLOSE_CODE,
   CAPACITY_CLOSE_REASON,
+  HARD_BUFFERED_MULTIPLE,
   toPublicFeedStatus,
   type FanoutBus,
   type FeedSource,
@@ -34,16 +35,14 @@ import { createMailer, type Mailer } from "./services/mailer.ts";
 import {
   applyHubSecurityHeaders,
   BoundedRateLimiter,
+  checkStorageWriteEntitlement,
   DailyEgressTracker,
   extractClientIp,
   hasForwardingHeaders,
   isLoopbackAddress,
   isValidStorageKey,
-  MAX_STORAGE_BYTES_FREE,
-  MAX_STORAGE_BYTES_PAID,
-  MAX_STORAGE_KEYS_FREE,
-  MAX_STORAGE_KEYS_PAID,
-  MAX_STORAGE_VALUE_BYTES,
+  SUBSCRIBE_NEW_SYMBOL_DAILY_LIMIT,
+  SubscribeBudget,
   WsTicketStore,
 } from "./services/security.ts";
 import { TelegramBotService, type BroadcastTargetTier } from "./services/telegramBot.ts";
@@ -151,6 +150,15 @@ export function isOriginAllowed(origin: string, allowedOrigins: readonly string[
 
 export function createHubServer(deps: HubServerDeps) {
   const { config, registry, store, aggregator, bus, alerts, bridge, getFeedSource, onRemoteIngest } = deps;
+  // Fail closed in production: empty ALLOWED_ORIGINS would otherwise mean
+  // CORS "*" + no WS origin check (cross-site leeching). fly.toml sets
+  // ALLOWED_ORIGINS, so this cannot break the current deploy; local dev
+  // (NODE_ENV unset) keeps the permissive default.
+  if (process.env.NODE_ENV === "production" && config.allowedOrigins.length === 0) {
+    throw new Error(
+      "ALLOWED_ORIGINS must be set in production (refusing to serve with CORS * / unchecked WS origins)",
+    );
+  }
   const auth = new AuthService(store, {
     mailer: deps.mailer ?? createMailer(config),
     appBaseUrl: config.appBaseUrl,
@@ -167,6 +175,7 @@ export function createHubServer(deps: HubServerDeps) {
   const candlesLimiter = new BoundedRateLimiter(45, 60_000);
   const authIpLimiter = new BoundedRateLimiter(30, 15 * 60_000);
   const subscribeLimiter = new BoundedRateLimiter(12, 60_000);
+  const subscribeBudget = new SubscribeBudget();
   const telegramActionLimiter = new BoundedRateLimiter(5, 60_000);
   const wsUpgradeLimiter = new BoundedRateLimiter(25, 60_000);
   const wsTickets = new WsTicketStore(30_000);
@@ -896,16 +905,37 @@ export function createHubServer(deps: HubServerDeps) {
           sendJsonTracked(res, 400, { error: "Invalid symbol" });
           return;
         }
-        // Custom intervals register for live aggregation; upstream
-        // bridges only ever receive the base source timeframe.
         const parsedTf = parseInterval(body?.timeframe ?? "");
-        if (parsedTf && !parsedTf.isBase) {
-          aggregator.registerTimeframe(parsedTf.id);
-        }
         const existing = registry.get(rawSym);
         if (existing) {
+          // Already on the shared feed: free. Custom intervals register
+          // for live aggregation; bridges only see base source TFs.
+          if (parsedTf && !parsedTf.isBase) {
+            aggregator.registerTimeframe(parsedTf.id);
+          }
           sendJsonTracked(res, 200, existing);
           return;
+        }
+        // New symbol consumes scarce upstream slots: per-user daily budget
+        // by tier, checked before touching the bridge or registering TFs.
+        const tier = resolveUserTier(userId);
+        const budget = subscribeBudget.consumeNewSymbol(
+          userId,
+          rawSym,
+          SUBSCRIBE_NEW_SYMBOL_DAILY_LIMIT[tier],
+        );
+        if (!budget.allowed) {
+          sendJsonTracked(res, budget.status, {
+            error: budget.error,
+            code: budget.code,
+            limit: budget.limit,
+            used: budget.used,
+            tier,
+          });
+          return;
+        }
+        if (parsedTf && !parsedTf.isBase) {
+          aggregator.registerTimeframe(parsedTf.id);
         }
         const rawTf: Timeframe = (parsedTf && upstreamTimeframeFor(parsedTf.id)) || "15m";
         if (!bridge.subscribeSymbol) {
@@ -946,46 +976,23 @@ export function createHubServer(deps: HubServerDeps) {
             sendJsonTracked(res, 400, { error: "Expected { value: string }" });
             return;
           }
-          const valueBytes = Buffer.byteLength(body.value, "utf8");
-          if (valueBytes > MAX_STORAGE_VALUE_BYTES) {
-            sendJsonTracked(res, 413, {
-              error: `Storage value exceeds ${Math.floor(MAX_STORAGE_VALUE_BYTES / 1024)} KB limit.`,
-              code: "STORAGE_VALUE_TOO_LARGE",
+          const limits = getLimitsForUser(userId);
+          const verdict = checkStorageWriteEntitlement({
+            limits,
+            key,
+            value: body.value,
+            usage: store.getUserStorageUsage(userId),
+            existingBytes: store.getStorageKeyBytes(userId, key),
+          });
+          if (!verdict.allowed) {
+            sendJsonTracked(res, verdict.status, {
+              error: verdict.error,
+              code: verdict.code,
+              ...(verdict.limit !== undefined ? { limit: verdict.limit } : {}),
+              ...(verdict.used !== undefined ? { used: verdict.used } : {}),
+              tier: limits.tier,
             });
             return;
-          }
-          // Enforce per-user key count & total storage quota (protects 1GB SQLite volume)
-          const tier = resolveUserTier(userId);
-          const maxKeys = tier === "free" ? MAX_STORAGE_KEYS_FREE : MAX_STORAGE_KEYS_PAID;
-          const maxBytes = tier === "free" ? MAX_STORAGE_BYTES_FREE : MAX_STORAGE_BYTES_PAID;
-          const usage = store.getUserStorageUsage(userId);
-          const existingBytes = store.getStorageKeyBytes(userId, key);
-          const nextKeyCount = existingBytes === null ? usage.keyCount + 1 : usage.keyCount;
-          const nextTotalBytes = usage.totalBytes - (existingBytes ?? 0) + valueBytes;
-          if (nextKeyCount > maxKeys || nextTotalBytes > maxBytes) {
-            sendJsonTracked(res, 403, {
-              error: "Account storage quota reached. Remove old drawings or upgrade your plan.",
-              code: "STORAGE_QUOTA_EXCEEDED",
-            });
-            return;
-          }
-          // Enforce tiered layout sync quota (free=1, pro=3, premium=7)
-          if (key === "chart_templates" || key.endsWith(":chart_templates")) {
-            try {
-              const parsed = JSON.parse(body.value);
-              const limits = getLimitsForUser(userId);
-              if (Array.isArray(parsed) && parsed.length > limits.maxLayoutSyncs) {
-                sendJsonTracked(res, 403, {
-                  error: `Layout sync limit reached (${limits.maxLayoutSyncs} on ${limits.label}). Upgrade for more synced layouts.`,
-                  code: "LAYOUT_SYNC_LIMIT",
-                  limit: limits.maxLayoutSyncs,
-                  tier: limits.tier,
-                });
-                return;
-              }
-            } catch {
-              /* non-JSON value */
-            }
           }
           store.setStorage(userId, key, body.value);
           sendJsonTracked(res, 200, { ok: true });
@@ -1372,7 +1379,19 @@ export function createHubServer(deps: HubServerDeps) {
         }
       }
 
-      // Connect snapshot: pre-serialized & cached (rebuilt at most 1x/sec)
+      // Connect snapshot: pre-serialized & cached (rebuilt at most 1x/sec).
+      // Same hard ceiling as fanoutBus sendRaw (64KB soft x HARD multiple):
+      // a socket already buffered past it is stalled/dead — terminate
+      // instead of piling the snapshot onto unbounded buffer.
+      if ((ws.bufferedAmount ?? 0) > 64 * 1024 * HARD_BUFFERED_MULTIPLE) {
+        bus.remove(client);
+        try {
+          ws.terminate();
+        } catch {
+          /* already closed */
+        }
+        return;
+      }
       const snapshotJson = getCachedSnapshotJson();
       try {
         ws.send(snapshotJson);
@@ -1456,6 +1475,7 @@ function authSuccessBody(result: AuthSuccess) {
     accessExpiresAt: result.accessExpiresAt,
     refreshToken: result.refreshToken,
     refreshExpiresAt: result.refreshExpiresAt,
+    sessionPolicy: result.sessionPolicy,
     user: result.user,
   };
 }

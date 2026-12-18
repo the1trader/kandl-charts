@@ -226,7 +226,7 @@ export class FileBridgeSource {
       const bid = Number(parts[1]);
       const ask = Number(parts[2]);
       let ts = Number(parts[3]);
-      if (!symbol || !Number.isFinite(bid) || !Number.isFinite(ask)) continue;
+      if (!symbol || !Number.isFinite(bid) || !Number.isFinite(ask) || bid <= 0 || ask < bid) continue;
       if (!Number.isFinite(ts) || ts <= 0) ts = Date.now();
       else {
         if (ts < 1_000_000_000_000) ts *= 1000;

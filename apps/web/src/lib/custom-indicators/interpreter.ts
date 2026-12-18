@@ -15,8 +15,40 @@
 export const MAX_STEPS = 250_000;
 const MAX_CALL_DEPTH = 200;
 const MAX_ARRAY_ALLOC = 200_000;
+/** Source-size cap: lexing/parsing is O(n) but unbounded input is a DoS vector. */
+export const MAX_SOURCE_LENGTH = 100_000;
+/** String cap: step budget alone does not bound `s += s` doubling or repeat(). */
+export const MAX_STRING_LENGTH = 100_000;
 
-const BLOCKED_PROPERTIES = new Set<string>(["__proto__", "constructor", "prototype"]);
+const BLOCKED_PROPERTIES = new Set<string>([
+  "__proto__",
+  "constructor",
+  "prototype",
+  "__defineGetter__",
+  "__defineSetter__",
+  "__lookupGetter__",
+  "__lookupSetter__",
+]);
+
+function assertStringWithinCap(value: unknown, line: number): void {
+  if (typeof value === "string" && value.length > MAX_STRING_LENGTH) {
+    throw new ScriptError(
+      `String length limit exceeded (${MAX_STRING_LENGTH} chars)`,
+      line,
+      "runtime",
+    );
+  }
+}
+
+function assertArrayWithinCap(value: unknown, line: number): void {
+  if (Array.isArray(value) && value.length > MAX_ARRAY_ALLOC) {
+    throw new ScriptError(
+      `Array length limit exceeded (${MAX_ARRAY_ALLOC} items)`,
+      line,
+      "runtime",
+    );
+  }
+}
 
 export class ScriptError extends Error {
   readonly line: number;
@@ -2011,7 +2043,28 @@ function createSafeArrayCtor(): ((...args: unknown[]) => unknown[]) & {
   };
   return Object.assign(fn, {
     isArray: Array.isArray,
-    from: Array.from.bind(Array) as typeof Array.from,
+    from: ((source: unknown, mapFn?: unknown, thisArg?: unknown) => {
+      const len =
+        source !== null && typeof source === "object"
+          ? Number((source as { length?: unknown }).length)
+          : typeof source === "string"
+            ? source.length
+            : NaN;
+      if (Number.isFinite(len) && len > MAX_ARRAY_ALLOC) {
+        throw new RangeError(`Array.from length exceeds limit (${MAX_ARRAY_ALLOC})`);
+      }
+      const out = (
+        Array.from as (
+          s: unknown,
+          m?: (v: unknown, i: number) => unknown,
+          t?: unknown,
+        ) => unknown[]
+      )(source, mapFn as ((v: unknown, i: number) => unknown) | undefined, thisArg);
+      if (out.length > MAX_ARRAY_ALLOC) {
+        throw new RangeError(`Array.from length exceeds limit (${MAX_ARRAY_ALLOC})`);
+      }
+      return out;
+    }) as typeof Array.from,
     of: Array.of.bind(Array) as typeof Array.of,
   });
 }
@@ -2107,11 +2160,27 @@ function hoistVarDeclsInStmts(stmts: readonly Stmt[], env: Environment): void {
 
 function toIterableArray(value: unknown, line: number): unknown[] {
   if (Array.isArray(value)) return value;
-  if (typeof value === "string") return Array.from(value);
+  if (typeof value === "string") {
+    if (value.length > MAX_ARRAY_ALLOC) {
+      throw new ScriptError(`Iterable length limit exceeded (${MAX_ARRAY_ALLOC})`, line, "runtime");
+    }
+    return Array.from(value);
+  }
   if (value !== null && value !== undefined && typeof value === "object") {
     const iterFn = (value as Record<symbol, unknown>)[Symbol.iterator];
     if (typeof iterFn === "function") {
-      return Array.from(value as Iterable<unknown>);
+      const out: unknown[] = [];
+      for (const item of value as Iterable<unknown>) {
+        out.push(item);
+        if (out.length > MAX_ARRAY_ALLOC) {
+          throw new ScriptError(
+            `Iterable length limit exceeded (${MAX_ARRAY_ALLOC})`,
+            line,
+            "runtime",
+          );
+        }
+      }
+      return out;
     }
   }
   throw new ScriptError(`TypeError: Value is not iterable.`, line, "runtime");
@@ -2150,6 +2219,17 @@ function setProperty(obj: unknown, key: unknown, value: unknown, line: number): 
   }
   const propName = String(key);
   assertSafePropName(propName, line);
+  if (Array.isArray(obj) && propName === "length") {
+    const len = Number(value);
+    if (!Number.isInteger(len) || len < 0 || len > MAX_ARRAY_ALLOC) {
+      throw new ScriptError(
+        `Array length limit exceeded (${MAX_ARRAY_ALLOC} items)`,
+        line,
+        "runtime",
+      );
+    }
+  }
+  assertStringWithinCap(value, line);
   (obj as Record<string, unknown>)[propName] = value;
   return value;
 }
@@ -2655,8 +2735,31 @@ class Evaluator {
     args: unknown[],
     line: number,
   ): unknown {
+    // Native allocation bombs the step counter cannot see: pre-check the
+    // known string/array amplifiers before they allocate.
+    const nativeFn = fn as unknown;
+    if (
+      nativeFn === String.prototype.repeat ||
+      nativeFn === String.prototype.padStart ||
+      nativeFn === String.prototype.padEnd
+    ) {
+      const count = Number(args[0]);
+      const base = typeof thisArg === "string" ? thisArg.length : 0;
+      const projected =
+        nativeFn === String.prototype.repeat ? base * count : Math.max(base, count);
+      if (!Number.isFinite(projected) || projected > MAX_STRING_LENGTH) {
+        throw new ScriptError(
+          `String length limit exceeded (${MAX_STRING_LENGTH} chars)`,
+          line,
+          "runtime",
+        );
+      }
+    }
     try {
-      return Reflect.apply(fn, thisArg, args);
+      const result = Reflect.apply(fn, thisArg, args);
+      assertStringWithinCap(result, line);
+      assertArrayWithinCap(result, line);
+      return result;
     } catch (err) {
       if (err instanceof ScriptError || err instanceof ThrownValue) throw err;
       const msg = err instanceof Error ? err.message : String(err);
@@ -2678,6 +2781,7 @@ class Evaluator {
           const val = this.evalExpr(expr.expressions[idx]!, env);
           out += String(val);
           out += expr.quasis[idx + 1] ?? "";
+          assertStringWithinCap(out, expr.line);
         }
         return out;
       }
@@ -2834,8 +2938,11 @@ class Evaluator {
         const left = this.evalExpr(expr.left, env);
         const right = this.evalExpr(expr.right, env);
         switch (expr.operator) {
-          case "+":
-            return (left as number) + (right as number);
+          case "+": {
+            const sum = (left as number) + (right as number);
+            assertStringWithinCap(sum, expr.line);
+            return sum;
+          }
           case "-":
             return (left as number) - (right as number);
           case "*":
@@ -2933,8 +3040,11 @@ class Evaluator {
           switch (op) {
             case "=":
               return evalRight();
-            case "+=":
-              return (cur as number) + (evalRight() as number);
+            case "+=": {
+              const sum = (cur as number) + (evalRight() as number);
+              assertStringWithinCap(sum, expr.line);
+              return sum;
+            }
             case "-=":
               return (cur as number) - (evalRight() as number);
             case "*=":
@@ -3013,6 +3123,13 @@ export function evaluateScript(
   bindings: Readonly<Record<string, unknown>>,
   maxSteps = MAX_STEPS,
 ): void {
+  if (code.length > MAX_SOURCE_LENGTH) {
+    throw new ScriptError(
+      `Script source too large (${code.length} > ${MAX_SOURCE_LENGTH} chars)`,
+      1,
+      "syntax",
+    );
+  }
   const tokens = lex(code);
   const parser = new Parser(tokens);
   const program = parser.parseProgram();
