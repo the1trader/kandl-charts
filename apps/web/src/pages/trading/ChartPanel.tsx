@@ -36,7 +36,6 @@ import {
 import {
   copyChartSnapshotToClipboard,
   downloadChartSnapshot,
-  resolveSnapshotUsername,
 } from "../../lib/chartSnapshot.ts";
 import { applyPaneMargins } from "../../lib/custom-indicators/pane-layout.ts";
 import { BandsIndicator } from "../../lib/chart-plugins/bands-indicator/bands-indicator.ts";
@@ -53,7 +52,6 @@ import { TooltipPrimitive } from "../../lib/chart-plugins/tooltip/tooltip.ts";
 import type { IndicatorType } from "../../lib/indicators.ts";
 import { cn } from "../../lib/utils.ts";
 import { useAuthGate } from "../../auth/index.ts";
-import { getAuthState } from "../../auth/authStore.ts";
 import { api } from "../../services/api.ts";
 import { queryKeys } from "../../services/queries.ts";
 import type { Candle, Order, Position, Symbol } from "../../services/schemas.ts";
@@ -2265,9 +2263,6 @@ export function ChartPanel({
       timeframe,
       priceText: tick ? tick.bid.toFixed(effectiveDigits) : undefined,
       isDark,
-      // "@username" watermark when signed in; undefined = logo-only stamp.
-      username: resolveSnapshotUsername(getAuthState().user),
-      pixelRatio: window.devicePixelRatio,
     });
     const onSnapshotCopy = () => {
       const chart = chartRef.current;

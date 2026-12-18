@@ -21,8 +21,6 @@ export type StylePatch = Partial<
     | "fontSize"
     | "bold"
     | "italic"
-    | "textAlignH"
-    | "textAlignV"
     | "showMidpoint"
     | "showStats"
     | "alwaysShowStats"
@@ -76,8 +74,6 @@ export function pickStyle(d: DrawingLine): StylePatch {
     fontSize: d.fontSize,
     bold: d.bold,
     italic: d.italic,
-    textAlignH: d.textAlignH,
-    textAlignV: d.textAlignV,
     showMidpoint: d.showMidpoint,
     showStats: d.showStats,
     alwaysShowStats: d.alwaysShowStats,

@@ -179,11 +179,6 @@ export type DrawingType = Exclude<
 
 export type DrawingLineStyle = "solid" | "dashed" | "dotted";
 
-/** Horizontal placement of a drawing's text label (TradingView-style). */
-export type DrawingTextAlignH = "left" | "center" | "right";
-/** Vertical placement of a drawing's text label (TradingView-style). */
-export type DrawingTextAlignV = "top" | "middle" | "bottom";
-
 /** Magnet snapping mode: off, weak (snap within a few px), or strong (always). */
 export type MagnetMode = "none" | "weak" | "strong";
 
@@ -232,10 +227,6 @@ export interface DrawingLine {
   /** Bold / italic styling for text drawings. */
   bold?: boolean;
   italic?: boolean;
-  /** Text label alignment; undefined = the tool's historical default
-   *  (see defaultTextAlign in drawing-tools/text-align.ts). */
-  textAlignH?: DrawingTextAlignH;
-  textAlignV?: DrawingTextAlignV;
   /** Optional text-box background (text drawings). */
   textBg?: boolean;
   textBgColor?: string;

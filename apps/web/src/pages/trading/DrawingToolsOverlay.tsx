@@ -1,10 +1,4 @@
 import {
-  AlignCenter,
-  AlignCenterVertical,
-  AlignEndVertical,
-  AlignLeft,
-  AlignRight,
-  AlignStartVertical,
   BellPlus,
   Bookmark,
   ChevronDown,
@@ -26,14 +20,11 @@ import {
 import { useEffect, useState } from "react";
 import { useDragOffset } from "../../hooks/useDragOffset.ts";
 import { FIB_EXT_LEVELS, FIB_LEVELS } from "../../lib/chart-plugins/drawing-tools/resolve.ts";
-import { resolveTextAlign } from "../../lib/chart-plugins/drawing-tools/text-align.ts";
 import { cn } from "../../lib/utils.ts";
 import {
   DRAWING_WIDTHS,
   type DrawingLine,
   type DrawingLineStyle,
-  type DrawingTextAlignH,
-  type DrawingTextAlignV,
 } from "./constants.ts";
 import {
   DRAWING_STYLES_EVENT,
@@ -522,43 +513,6 @@ function NumRow({
   );
 }
 
-function AlignSegmented<T extends string>({
-  label,
-  value,
-  options,
-  onChange,
-}: {
-  label: string;
-  value: T;
-  options: Array<{ value: T; title: string; icon: LucideIcon }>;
-  onChange: (v: T) => void;
-}) {
-  return (
-    <DialogRow label={label}>
-      <div className="inline-flex overflow-hidden rounded-md border border-border" role="group" aria-label={label}>
-        {options.map(({ value: v, title, icon: Icon }) => (
-          <button
-            key={v}
-            type="button"
-            title={title}
-            aria-label={title}
-            aria-pressed={value === v}
-            onClick={() => onChange(v)}
-            className={cn(
-              "flex h-7 w-8 items-center justify-center border-l border-border first:border-l-0",
-              value === v
-                ? "bg-primary/20 text-primary"
-                : "text-muted-foreground hover:bg-secondary hover:text-foreground",
-            )}
-          >
-            <Icon className="h-3.5 w-3.5" />
-          </button>
-        ))}
-      </div>
-    </DialogRow>
-  );
-}
-
 export function DrawingSettingsDialog(props: DrawingSettingsProps) {
   return <DrawingSettingsDialogInner key={props.drawing.id} {...props} />;
 }
@@ -871,26 +825,6 @@ function DrawingSettingsDialogInner({
                   I
                 </button>
               </div>
-              <AlignSegmented<DrawingTextAlignH>
-                label="Horizontal align"
-                value={resolveTextAlign(drawing).h}
-                options={[
-                  { value: "left", title: "Left", icon: AlignLeft },
-                  { value: "center", title: "Center", icon: AlignCenter },
-                  { value: "right", title: "Right", icon: AlignRight },
-                ]}
-                onChange={(textAlignH) => patch({ textAlignH })}
-              />
-              <AlignSegmented<DrawingTextAlignV>
-                label="Vertical align"
-                value={resolveTextAlign(drawing).v}
-                options={[
-                  { value: "top", title: "Top", icon: AlignStartVertical },
-                  { value: "middle", title: "Middle", icon: AlignCenterVertical },
-                  { value: "bottom", title: "Bottom", icon: AlignEndVertical },
-                ]}
-                onChange={(textAlignV) => patch({ textAlignV })}
-              />
               <textarea
                 value={drawing.text ?? ""}
                 onChange={(e) => patch({ text: e.target.value })}

@@ -24,11 +24,6 @@ import {
   readTimeframeFavoritesSyncValue,
   TF_FAVORITES_SYNC_KEY,
 } from "../pages/trading/timeframeFavorites.ts";
-import {
-  applyChartTemplatesSyncValue,
-  CHART_TEMPLATES_SYNC_KEY,
-  readChartTemplatesSyncValue,
-} from "../services/api/chart-templates.ts";
 import { registerSyncEntity } from "./userSync.ts";
 
 /**
@@ -41,7 +36,6 @@ import { registerSyncEntity } from "./userSync.ts";
  * - `indicators:active` — built-in indicator settings overrides.
  * - `layout:multi` — split-screen layout, panes, sync prefs.
  * - `prefs:timeframes` — favorite toolbar intervals.
- * - `chart_templates` — saved chart templates (tier-limited, hub-enforced).
  */
 let registered = false;
 
@@ -77,12 +71,6 @@ export function registerAllSyncEntities(): void {
     serverKey: TF_FAVORITES_SYNC_KEY,
     readLocal: readTimeframeFavoritesSyncValue,
     applyRemote: applyTimeframeFavoritesSyncValue,
-  });
-
-  registerSyncEntity({
-    serverKey: CHART_TEMPLATES_SYNC_KEY,
-    readLocal: readChartTemplatesSyncValue,
-    applyRemote: applyChartTemplatesSyncValue,
   });
 
   registerSyncEntity({

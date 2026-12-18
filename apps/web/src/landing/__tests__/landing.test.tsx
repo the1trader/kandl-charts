@@ -16,12 +16,6 @@ describe("resolveRoute", () => {
     expect(resolveRoute("/chart/")).toBe("chart");
   });
 
-  it("maps /verify-email to the confirmation landing page", () => {
-    expect(resolveRoute("/verify-email")).toBe("verify-email");
-    expect(resolveRoute("/verify-email/")).toBe("verify-email");
-    expect(isUnknownPath("/verify-email")).toBe(false);
-  });
-
   it("falls back to the landing page for unknown paths", () => {
     expect(resolveRoute("/nope")).toBe("landing");
     expect(resolveRoute("/chart/extra")).toBe("landing");

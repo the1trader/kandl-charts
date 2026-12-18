@@ -231,45 +231,6 @@ describe("public watch vs hard-gated server enforcement", () => {
     await stop();
   });
 
-  it("enforces the chart-template tier limit server-side (free = 2)", async () => {
-    const { base, stop } = await startServer();
-    const authHeaders = {
-      Authorization: "Bearer owner-secret",
-      "Content-Type": "application/json",
-    };
-    const tpl = (name: string) => ({ id: name, name, panels: [] });
-
-    // At the free limit: accepted.
-    const atLimit = await fetch(`${base}/api/storage/chart_templates`, {
-      method: "PUT",
-      headers: authHeaders,
-      body: JSON.stringify({ value: JSON.stringify([tpl("a"), tpl("b")]) }),
-    });
-    expect(atLimit.status).toBe(200);
-
-    // Over the free limit: rejected by the hub, not just the UI.
-    const overLimit = await fetch(`${base}/api/storage/chart_templates`, {
-      method: "PUT",
-      headers: authHeaders,
-      body: JSON.stringify({ value: JSON.stringify([tpl("a"), tpl("b"), tpl("c")]) }),
-    });
-    expect(overLimit.status).toBe(403);
-    const body = (await overLimit.json()) as { code?: string; limit?: number; tier?: string };
-    expect(body.code).toBe("CHART_TEMPLATE_LIMIT");
-    expect(body.limit).toBe(2);
-    expect(body.tier).toBe("free");
-
-    // Legacy key name cannot bypass the limit either.
-    const legacyKey = await fetch(`${base}/api/storage/oc_chart_templates`, {
-      method: "PUT",
-      headers: authHeaders,
-      body: JSON.stringify({ value: JSON.stringify([tpl("a"), tpl("b"), tpl("c")]) }),
-    });
-    expect(legacyKey.status).toBe(403);
-
-    await stop();
-  });
-
   it("queues excess anonymous WS viewers with 4008 while reserving priority slots for signed-in tickets", async () => {
     const { base, port, store, stop } = await startServer({
       maxTotalWs: 4,

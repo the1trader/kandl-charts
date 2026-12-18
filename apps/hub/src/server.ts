@@ -918,23 +918,15 @@ export function createHubServer(deps: HubServerDeps) {
             });
             return;
           }
-          // Enforce tiered chart-template quota server-side (free=2, pro=5,
-          // premium=7). The web sync entity writes key "chart_templates";
-          // "oc_chart_templates" is the legacy localStorage base name and is
-          // matched too so no client variant can bypass the limit.
-          if (
-            key === "chart_templates" ||
-            key.endsWith(":chart_templates") ||
-            key === "oc_chart_templates" ||
-            key.endsWith(":oc_chart_templates")
-          ) {
+          // Enforce tiered layout sync quota (free=1, pro=3, premium=7)
+          if (key === "chart_templates" || key.endsWith(":chart_templates")) {
             try {
               const parsed = JSON.parse(body.value);
               const limits = getLimitsForUser(userId);
               if (Array.isArray(parsed) && parsed.length > limits.maxLayoutSyncs) {
                 sendJsonTracked(res, 403, {
-                  error: `Chart template limit reached (${limits.maxLayoutSyncs} on ${limits.label}). Upgrade for more chart templates.`,
-                  code: "CHART_TEMPLATE_LIMIT",
+                  error: `Layout sync limit reached (${limits.maxLayoutSyncs} on ${limits.label}). Upgrade for more synced layouts.`,
+                  code: "LAYOUT_SYNC_LIMIT",
                   limit: limits.maxLayoutSyncs,
                   tier: limits.tier,
                 });

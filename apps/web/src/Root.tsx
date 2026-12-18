@@ -10,8 +10,6 @@ import {
   CHART_TITLE,
   LANDING_DESCRIPTION,
   LANDING_TITLE,
-  VERIFY_EMAIL_DESCRIPTION,
-  VERIFY_EMAIL_TITLE,
   isUnknownPath,
   openChartHref,
   resolveRoute,
@@ -20,7 +18,6 @@ import {
 } from "./landing/route.ts";
 import { Terminal } from "./terminal/Terminal.tsx";
 import { AuthGateProvider } from "./auth/index.ts";
-import { VerifyEmailPage } from "./auth/VerifyEmailPage.tsx";
 import { registerAllSyncEntities } from "./sync/registerEntities.ts";
 import { bootstrapUserSync } from "./sync/userSync.ts";
 
@@ -110,8 +107,7 @@ function TerminalRoute() {
 }
 
 /**
- * "/" is the public landing page, "/chart" is the terminal,
- * "/verify-email" is the confirmation-link landing page.
+ * "/" is the public landing page, "/chart" is the terminal (unchanged).
  * Unknown paths show the landing page and normalize to "/" (query and hash
  * preserved). Query params (?hub=, ?token=, ?auth=signup) are forwarded into
  * the chart through the landing CTAs — see landing/route.ts.
@@ -146,24 +142,14 @@ export function Root() {
   }, []);
 
   useEffect(() => {
-    document.title =
-      route === "chart"
-        ? CHART_TITLE
-        : route === "verify-email"
-          ? VERIFY_EMAIL_TITLE
-          : LANDING_TITLE;
+    document.title = route === "chart" ? CHART_TITLE : LANDING_TITLE;
     let meta = document.querySelector<HTMLMetaElement>('meta[name="description"]');
     if (!meta) {
       meta = document.createElement("meta");
       meta.name = "description";
       document.head.appendChild(meta);
     }
-    meta.content =
-      route === "chart"
-        ? CHART_DESCRIPTION
-        : route === "verify-email"
-          ? VERIFY_EMAIL_DESCRIPTION
-          : LANDING_DESCRIPTION;
+    meta.content = route === "chart" ? CHART_DESCRIPTION : LANDING_DESCRIPTION;
   }, [route]);
 
   const navigate = (href: string) => {
@@ -173,17 +159,6 @@ export function Root() {
   };
 
   if (route === "chart") return <TerminalRoute />;
-
-  if (route === "verify-email") {
-    return (
-      <div className="opencharts light" style={{ height: "100%", width: "100%" }}>
-        <VerifyEmailPage
-          token={new URLSearchParams(search).get("token")}
-          onNavigate={navigate}
-        />
-      </div>
-    );
-  }
 
   // Every stylesheet rule is scoped under `.opencharts` at build time
   // (postcss.config.js), and the page shell is overflow:hidden — so the
