@@ -203,6 +203,18 @@ export const HUB_RATE_LIMITS = {
   anonWritePerMin: 120,
   /** Per-user storage-sync uploads: own bucket, never starves alert writes. */
   storageWritePerMin: 240,
+  /**
+   * Boot-critical symbol list: own bucket, exempt from the general read
+   * bucket. Adapter boot is exactly one GET /api/symbols; when the general
+   * bucket was exhausted by a reconnect/reload burst (2026-12-19, hub
+   * restart + multi-tab reload), boot 429'd into a dead screen even though
+   * the hub was healthy. Cheap cached list — generous but still bounded.
+   */
+  symbolsPerMin: 600,
+  /** Candle reads: own bucket (also exempt from general reads). Split
+   * panes × timeframe switches × reconnect refetch is legitimate burst. */
+  candlesAnonPerMin: 90,
+  candlesUserPerMin: 240,
 } as const;
 
 export function createHubServer(deps: HubServerDeps) {
@@ -254,8 +266,9 @@ export function createHubServer(deps: HubServerDeps) {
   const userWriteLimiter = new BoundedRateLimiter(HUB_RATE_LIMITS.userWritePerMin, 60_000);
   const anonWriteLimiter = new BoundedRateLimiter(HUB_RATE_LIMITS.anonWritePerMin, 60_000);
   const storageWriteLimiter = new BoundedRateLimiter(HUB_RATE_LIMITS.storageWritePerMin, 60_000);
-  const candlesLimiter = new BoundedRateLimiter(45, 60_000);
-  const userCandlesLimiter = new BoundedRateLimiter(90, 60_000);
+  const candlesLimiter = new BoundedRateLimiter(HUB_RATE_LIMITS.candlesAnonPerMin, 60_000);
+  const userCandlesLimiter = new BoundedRateLimiter(HUB_RATE_LIMITS.candlesUserPerMin, 60_000);
+  const symbolsLimiter = new BoundedRateLimiter(HUB_RATE_LIMITS.symbolsPerMin, 60_000);
   const authIpLimiter = new BoundedRateLimiter(30, 15 * 60_000);
   const subscribeLimiter = new BoundedRateLimiter(12, 60_000);
   const subscribeBudget = new SubscribeBudget();
@@ -573,18 +586,46 @@ export function createHubServer(deps: HubServerDeps) {
     // exempt (health is Fly/CF-polled; ingest is token-authenticated).
     if (pathname.startsWith("/api/")) {
       const identity = resolveIdentity(req, reqUrl);
+      // A presented-but-unresolvable credential (stale owner token, expired
+      // session awaiting refresh) must not dump the client into the shared
+      // per-IP anonymous bucket: everyone behind the same NAT/Cloudflare
+      // egress then locks each other out. Key those buckets by credential
+      // hash instead — still bounded, no longer shared.
+      const presented =
+        (req.headers.authorization?.startsWith("Bearer ")
+          ? req.headers.authorization.slice(7).trim()
+          : "") ||
+        reqUrl.searchParams.get("token")?.trim() ||
+        "";
+      const anonKey = presented
+        ? `cred:${crypto.createHash("sha256").update(presented).digest("hex").slice(0, 16)}`
+        : `ip:${ip}`;
+      const actorKey = identity ? `user:${identity.userId}` : anonKey;
+      const isGet = req.method === "GET" || req.method === "HEAD";
+      // Boot-critical / cheap cached reads draw only from their own
+      // buckets, never the general read bucket (see HUB_RATE_LIMITS):
+      // /api/candles is limited at its route, /api/symbols just below.
+      const ownBucket =
+        isGet && pathname === "/api/candles"
+          ? null
+          : isGet && pathname === "/api/symbols"
+            ? symbolsLimiter
+            : undefined;
       const bucket = apiRateBucketFor(req.method, pathname);
-      const limiter = identity
-        ? bucket === "read"
-          ? userReadLimiter
-          : bucket === "storage-write"
-            ? storageWriteLimiter
-            : userWriteLimiter
-        : bucket === "read"
-          ? anonReadLimiter
-          : anonWriteLimiter;
-      const key = identity ? `${bucket}:user:${identity.userId}` : `${bucket}:ip:${ip}`;
-      const check = limiter.consume(key);
+      const limiter =
+        ownBucket !== undefined
+          ? ownBucket
+          : identity
+            ? bucket === "read"
+              ? userReadLimiter
+              : bucket === "storage-write"
+                ? storageWriteLimiter
+                : userWriteLimiter
+            : bucket === "read"
+              ? anonReadLimiter
+              : anonWriteLimiter;
+      const key = ownBucket !== undefined ? `symbols:${actorKey}` : `${bucket}:${actorKey}`;
+      const check = limiter ? limiter.consume(key) : { allowed: true, retryAfterSec: 0 };
       if (!check.allowed) {
         res.setHeader("Retry-After", String(check.retryAfterSec));
         sendJsonTracked(res, 429, {
