@@ -198,7 +198,7 @@ function ChartSettingsDialogInner(props: ChartSettingsDialogProps) {
   // Capture initial preference snapshot once on open so Cancel reverts cleanly.
   const [initialSnapshot] = useState<ChartPreferences>(() => ({ ...prefs }));
   const templateRef = useRef<HTMLDivElement>(null);
-  const drag = useDragOffset("kandl_pos_chart_settings");
+  const drag = useDragOffset("kandl_pos_chart_settings", "[data-drag-panel='chart-settings']");
 
   // Close template menu on outside click.
   useEffect(() => {
@@ -242,6 +242,7 @@ function ChartSettingsDialogInner(props: ChartSettingsDialogProps) {
         role="dialog"
         aria-label="Chart settings"
         className="flex h-[620px] max-h-[92vh] w-[760px] max-w-[96vw] flex-col overflow-hidden rounded-xl border border-border/90 bg-card shadow-2xl"
+        data-drag-panel="chart-settings"
         style={drag.style}
         onClick={(e) => e.stopPropagation()}
       >

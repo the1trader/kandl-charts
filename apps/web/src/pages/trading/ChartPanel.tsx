@@ -91,6 +91,7 @@ import {
   DrawingFloatingToolbar,
   DrawingSettingsDialog,
 } from "./DrawingToolsOverlay.tsx";
+import { settingsOpenAfterSelection } from "../../lib/chart-plugins/drawing-tools/settings-model.ts";
 import { DrawingToolRail, FavoritesDrawingToolbar } from "./DrawingToolRail.tsx";
 import { DRAWING_STYLES_EVENT, getStyleDefaults } from "./drawingStyles.ts";
 import { NewsOverlay } from "./NewsOverlay.tsx";
@@ -2787,7 +2788,11 @@ export function ChartPanel({
         onToolFinished: () => onDrawingCompleteRef.current?.(),
         onSelectionChange: (ids) => {
           setSelectedDrawingIds(ids);
-          setShowDrawingSettings(false);
+          // Stay open while exactly one drawing is selected: the
+          // select-then-request double-click ordering must never close
+          // the dialog in the same gesture that opens it. Deselect /
+          // multi-select still closes it.
+          setShowDrawingSettings((prev) => settingsOpenAfterSelection(prev, ids));
         },
         onRequestSettings: (id) => {
           setSelectedDrawingIds([id]);

@@ -1,4 +1,11 @@
-import { useCallback, useRef, useState, type CSSProperties, type PointerEvent } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type PointerEvent,
+} from "react";
 import { safeStorage } from "../lib/safe-storage.ts";
 
 function clampOffset(x: number, y: number): { x: number; y: number } {
@@ -29,11 +36,18 @@ function loadSavedOffset(storageKey?: string): { x: number; y: number } {
 /**
  * Drag-to-move for floating dialogs/panels (TradingView-style).
  *
- * Attach `onPointerDown` to the drag handle (usually the dialog header) and
- * spread `style` onto the floating element. When `storageKey` is provided,
- * the dragged position persists across re-opens and page reloads.
+ * Attach `onPointerDown` to the drag handle (usually the dialog header)
+ * and spread `style` onto the floating element. Pass `rescueSelector`
+ * matching the floating element so a saved offset that would park it
+ * offscreen (stale position from an older anchor layout, or a smaller
+ * window than it was saved on) is detected and reset instead of the
+ * panel silently never appearing. When `storageKey` is provided, the
+ * dragged position persists across re-opens and page reloads.
  */
-export function useDragOffset(storageKey?: string): {
+export function useDragOffset(
+  storageKey?: string,
+  rescueSelector?: string,
+): {
   style: CSSProperties;
   onPointerDown: (e: PointerEvent<HTMLElement>) => void;
   reset: () => void;
@@ -83,6 +97,31 @@ export function useDragOffset(storageKey?: string): {
     setOffset(zero);
     if (storageKey) safeStorage.removeItem(storageKey);
   }, [storageKey]);
+
+  // Offscreen rescue: if the (saved or dragged) offset leaves less than a
+  // grabbable sliver of the element inside the viewport, drop the offset.
+  // The drawing-settings panel moved from a centered modal to a
+  // right-anchored float; offsets saved against the old anchor could push
+  // the new panel entirely offscreen, so the dialog "wouldn't open".
+  useEffect(() => {
+    if (!rescueSelector || typeof window === "undefined") return;
+    const el = document.querySelector(rescueSelector);
+    if (!el) return;
+    if (offset.x === 0 && offset.y === 0) return;
+    const rect = el.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) return;
+    const MIN_VISIBLE_X = 96;
+    const MIN_VISIBLE_Y = 64;
+    const offscreen =
+      rect.right < MIN_VISIBLE_X ||
+      rect.left > window.innerWidth - MIN_VISIBLE_X ||
+      rect.bottom < MIN_VISIBLE_Y ||
+      rect.top > window.innerHeight - MIN_VISIBLE_Y;
+    // Measuring the painted element is an external-system read; resetting
+    // the offset is the synchronization back into React state.
+    // eslint-disable-next-line react-hooks/set-state-in-effect
+    if (offscreen) reset();
+  }, [offset, reset, rescueSelector]);
 
   return {
     style:

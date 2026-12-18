@@ -117,7 +117,7 @@ export function DrawingFloatingToolbar({
     return () => window.removeEventListener(DRAWING_STYLES_EVENT, sync);
   }, []);
   const templates = allTemplates.filter((t) => !t.toolType || t.toolType === drawing.type);
-  const drag = useDragOffset("kandl_pos_drawing_toolbar");
+  const drag = useDragOffset("kandl_pos_drawing_toolbar", "[data-drag-panel='drawing-toolbar']");
   const isMulti = selectedCount > 1;
   const patch = (p: Partial<DrawingLine>) => {
     if (isMulti && onPatchAll) {
@@ -135,6 +135,7 @@ export function DrawingFloatingToolbar({
 
   return (
     <div
+      data-drag-panel="drawing-toolbar"
       style={drag.style}
       onMouseDown={(e) => e.stopPropagation()}
       className="absolute top-3 right-[104px] z-30 flex items-center gap-0.5 rounded-lg border border-border/90 bg-card/95 px-1.5 py-1 shadow-2xl backdrop-blur-md select-none max-sm:left-2 max-sm:right-2 max-sm:top-2 max-sm:overflow-x-auto max-sm:no-scrollbar"
@@ -805,7 +806,7 @@ function DrawingSettingsDialogInner({
     return () => window.removeEventListener(DRAWING_STYLES_EVENT, sync);
   }, []);
   const templates = allTemplates.filter((t) => !t.toolType || t.toolType === drawing.type);
-  const drag = useDragOffset("kandl_pos_drawing_settings");
+  const drag = useDragOffset("kandl_pos_drawing_settings", "[data-drag-panel='drawing-settings']");
   // Live preview only: the drawing updates on the chart, but per-type
   // defaults/templates are written on Ok or explicit save — never per
   // keystroke — so Cancel is a true revert of everything.
@@ -854,7 +855,8 @@ function DrawingSettingsDialogInner({
       } else if (
         e.key === "Enter" &&
         !(e.target instanceof HTMLTextAreaElement) &&
-        !(e.target instanceof HTMLSelectElement)
+        !(e.target instanceof HTMLSelectElement) &&
+        !(e.target instanceof HTMLInputElement)
       ) {
         setTypeDefault(drawing.type, drawing);
         onClose();
@@ -871,6 +873,7 @@ function DrawingSettingsDialogInner({
 
   return (
     <div
+      data-drag-panel="drawing-settings"
       role="dialog"
       aria-label={`${title} settings`}
       className="fixed right-3 top-14 z-50 flex max-h-[calc(100dvh-72px)] w-[390px] max-w-[calc(100vw-24px)] flex-col overflow-y-auto rounded-xl border border-border/90 bg-card/95 shadow-2xl backdrop-blur-md"
