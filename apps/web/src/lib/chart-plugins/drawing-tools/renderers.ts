@@ -23,6 +23,7 @@ import {
   shouldShowPosStats,
   type PositionCalc,
 } from "./position-calc";
+import { textColorOf } from "./settings-model";
 import type { DrawCtxInfo, ResolvedEntry, ResolvedFibLevel } from "./types";
 
 const HANDLE_RADIUS = 4;
@@ -192,6 +193,55 @@ export function renderEntry(
 
 // ── Parity tools: vertical / channel / shapes / text ─────────────────────────
 
+/** Extend a bitmap segment to the pane edges per extendLeft/Right. */
+function extendBitmapSegment(a: BPt, b: BPt, d: DrawingLine, paneWidth: number): [BPt, BPt] {
+  const [left, right] = a.x <= b.x ? [a, b] : [b, a];
+  if ((!d.extendLeft && !d.extendRight) || right.x - left.x < 0.5) return [a, b];
+  const slope = (right.y - left.y) / (right.x - left.x);
+  const outL = { ...left };
+  const outR = { ...right };
+  if (d.extendLeft) {
+    outL.y -= slope * outL.x;
+    outL.x = 0;
+  }
+  if (d.extendRight && paneWidth > outR.x) {
+    outR.y += slope * (paneWidth - outR.x);
+    outR.x = paneWidth;
+  }
+  return a.x <= b.x ? [outL, outR] : [outR, outL];
+}
+
+function drawMidpointIfEnabled(
+  scope: BitmapCoordinatesRenderingScope,
+  e: ResolvedEntry,
+  a: BPt,
+  b: BPt,
+  stroke: string,
+): void {
+  if (e.d.showMidpoint && showHandles(e)) drawMidpointHandle(scope, a, b, stroke);
+}
+
+/** Stats readout at the geometric left/center/right of segment a→b. */
+function drawStatsIfEnabled(
+  scope: BitmapCoordinatesRenderingScope,
+  e: ResolvedEntry,
+  a: BPt,
+  b: BPt,
+): void {
+  const isMeasure = e.d.id === "__measure__";
+  const show =
+    isMeasure || (Boolean(e.d.showStats) && (e.d.alwaysShowStats || e.state === "selected"));
+  if (!show || !e.stats || e.stats.length === 0) return;
+  const [left, right] = a.x <= b.x ? [a, b] : [b, a];
+  const anchor =
+    e.d.statsPosition === "left"
+      ? left
+      : e.d.statsPosition === "center"
+        ? { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }
+        : right;
+  drawStatsBox(scope, anchor, e.stats, e.d, a);
+}
+
 function renderVertical(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntry): void {
   if (e.x1 === null) return;
   const x = Math.round(e.x1 * scope.horizontalPixelRatio);
@@ -199,7 +249,7 @@ function renderVertical(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntry
     scope,
     { x, y: 0 },
     { x, y: scope.bitmapSize.height },
-    e.d.color,
+    lineColor(e.d),
     e.d.width ?? 1.5,
     dashFor(e.d.lineStyle),
   );
@@ -235,32 +285,38 @@ function renderVertical(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntry
 function renderChannel(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntry): void {
   if (e.x1 === null || e.y1 === null || e.x2 === null || e.y2 === null) return;
   if (e.y3 == null) return;
-  const dy = e.y3 - e.y1;
+  const dy = (e.y3 - e.y1) * scope.verticalPixelRatio;
   const a1 = toBitmap(scope, e.x1, e.y1);
   const b1 = toBitmap(scope, e.x2, e.y2);
-  const a2 = toBitmap(scope, e.x1, e.y3);
-  const b2 = toBitmap(scope, e.x2, e.y2 + dy);
+  const [ea, eb] = extendBitmapSegment(a1, b1, e.d, scope.bitmapSize.width);
+  const a2 = { x: ea.x, y: ea.y + dy };
+  const b2 = { x: eb.x, y: eb.y + dy };
   const ctx = scope.context;
   ctx.save();
   ctx.fillStyle = hexToRgba(e.d.fillColor ?? e.d.color, e.d.fillOpacity ?? 0.1);
   ctx.beginPath();
-  ctx.moveTo(a1.x, a1.y);
-  ctx.lineTo(b1.x, b1.y);
+  ctx.moveTo(ea.x, ea.y);
+  ctx.lineTo(eb.x, eb.y);
   ctx.lineTo(b2.x, b2.y);
   ctx.lineTo(a2.x, a2.y);
   ctx.closePath();
   ctx.fill();
   ctx.restore();
   const dash = dashFor(e.d.lineStyle);
-  strokeLine(scope, a1, b1, e.d.color, e.d.width ?? LINE_WIDTH, dash);
-  strokeLine(scope, a2, b2, e.d.color, e.d.width ?? LINE_WIDTH, dash);
+  const stroke = lineColor(e.d);
+  strokeLine(scope, ea, eb, stroke, e.d.width ?? LINE_WIDTH, dash);
+  strokeLine(scope, a2, b2, stroke, e.d.width ?? LINE_WIDTH, dash);
+  drawMidpointIfEnabled(scope, e, a1, b1, stroke);
+  drawStatsIfEnabled(scope, e, a1, b1);
   drawBoxLabel(
     scope,
     {
       x: Math.min(a1.x, b1.x),
-      y: Math.min(a1.y, b1.y, a2.y, b2.y),
+      y: Math.min(a1.y, b1.y, a1.y + dy, b1.y + dy),
       width: Math.abs(b1.x - a1.x),
-      height: Math.max(a1.y, b1.y, a2.y, b2.y) - Math.min(a1.y, b1.y, a2.y, b2.y),
+      height:
+        Math.max(a1.y, b1.y, a1.y + dy, b1.y + dy) -
+        Math.min(a1.y, b1.y, a1.y + dy, b1.y + dy),
     },
     e.d,
   );
@@ -283,7 +339,7 @@ function renderEllipse(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntry)
   ctx.ellipse(cx, cy, Math.abs(b.x - a.x) / 2, Math.abs(b.y - a.y) / 2, 0, 0, Math.PI * 2);
   ctx.fillStyle = hexToRgba(e.d.fillColor ?? e.d.color, e.d.fillOpacity ?? RECT_FILL_ALPHA);
   ctx.fill();
-  ctx.strokeStyle = e.d.color;
+  ctx.strokeStyle = lineColor(e.d);
   ctx.lineWidth = (e.d.width ?? 1.5) * scope.verticalPixelRatio;
   applyDash(scope, dashFor(e.d.lineStyle));
   ctx.stroke();
@@ -305,9 +361,18 @@ function renderArrow(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntry): 
   if (e.x1 === null || e.y1 === null || e.x2 === null || e.y2 === null) return;
   const a = toBitmap(scope, e.x1, e.y1);
   const b = toBitmap(scope, e.x2, e.y2);
-  strokeLine(scope, a, b, e.d.color, e.d.width ?? LINE_WIDTH, dashFor(e.d.lineStyle));
-  drawArrowhead(scope, a, b, e.d.color);
+  const seg = e.seg ?? { x1: e.x1, y1: e.y1, x2: e.x2, y2: e.y2 };
+  const sa = toBitmap(scope, seg.x1, seg.y1);
+  const sb = toBitmap(scope, seg.x2, seg.y2);
+  const stroke = lineColor(e.d);
+  strokeLine(scope, sa, sb, stroke, e.d.width ?? LINE_WIDTH, dashFor(e.d.lineStyle));
+  // The arrow tool's head is at the second anchor by construction; the
+  // Ends picker can add/remove heads on either end.
+  if (e.d.arrowEnd !== false) drawArrowhead(scope, sa, sb, stroke);
+  if (e.d.arrowStart) drawArrowhead(scope, sb, sa, stroke);
   drawSegmentLabel(scope, a, b, e.d);
+  drawMidpointIfEnabled(scope, e, a, b, stroke);
+  drawStatsIfEnabled(scope, e, a, b);
   if (showHandles(e)) {
     drawHandle(scope, a, e.d.color);
     drawHandle(scope, b, e.d.color);
@@ -348,7 +413,7 @@ function renderTriangle(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntry
   ctx.closePath();
   ctx.fillStyle = hexToRgba(e.d.fillColor ?? e.d.color, e.d.fillOpacity ?? RECT_FILL_ALPHA);
   ctx.fill();
-  ctx.strokeStyle = e.d.color;
+  ctx.strokeStyle = lineColor(e.d);
   ctx.lineWidth = (e.d.width ?? 1.5) * scope.verticalPixelRatio;
   applyDash(scope, dashFor(e.d.lineStyle));
   ctx.stroke();
@@ -434,7 +499,7 @@ function drawTextBlock(
     }
   }
   ctx.font = textFont(d, block.size);
-  ctx.fillStyle = lineColor(d);
+  ctx.fillStyle = textColorOf(d);
   ctx.textAlign = "left";
   ctx.textBaseline = "top";
   block.lines.forEach((l, i) => {
@@ -522,7 +587,7 @@ function renderText(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntry): v
     ctx.strokeRect(bx, by, boxW, boxH);
   }
 
-  ctx.fillStyle = e.d.color;
+  ctx.fillStyle = textColorOf(e.d);
   lines.forEach((l, i) => {
     const dx = alignedLineOffset(textW, widths[i]!, align.h);
     ctx.fillText(l, origin.x + dx, origin.y + i * lineH);
@@ -561,7 +626,9 @@ function renderPosition(
     scope,
     toBitmap(scope, xa, y1),
     toBitmap(scope, xb, y1),
-    d.posEntryColor ?? "#d1d4dc",
+    (d.opacity ?? 100) < 100
+      ? hexToRgba(d.posEntryColor ?? "#d1d4dc", Math.max(0, (d.opacity ?? 100) / 100))
+      : (d.posEntryColor ?? "#d1d4dc"),
     d.width ?? 1.5,
     dashFor(d.lineStyle ?? "dashed"),
   );
@@ -790,20 +857,7 @@ function renderTrendline(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntr
     const right = a.x >= b.x ? a : b;
     drawAlertBadge(scope, right.x, right.y);
   }
-  // Only show the stats readout when explicitly enabled (TradingView defaults to Stats: Hidden)
-  // or for the dedicated measure preview drawing.
-  const isMeasure = e.d.id === "__measure__";
-  const shouldShowStats =
-    isMeasure || (Boolean(e.d.showStats) && (e.d.alwaysShowStats || e.state === "selected"));
-  if (shouldShowStats && e.stats && e.stats.length > 0) {
-    const anchor =
-      e.d.statsPosition === "left"
-        ? a
-        : e.d.statsPosition === "center"
-          ? { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }
-          : b;
-    drawStatsBox(scope, anchor, e.stats, e.d, a);
-  }
+  drawStatsIfEnabled(scope, e, a, b);
 }
 
 // Smaller square handle at the anchor midpoint — grabbing it body-drags the
@@ -936,6 +990,14 @@ function renderPath(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntry): v
       dash,
     );
   }
+  if (e.d.type === "path" && pts.length >= 2) {
+    drawSegmentLabel(
+      scope,
+      toBitmap(scope, pts[0]!.x, pts[0]!.y),
+      toBitmap(scope, pts[pts.length - 1]!.x, pts[pts.length - 1]!.y),
+      e.d,
+    );
+  }
   if (e.d.type === "path" && (e.state === "preview" || showHandles(e))) {
     for (const pt of pts) drawHandle(scope, toBitmap(scope, pt.x, pt.y), e.d.color);
   }
@@ -948,8 +1010,12 @@ function renderCallout(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntry)
   const b = toBitmap(scope, e.x2, e.y2);
   strokeLine(scope, a, b, lineColor(e.d), e.d.width ?? LINE_WIDTH, dashFor(e.d.lineStyle));
   drawHandle(scope, a, e.d.color);
-  const lines = (e.d.text ?? "Text").split("\n");
-  drawLabelBox(scope, b.x, b.y, lines, e.d.color, resolveTextAlign(e.d).h);
+  const block = measureTextBlock(scope, { ...e.d, text: e.d.text ?? "Text" }, 12);
+  if (block) {
+    const align = resolveTextAlign(e.d);
+    const origin = alignedBlockOrigin({ x: b.x, y: b.y, width: 0, height: 0 }, block, align);
+    drawTextBlock(scope, origin, block, e.d, align.h);
+  }
   if (showHandles(e)) drawHandle(scope, b, e.d.color);
 }
 
@@ -961,7 +1027,38 @@ function renderPriceLabel(
 ): void {
   if (e.x1 === null || e.y1 === null) return;
   const at = toBitmap(scope, e.x1, e.y1);
-  drawLabelBox(scope, at.x, at.y - 10 * scope.verticalPixelRatio, [info.priceFormat(e.d.price)], e.d.color);
+  const ctx = scope.context;
+  const hpr = scope.horizontalPixelRatio;
+  const vpr = scope.verticalPixelRatio;
+  const size = (e.d.fontSize ?? 11) * vpr;
+  const label = e.d.text?.trim() ? e.d.text : info.priceFormat(e.d.price);
+  ctx.save();
+  ctx.font = textFont(e.d, size);
+  const textW = ctx.measureText(label).width;
+  const padX = 6 * hpr;
+  const padY = 3 * vpr;
+  const width = textW + padX * 2;
+  const height = size * 1.3 + padY * 2;
+  const align = resolveTextAlign(e.d);
+  const origin = alignedBlockOrigin(
+    { x: at.x, y: at.y, width: 0, height: 0 },
+    { width, height },
+    align,
+  );
+  const bx = Math.min(Math.max(origin.x, 0), Math.max(0, scope.bitmapSize.width - width));
+  const by = Math.min(Math.max(origin.y, 0), Math.max(0, scope.bitmapSize.height - height));
+  ctx.fillStyle = e.d.textBg ? (e.d.textBgColor ?? "#1e222d") : "rgba(20, 24, 35, 0.92)";
+  ctx.beginPath();
+  ctx.roundRect(bx, by, width, height, 4 * hpr);
+  ctx.fill();
+  ctx.strokeStyle = e.d.textBorder ? (e.d.textBorderColor ?? lineColor(e.d)) : lineColor(e.d);
+  ctx.lineWidth = Math.max(1, (e.d.width ?? 1) * vpr);
+  applyDash(scope, dashFor(e.d.lineStyle));
+  ctx.stroke();
+  ctx.fillStyle = textColorOf(e.d);
+  ctx.textBaseline = "middle";
+  ctx.fillText(label, bx + padX, by + height / 2);
+  ctx.restore();
   if (showHandles(e)) drawHandle(scope, at, e.d.color);
 }
 
@@ -987,6 +1084,8 @@ function renderRange(
     lines = [days >= 1 ? `${days.toFixed(days >= 10 ? 0 : 1)} days` : `${(secs / 3600).toFixed(1)} hours`];
   }
   const at = toBitmap(scope, Math.min(e.x1, e.x2), Math.min(e.y1, e.y2));
+  const corner = toBitmap(scope, Math.max(e.x1, e.x2), Math.max(e.y1, e.y2));
+  drawBoxLabel(scope, { x: at.x, y: at.y, width: corner.x - at.x, height: corner.y - at.y }, d);
   drawLabelBox(scope, at.x, at.y - 22 * scope.verticalPixelRatio, lines, d.color);
 }
 
@@ -1009,7 +1108,17 @@ function renderInfoLine(
   if (e.x1 === null || e.y1 === null || e.x2 === null || e.y2 === null) return;
   const a = toBitmap(scope, e.x1, e.y1);
   const b = toBitmap(scope, e.x2, e.y2);
-  strokeLine(scope, a, b, lineColor(e.d), e.d.width ?? LINE_WIDTH, dashFor(e.d.lineStyle));
+  const seg = e.seg ?? { x1: e.x1, y1: e.y1, x2: e.x2, y2: e.y2 };
+  strokeLine(
+    scope,
+    toBitmap(scope, seg.x1, seg.y1),
+    toBitmap(scope, seg.x2, seg.y2),
+    lineColor(e.d),
+    e.d.width ?? LINE_WIDTH,
+    dashFor(e.d.lineStyle),
+  );
+  drawSegmentLabel(scope, a, b, e.d);
+  drawMidpointIfEnabled(scope, e, a, b, lineColor(e.d));
   const d = e.d;
   let lines: string[];
   if (d.type === "trend-angle") {
@@ -1039,20 +1148,25 @@ function renderFlatChannel(scope: BitmapCoordinatesRenderingScope, e: ResolvedEn
   const b = toBitmap(scope, e.x2, e.y2);
   const c = toBitmap(scope, e.x1, e.y3);
   const dpt = toBitmap(scope, e.x2, e.y3);
-  const ctx = scope.context;
-  ctx.save();
-  ctx.fillStyle = hexToRgba(e.d.fillColor ?? e.d.color, e.d.fillOpacity ?? 0.1);
-  ctx.beginPath();
-  ctx.moveTo(a.x, a.y);
-  ctx.lineTo(b.x, b.y);
-  ctx.lineTo(dpt.x, dpt.y);
-  ctx.lineTo(c.x, c.y);
-  ctx.closePath();
-  ctx.fill();
-  ctx.restore();
   const dash = dashFor(e.d.lineStyle);
-  strokeLine(scope, a, b, lineColor(e.d), e.d.width ?? LINE_WIDTH, dash);
-  strokeLine(scope, c, dpt, lineColor(e.d), e.d.width ?? LINE_WIDTH, dash);
+  const [ea, eb] = extendBitmapSegment(a, b, e.d, scope.bitmapSize.width);
+  const ec = { x: ea.x, y: c.y };
+  const ed = { x: eb.x, y: dpt.y };
+  const ctx2 = scope.context;
+  ctx2.save();
+  ctx2.fillStyle = hexToRgba(e.d.fillColor ?? e.d.color, e.d.fillOpacity ?? 0.1);
+  ctx2.beginPath();
+  ctx2.moveTo(ea.x, ea.y);
+  ctx2.lineTo(eb.x, eb.y);
+  ctx2.lineTo(ed.x, ed.y);
+  ctx2.lineTo(ec.x, ec.y);
+  ctx2.closePath();
+  ctx2.fill();
+  ctx2.restore();
+  strokeLine(scope, ea, eb, lineColor(e.d), e.d.width ?? LINE_WIDTH, dash);
+  strokeLine(scope, ec, ed, lineColor(e.d), e.d.width ?? LINE_WIDTH, dash);
+  drawMidpointIfEnabled(scope, e, a, b, lineColor(e.d));
+  drawStatsIfEnabled(scope, e, a, b);
   drawBoxLabel(
     scope,
     {
@@ -1086,6 +1200,7 @@ function renderArc(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntry): vo
   ctx.quadraticCurveTo(c.x, c.y, b.x, b.y);
   ctx.stroke();
   ctx.restore();
+  drawSegmentLabel(scope, a, b, e.d);
   if (showHandles(e)) {
     drawHandle(scope, a, e.d.color);
     drawHandle(scope, b, e.d.color);
@@ -1100,7 +1215,10 @@ function renderPitchfork(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntr
   const midY = (e.y2 + e.y3) / 2;
   const dx = e.x2 - e.x1;
   const dy = midY - e.y1;
-  const ext = dx !== 0 ? Math.max(0, (scope.bitmapSize.width / scope.horizontalPixelRatio - e.x2) / dx) : 0;
+  const ext =
+    e.d.extendRight === false || dx === 0
+      ? 0
+      : Math.max(0, (scope.bitmapSize.width / scope.horizontalPixelRatio - e.x2) / dx);
   const dash = dashFor(e.d.lineStyle);
   const line = (x: number, y: number) =>
     strokeLine(
@@ -1115,6 +1233,7 @@ function renderPitchfork(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntr
   line(e.x1, e.y2);
   line(e.x1, e.y3);
   strokeLine(scope, toBitmap(scope, e.x1, e.y2), toBitmap(scope, e.x1, e.y3), lineColor(e.d), e.d.width ?? LINE_WIDTH, dash);
+  drawSegmentLabel(scope, toBitmap(scope, e.x1, e.y1), toBitmap(scope, e.x2, midY), e.d);
   if (showHandles(e)) {
     drawHandle(scope, toBitmap(scope, e.x1, e.y1), e.d.color);
     drawHandle(scope, toBitmap(scope, e.x1, e.y2), e.d.color);
@@ -1143,13 +1262,16 @@ function renderRectangle(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntr
   const b = toBitmap(scope, e.x2, e.y2);
   const ctx = scope.context;
   const stroke = lineColor(e.d);
+  const left = Math.min(a.x, b.x);
+  const right =
+    e.d.type === "rectangle" && e.d.extendRight ? scope.bitmapSize.width : Math.max(a.x, b.x);
   ctx.save();
   ctx.fillStyle = hexToRgba(e.d.fillColor ?? e.d.color, e.d.fillOpacity ?? RECT_FILL_ALPHA);
-  ctx.fillRect(Math.min(a.x, b.x), Math.min(a.y, b.y), Math.abs(b.x - a.x), Math.abs(b.y - a.y));
+  ctx.fillRect(left, Math.min(a.y, b.y), right - left, Math.abs(b.y - a.y));
   ctx.strokeStyle = stroke;
   ctx.lineWidth = (e.d.width ?? LINE_WIDTH) * scope.verticalPixelRatio;
   applyDash(scope, dashFor(e.d.lineStyle));
-  ctx.strokeRect(Math.min(a.x, b.x), Math.min(a.y, b.y), Math.abs(b.x - a.x), Math.abs(b.y - a.y));
+  ctx.strokeRect(left, Math.min(a.y, b.y), right - left, Math.abs(b.y - a.y));
   ctx.restore();
   drawBoxLabel(
     scope,
@@ -1189,17 +1311,29 @@ function renderFibonacci(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntr
   if (e.x1 === null || e.x2 === null || !e.fibLevels || e.fibLevels.length === 0) return;
   const xA = Math.round(Math.min(e.x1, e.x2) * scope.horizontalPixelRatio);
   const xB = Math.round(Math.max(e.x1, e.x2) * scope.horizontalPixelRatio);
-  renderFibBands(scope, e.fibLevels, xA, xB);
-  for (const lvl of e.fibLevels) renderFibLevel(scope, lvl, xA, xB);
+  renderFibBands(scope, e, xA, xB);
+  for (const lvl of e.fibLevels) renderFibLevel(scope, e, lvl, xA, xB);
   renderFibConnector(scope, e);
+  const ys = e.fibLevels
+    .map((l) => l.y)
+    .filter((y): y is number => y !== null)
+    .map((y) => y * scope.verticalPixelRatio);
+  if (ys.length > 0) {
+    drawBoxLabel(
+      scope,
+      { x: xA, y: Math.min(...ys), width: xB - xA, height: Math.max(...ys) - Math.min(...ys) },
+      e.d,
+    );
+  }
 }
 
 function renderFibBands(
   scope: BitmapCoordinatesRenderingScope,
-  levels: ResolvedFibLevel[],
+  e: ResolvedEntry,
   xA: number,
   xB: number,
 ): void {
+  const levels = e.fibLevels!;
   const ctx = scope.context;
   for (let i = 0; i < levels.length - 1; i++) {
     const top = levels[i]!;
@@ -1207,20 +1341,29 @@ function renderFibBands(
     if (top.y === null || bottom.y === null) continue;
     const yA = Math.round(top.y * scope.verticalPixelRatio);
     const yB = Math.round(bottom.y * scope.verticalPixelRatio);
-    ctx.fillStyle = hexToRgba(bottom.color, FIB_BAND_ALPHA);
+    ctx.fillStyle = hexToRgba(bottom.color, e.d.fillOpacity ?? FIB_BAND_ALPHA);
     ctx.fillRect(xA, Math.min(yA, yB), xB - xA, Math.abs(yB - yA));
   }
 }
 
 function renderFibLevel(
   scope: BitmapCoordinatesRenderingScope,
+  e: ResolvedEntry,
   lvl: ResolvedFibLevel,
   xA: number,
   xB: number,
 ): void {
   if (lvl.y === null) return;
   const y = Math.round(lvl.y * scope.verticalPixelRatio);
-  strokeLine(scope, { x: xA, y }, { x: xB, y }, lvl.color, 1);
+  const op = (e.d.opacity ?? 100) / 100;
+  strokeLine(
+    scope,
+    { x: xA, y },
+    { x: xB, y },
+    op < 1 ? hexToRgba(lvl.color, op) : lvl.color,
+    e.d.width ?? 1,
+    dashFor(e.d.lineStyle),
+  );
   const ctx = scope.context;
   ctx.save();
   ctx.font = `${Math.round(10 * scope.verticalPixelRatio)}px monospace`;
@@ -1237,7 +1380,7 @@ function renderFibConnector(scope: BitmapCoordinatesRenderingScope, e: ResolvedE
   if (e.x1 === null || e.y1 === null || e.x2 === null || e.y2 === null) return;
   const a = toBitmap(scope, e.x1, e.y1);
   const b = toBitmap(scope, e.x2, e.y2);
-  strokeLine(scope, a, b, e.d.color, 1, [4, 4]);
+  strokeLine(scope, a, b, lineColor(e.d), 1, [4, 4]);
   if (showHandles(e)) {
     drawHandle(scope, a, e.d.color);
     drawHandle(scope, b, e.d.color);

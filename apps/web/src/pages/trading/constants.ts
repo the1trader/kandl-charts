@@ -234,6 +234,8 @@ export interface DrawingLine {
   arrowEnd?: boolean;
   /** Text content + size for text/callout drawings and attachable labels. */
   text?: string;
+  /** Label text colour; undefined = follow the line `color` (legacy drawings). */
+  textColor?: string;
   fontSize?: number;
   /** Bold / italic styling for text drawings. */
   bold?: boolean;
@@ -304,8 +306,17 @@ export interface DrawingLine {
   opacity?: number;
   /** Show midpoint handle on trendlines (default false). */
   showMidpoint?: boolean;
-  /** Show price labels at anchor points (default false). */
+  /**
+   * Show price labels on the price axis. Horizontal / horizontal-ray
+   * default ON (undefined = shown, false hides); every other tool
+   * defaults OFF and shows its anchor prices when true.
+   */
   showPriceLabels?: boolean;
+  /**
+   * Show the date/time label on the time axis (vertical / cross-line).
+   * Undefined = shown (TradingView default); false hides it.
+   */
+  showDateLabel?: boolean;
   /** Show price/bars/angle stats readout on trendlines (default false = Hidden). */
   showStats?: boolean;
   /** Position of stats readout along trendline. */

@@ -7,7 +7,8 @@ import type {
 import type { DrawingLine } from "../../../pages/trading/constants";
 import { PluginBase } from "../plugin-base";
 import { renderEntry } from "./renderers";
-import { makeResolveCtx, resolveEntry } from "./resolve";
+import { makeResolveCtx, resolveEntry, timeToX } from "./resolve";
+import { axisDateLabels, axisPriceLabels } from "./settings-model";
 import type { DrawCtxInfo, EntryState, ResolvedEntry } from "./types";
 
 export interface MarqueeRect {
@@ -124,21 +125,67 @@ class PriceAxisLabelView implements ISeriesPrimitiveAxisView {
   }
 }
 
-// Horizontal lines always label their price on the axis; other drawings show
-// their anchor prices only while selected (TradingView behavior).
+// Price-axis labels per the settings model: horizontal lines label by
+// default (toggle can hide), other tools label anchors when Price labels
+// is on or while selected. This is the consumer behind the toggle —
+// previously the checkbox existed with no renderer behind it.
 function appendAxisViews(
   views: PriceAxisLabelView[],
   d: DrawingLine,
   selectedIds: ReadonlySet<string>,
   source: DrawingsPrimitive,
 ): void {
-  if (d.type === "horizontal" || d.type === "horizontal-ray") {
-    views.push(new PriceAxisLabelView(source, d.price, d.color));
-    return;
+  for (const price of axisPriceLabels(d, selectedIds.has(d.id))) {
+    views.push(new PriceAxisLabelView(source, price, d.color));
   }
-  if (!selectedIds.has(d.id)) return;
-  if (Number.isFinite(d.price)) views.push(new PriceAxisLabelView(source, d.price, d.color));
-  if (d.price2 != null) views.push(new PriceAxisLabelView(source, d.price2, d.color));
+}
+
+/** Date/time label on the time axis for vertical / cross-line drawings. */
+class TimeAxisLabelView implements ISeriesPrimitiveAxisView {
+  private readonly _source: DrawingsPrimitive;
+  private readonly _time: number;
+  private readonly _color: string;
+  private _x: number | null = null;
+
+  constructor(source: DrawingsPrimitive, time: number, color: string) {
+    this._source = source;
+    this._time = time;
+    this._color = color;
+  }
+
+  update(): void {
+    this._x = this._source.timeCoordinate(this._time);
+  }
+
+  coordinate(): number {
+    return this._x ?? -1;
+  }
+
+  visible(): boolean {
+    return this._x !== null;
+  }
+
+  tickVisible(): boolean {
+    return true;
+  }
+
+  text(): string {
+    return new Date(this._time * 1000).toLocaleString(undefined, {
+      day: "2-digit",
+      month: "short",
+      hour: "2-digit",
+      minute: "2-digit",
+      hour12: false,
+    });
+  }
+
+  textColor(): string {
+    return "#ffffff";
+  }
+
+  backColor(): string {
+    return this._color;
+  }
 }
 
 /**
@@ -157,6 +204,7 @@ export class DrawingsPrimitive extends PluginBase {
   private _contractSize = 0;
   private readonly _paneViews = [new DrawingsPaneView(this)];
   private _axisViews: PriceAxisLabelView[] = [];
+  private _timeAxisViews: TimeAxisLabelView[] = [];
 
   setDrawings(drawings: DrawingLine[]): void {
     this._drawings = drawings;
@@ -223,6 +271,16 @@ export class DrawingsPrimitive extends PluginBase {
   updateAllViews(): void {
     for (const v of this._paneViews) v.update();
     for (const v of this._axisViews) v.update();
+    for (const v of this._timeAxisViews) v.update();
+  }
+
+  /** X coordinate for an anchor time, with off-grid extrapolation. */
+  timeCoordinate(time: number): number | null {
+    try {
+      return timeToX(makeResolveCtx(this.chart, this.series, this._intervalSec), time);
+    } catch {
+      return null;
+    }
   }
 
   paneViews(): readonly ISeriesPrimitivePaneView[] {
@@ -231,6 +289,10 @@ export class DrawingsPrimitive extends PluginBase {
 
   priceAxisViews(): readonly ISeriesPrimitiveAxisView[] {
     return this._axisViews;
+  }
+
+  timeAxisViews(): readonly ISeriesPrimitiveAxisView[] {
+    return this._timeAxisViews;
   }
 
   resolveEntries(): ResolvedEntry[] {
@@ -248,7 +310,14 @@ export class DrawingsPrimitive extends PluginBase {
 
   private _rebuildAxisViews(): void {
     const views: PriceAxisLabelView[] = [];
-    for (const d of this._drawings) appendAxisViews(views, d, this._selectedIds, this);
+    const timeViews: TimeAxisLabelView[] = [];
+    for (const d of this._drawings) {
+      appendAxisViews(views, d, this._selectedIds, this);
+      for (const time of axisDateLabels(d)) {
+        timeViews.push(new TimeAxisLabelView(this, time, d.color));
+      }
+    }
     this._axisViews = views;
+    this._timeAxisViews = timeViews;
   }
 }
