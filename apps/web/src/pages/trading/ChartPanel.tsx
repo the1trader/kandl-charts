@@ -2277,7 +2277,10 @@ export function ChartPanel({
 
     const chart = createChart(containerRef.current, {
       layout: {
-        attributionLogo: true,
+        // Licence: attribution via the small TradingView link beside the
+        // Kandl badge below (NOTICE allows link instead of the logo, which
+        // rendered oversized and crushed our own branding on phone).
+        attributionLogo: false,
         background: { type: ColorType.Solid, color: initColors.background },
         textColor: initColors.text,
         fontFamily: "-apple-system, BlinkMacSystemFont, 'Trebuchet MS', Roboto, Ubuntu, sans-serif",
@@ -2706,7 +2709,10 @@ export function ChartPanel({
 
     chartRef.current?.applyOptions({
       layout: {
-        attributionLogo: true,
+        // Licence: attribution via the small TradingView link beside the
+        // Kandl badge below (NOTICE allows link instead of the logo, which
+        // rendered oversized and crushed our own branding on phone).
+        attributionLogo: false,
         background: bgOpt,
         textColor: colors.text,
         fontSize: chartPrefs.scaleFontSize,
@@ -3348,9 +3354,22 @@ export function ChartPanel({
         }}
       />
 
-      {/* Custom Kandl emblem in bottom-left (replaces TradingView canvas watermark) */}
-      <div className="absolute bottom-7 left-3 z-10 pointer-events-none">
+      {/* Kandl branding bottom-left + licence-required TradingView link */}
+      <div className="absolute bottom-8 left-3 z-10 flex items-baseline gap-1.5">
         <KandlCanvasBadge isDark={isDark} />
+        <a
+          href="https://www.tradingview.com/"
+          target="_blank"
+          rel="noreferrer"
+          title="Charting library by TradingView"
+          className={
+            isDark
+              ? "pointer-events-auto text-[9px] text-white/35 hover:text-white/60"
+              : "pointer-events-auto text-[9px] text-slate-900/35 hover:text-slate-900/60"
+          }
+        >
+          Charting by TradingView
+        </a>
       </div>
 
       {/* TradingView-style bottom-right quick scale bar (Log / % / Auto / Live) */}
