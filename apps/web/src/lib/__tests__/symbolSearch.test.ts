@@ -29,6 +29,24 @@ describe("symbolSearch", () => {
     expect(matchesPairSearch(PAIRS[0]!, "bitcoin")).toBe(false);
   });
 
+  it("matches futures-ticker aliases for indices and commodities", () => {
+    const item = (name: string) => ({ name, displayName: name, category: "INDICES", subscribed: true });
+    expect(matchesPairSearch(item("USTECH100"), "nq")).toBe(true);
+    expect(matchesPairSearch(item("US500"), "es")).toBe(true);
+    expect(matchesPairSearch(item("US30"), "ym")).toBe(true);
+    expect(matchesPairSearch(item("XTIUSD"), "cl")).toBe(true);
+    expect(matchesPairSearch(item("GER40"), "dax")).toBe(true);
+    expect(matchesPairSearch(item("UK100"), "ftse")).toBe(true);
+    expect(matchesPairSearch(item("JP225"), "nikkei")).toBe(true);
+    expect(matchesPairSearch(item("US2000"), "rty")).toBe(true);
+    expect(matchesPairSearch(item("XBRUSD"), "brent")).toBe(true);
+    expect(matchesPairSearch(item("XNGUSD"), "natgas")).toBe(true);
+    expect(matchesPairSearch(item("XCUUSD"), "copper")).toBe(true);
+    expect(matchesPairSearch(item("AUS200"), "asx")).toBe(true);
+    expect(matchesPairSearch(item("FRA40"), "cac")).toBe(true);
+    expect(matchesPairSearch(item("EU50"), "stoxx")).toBe(true);
+  });
+
   it("ranks exact ticker matches and subscribed pairs ahead of looser matches", () => {
     const query = "usd";
     const sorted = PAIRS.filter((p) => matchesPairSearch(p, query)).sort(

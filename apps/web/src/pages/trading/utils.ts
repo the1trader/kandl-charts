@@ -36,12 +36,15 @@ function _symbolNameDecimals(symbolName?: string): number {
   }
   if (
     /^(BTC|ETH|SOL|BNB|LTC|AVAX|LINK|BCH|AAVE|TAO|MKR)/.test(n) ||
-    /^(US30|US500|US100|USTEC|USTECH100|SPX|NAS|DAX|GER|DE40|UK100|FRA40|FRANCE40|EU50|XTI|XBR|USOIL|UKOIL|WTI)/.test(n)
+    /^(US30|US500|US100|USTEC|USTECH100|US2000|SPX|NAS|DAX|GER|DE40|UK100|FRA40|FRANCE40|EU50|XTI|XBR|USOIL|UKOIL|WTI)/.test(n)
   ) {
     return 2;
   }
   if (/^(JP225|JAPAN225|HK50|HONGKONG50|AUS200|AUSTRALIA200)/.test(n)) {
     return 1;
+  }
+  if (/^(XNG|XCU)/.test(n)) {
+    return 3;
   }
   if (/^(DOGE|TRX)/.test(n)) {
     return 5;
@@ -57,7 +60,7 @@ function _symbolNameDecimals(symbolName?: string): number {
 export function usesPipSpread(symbolName?: string): boolean {
   if (!symbolName) return true;
   const n = symbolName.toUpperCase();
-  return !/(BTC|ETH|SOL|XRP|DOGE|US30|US500|SPX|NAS|DAX|GER|UK100|JP225)/.test(n);
+  return !/(BTC|ETH|SOL|XRP|DOGE|US30|US500|US2000|SPX|NAS|DAX|GER|UK100|JP225|AUS200|FRA40|EU50|XTI|XBR|XNG|XCU)/.test(n);
 }
 
 /** Format spread in standard trader pips (e.g. 0.020 on 3-digit XAUUSD = "2.0", 0.00012 on 5-digit EURUSD = "1.2").
