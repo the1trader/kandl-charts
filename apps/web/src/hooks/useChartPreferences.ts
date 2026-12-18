@@ -2,7 +2,12 @@ import { useEffect, useState } from "react";
 import type { MagnetMode } from "../pages/trading/constants.ts";
 import { useAuthStore } from "../services/store.tsx";
 import { readTraderPrefs as readLegacyTraderPrefs } from "./useTraderPreferences.ts";
-import { markSyncDirty, readScoped, writeScoped } from "../sync/userSync.ts";
+import {
+  activeLayoutScopeId,
+  markSyncDirty,
+  readSectionScoped,
+  writeSectionScoped,
+} from "../sync/userSync.ts";
 
 export type ChartStyle =
   | "candles"
@@ -612,8 +617,11 @@ function parseTraderPrefs(raw: string | null): TraderPrefs {
 }
 
 function readTraderPrefs(): TraderPrefs {
-  const scoped = parseTraderPrefs(readScoped(CHART_PREFS_STORAGE_BASE));
+  const scoped = parseTraderPrefs(readSectionScoped(CHART_PREFS_STORAGE_BASE));
   if (Object.keys(scoped).length > 0) return scoped;
+  // Layout open: an empty section means defaults for THIS layout — the
+  // legacy per-trader blob must not leak into it.
+  if (activeLayoutScopeId() != null) return scoped;
   // Pre-sync data may live under the legacy per-trader key; keep reading it
   // until the first synced write lands in the scoped key.
   return readLegacyTraderPrefs(useAuthStore.getState().user?.id);
@@ -637,7 +645,7 @@ export function applyChartPrefsSyncValue(value: string): void {
   for (const [key, v] of Object.entries(parsed)) {
     if (typeof v === "string") clean[key] = v;
   }
-  writeScoped(CHART_PREFS_STORAGE_BASE, JSON.stringify(clean));
+  writeSectionScoped(CHART_PREFS_STORAGE_BASE, JSON.stringify(clean));
   dispatchChartPrefsUpdated();
 }
 
@@ -759,7 +767,7 @@ export function updateChartPreferences(patch: Partial<ChartPreferences>): Trader
     next.showGrid = JSON.stringify(vert || horz);
   }
 
-  writeScoped(CHART_PREFS_STORAGE_BASE, JSON.stringify(next));
+  writeSectionScoped(CHART_PREFS_STORAGE_BASE, JSON.stringify(next));
   markSyncDirty("prefs:chart");
   dispatchChartPrefsUpdated();
   return next;

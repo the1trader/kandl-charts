@@ -63,6 +63,8 @@ import {
 } from "../../adapter/kandl-hub.ts";
 import { getAdapter, hasAdapter } from "../../adapter/registry.ts";
 import { useAuthGate } from "../../auth/index.ts";
+import { authClient } from "../../auth/authClient.ts";
+import { getSessionToken } from "../../auth/authStore.ts";
 import { useTelegramAccount } from "../../hooks/useTelegramAccount.ts";
 import {
   type ChartStyle,
@@ -85,6 +87,7 @@ import {
 import type { Timeframe } from "./intervals.ts";
 import { TimeframeSelector } from "./TimeframePicker.tsx";
 import { ChartTemplatesMenu } from "./ChartTemplatesMenu.tsx";
+import { LayoutMenu } from "./LayoutMenu.tsx";
 import { LayoutPicker } from "./LayoutPicker.tsx";
 import type {
   LayoutKind,
@@ -414,6 +417,14 @@ export function ChartToolbar({
 
   return (
     <div className="flex h-[calc(2.75rem+env(safe-area-inset-top))] pt-[env(safe-area-inset-top)] sm:h-10 sm:pt-0 items-center gap-0.5 px-1.5 sm:px-2 border-b border-border/50 bg-background text-[13px] shrink-0 overflow-x-auto md:overflow-visible flex-nowrap no-scrollbar">
+      {/* Centering spacer (Thomas 2026-12-19): balanced with the spacer
+          before the right cluster so the most-clicked group (symbol,
+          timeframes, replay, layout, templates, indicators) sits toward
+          the centre and mouse travel drops. lg+ only — below that the
+          group stays left and the toolbar scrolls as before; spacers
+          shrink to zero before anything can overlap the right cluster. */}
+      <div aria-hidden data-testid="toolbar-spacer-left" className="hidden lg:block flex-1 min-w-0" />
+
       {/* Symbol Selector — TradingView style */}
       <div ref={symbolMenuRef} className="relative shrink-0">
         <button
@@ -711,6 +722,10 @@ export function ChartToolbar({
         <ReplayHUD accountId={replayAccountId} />
       )}
 
+      {/* Saved layouts (layout IDs): current name + switch menu; renders
+          nothing until layouts are ready, so fallback/anon is unchanged */}
+      <LayoutMenu />
+
       {/* Chart layout templates (save/load/autosave) */}
       {onSetIndicators && onSetPlugins && (
         <div className="hidden md:block">
@@ -831,7 +846,7 @@ export function ChartToolbar({
         )}
       </div>
 
-      <div className="flex-1 hidden md:block" />
+      <div aria-hidden data-testid="toolbar-spacer-right" className="flex-1 min-w-0 hidden md:block" />
 
       {/* Right Utility Cluster — TradingView / FreeChart action bar */}
       <div className="flex items-center gap-0.5 shrink-0">
@@ -946,7 +961,7 @@ export function ChartToolbar({
 
         <div className="hidden md:block h-4 border-l border-border mx-0.5" />
 
-        <AccountCluster />
+        <AccountCluster onOpenTelegramAlerts={onOpenTelegramAlerts} />
 
         <button
           type="button"
@@ -970,28 +985,137 @@ export function ChartToolbar({
   );
 }
 
-/** Anonymous: Log in / Sign up. Signed in: name + log out. Owner: nothing. */
-function AccountCluster() {
+/**
+ * Anonymous: Log in / Sign up. Signed in: profile name stays in the
+ * toolbar; everything account-related (profile settings, club invites
+ * for admins, Telegram, log out) lives under that name in a quiet
+ * dropdown — no standalone Log out in the toolbar (Thomas 2026-12-19).
+ */
+function AccountCluster({
+  onOpenTelegramAlerts,
+}: {
+  onOpenTelegramAlerts?: () => void;
+}) {
   const { status, user, openAuth, logout } = useAuthGate();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [isAdmin, setIsAdmin] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  // Club invites / admin stats exist only for admins (ProfileDialog
+  // section); learn that lazily on first open, same check the dialog does.
+  useEffect(() => {
+    if (!menuOpen || status !== "authenticated") return;
+    let cancelled = false;
+    authClient
+      .me(getSessionToken() || undefined)
+      .then((me) => {
+        if (!cancelled) setIsAdmin(Boolean(me.isAdmin));
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [menuOpen, status]);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [menuOpen]);
+
   if (status === "owner" || status === "unknown") return null;
   if (status === "authenticated" && user) {
+    const displayName = user.name || (user.username ? `@${user.username}` : user.email);
+    const itemClass =
+      "flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] text-foreground transition-colors hover:bg-secondary";
     return (
-      <div className="flex items-center gap-1">
+      <div ref={menuRef} className="relative shrink-0">
         <button
           type="button"
-          onClick={() => window.dispatchEvent(new CustomEvent("kandl:open-profile"))}
-          className="hidden max-w-[140px] truncate rounded-md px-1.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-secondary xl:inline"
-          title={`${user.email} — open profile`}
+          onClick={() => setMenuOpen((v) => !v)}
+          aria-haspopup="menu"
+          aria-expanded={menuOpen}
+          title={`${user.email} — account menu`}
+          className="inline-flex max-w-[104px] items-center gap-0.5 truncate rounded-md px-1.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-secondary sm:max-w-[140px]"
         >
-          {user.username ? `@${user.username}` : user.name || user.email}
+          <span className="truncate">{displayName}</span>
+          <ChevronDown className="h-3 w-3 shrink-0 text-muted-foreground" />
         </button>
-        <button
-          type="button"
-          onClick={() => void logout()}
-          className="rounded-md px-1.5 py-1 text-xs text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground"
-        >
-          Log out
-        </button>
+        {menuOpen && (
+          <div
+            role="menu"
+            aria-label="Account"
+            className="absolute right-0 top-full z-50 mt-1 w-60 max-w-[calc(100vw-16px)] rounded-lg border border-border bg-card/95 py-1 shadow-2xl backdrop-blur-xl"
+          >
+            <div className="border-b border-border px-3 pb-2 pt-1.5">
+              <div className="truncate text-[13px] font-medium text-foreground">
+                {displayName}
+              </div>
+              <div className="truncate text-xs text-muted-foreground">{user.email}</div>
+            </div>
+            <button
+              type="button"
+              role="menuitem"
+              className={itemClass}
+              onClick={() => {
+                setMenuOpen(false);
+                window.dispatchEvent(new CustomEvent("kandl:open-profile"));
+              }}
+            >
+              Profile settings
+            </button>
+            {isAdmin && (
+              <button
+                type="button"
+                role="menuitem"
+                className={itemClass}
+                onClick={() => {
+                  setMenuOpen(false);
+                  window.dispatchEvent(new CustomEvent("kandl:open-profile"));
+                }}
+              >
+                Club invites &amp; stats
+              </button>
+            )}
+            {onOpenTelegramAlerts && (
+              <button
+                type="button"
+                role="menuitem"
+                className={itemClass}
+                onClick={() => {
+                  setMenuOpen(false);
+                  onOpenTelegramAlerts();
+                }}
+              >
+                Telegram alerts
+              </button>
+            )}
+            <div className="my-1 border-t border-border" />
+            <button
+              type="button"
+              role="menuitem"
+              className={itemClass}
+              onClick={() => {
+                setMenuOpen(false);
+                void logout();
+              }}
+            >
+              Log out
+            </button>
+          </div>
+        )}
       </div>
     );
   }

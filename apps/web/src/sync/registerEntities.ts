@@ -42,6 +42,11 @@ import { registerSyncEntity } from "./userSync.ts";
  * - `layout:multi` — split-screen layout, panes, sync prefs.
  * - `prefs:timeframes` — favorite toolbar intervals.
  * - `chart_templates` — saved chart templates (tier-limited, hub-enforced).
+ *
+ * `prefs:chart`, `layout:multi` and `indicators:active` stay registered
+ * for migration + fallback: once a layout is open (layouts/ store,
+ * status "ready") userSync routes their dirty marks to the layout
+ * document and bootstrap skips them — no dual-write.
  */
 let registered = false;
 

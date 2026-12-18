@@ -48,7 +48,12 @@ export interface HubPlanResponse {
     maxBuiltInIndicators: number | null;
     maxCustomIndicators: number | null;
     maxTotalIndicators: number | null;
-    maxLayoutSyncs: number;
+    /** Template quota. Optional: old hubs send only maxLayoutSyncs. */
+    maxTemplates?: number;
+    /** Layout quota (free 2 / pro 5 / premium 7). Absent on old hubs. */
+    maxLayouts?: number;
+    /** @deprecated Old hub name for maxTemplates; read as alias. */
+    maxLayoutSyncs?: number;
     replayMaxBars: number;
     unlimitedDrawings: true;
   };

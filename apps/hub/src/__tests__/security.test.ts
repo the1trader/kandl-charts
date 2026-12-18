@@ -361,6 +361,13 @@ describe("split rate-limit buckets (2026-12-18 lockout regression)", () => {
     expect(apiRateBucketFor("PATCH", "/api/auth/profile")).toBe("write");
     expect(apiRateBucketFor("PUT", "/api/storage/prefs:chart")).toBe("storage-write");
     expect(apiRateBucketFor("GET", "/api/storage/prefs:chart")).toBe("read");
+    // Layout autosaves join the storage-sync bucket; layout reads stay reads.
+    expect(apiRateBucketFor("GET", "/api/layouts")).toBe("read");
+    expect(apiRateBucketFor("GET", "/api/layouts/AbC123xYz9")).toBe("read");
+    expect(apiRateBucketFor("POST", "/api/layouts")).toBe("storage-write");
+    expect(apiRateBucketFor("PUT", "/api/layouts/AbC123xYz9")).toBe("storage-write");
+    expect(apiRateBucketFor("PATCH", "/api/layouts/AbC123xYz9")).toBe("storage-write");
+    expect(apiRateBucketFor("DELETE", "/api/layouts/AbC123xYz9")).toBe("storage-write");
   });
 
   it("extractClientIp prefers CF-Connecting-IP over the Fly edge IP and rejects garbage", () => {

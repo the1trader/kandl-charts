@@ -66,7 +66,7 @@ import {
   TelegramBotService,
   type BroadcastTargetTier,
 } from "./services/telegramBot.ts";
-import type { SqliteStore } from "./store/sqliteStore.ts";
+import type { LayoutMeta, SqliteStore } from "./store/sqliteStore.ts";
 
 const MIME_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -489,6 +489,8 @@ export function createHubServer(deps: HubServerDeps) {
     const isPrivateApi =
       pathname.startsWith("/api/auth/") ||
       pathname.startsWith("/api/storage/") ||
+      pathname === "/api/layouts" ||
+      pathname.startsWith("/api/layouts/") ||
       pathname.startsWith("/api/alerts") ||
       pathname.startsWith("/api/telegram/") ||
       pathname.startsWith("/api/admin/") ||
@@ -508,7 +510,7 @@ export function createHubServer(deps: HubServerDeps) {
     res.setHeader("Access-Control-Allow-Methods", "GET,PUT,POST,PATCH,DELETE,OPTIONS");
     res.setHeader(
       "Access-Control-Allow-Headers",
-      "Content-Type,Authorization,X-Kandl-User,X-Bridge-Token,X-Admin-Token",
+      "Content-Type,Authorization,X-Kandl-User,X-Bridge-Token,X-Admin-Token,If-Match",
     );
     if (req.method === "OPTIONS") {
       res.writeHead(204);
@@ -1292,7 +1294,10 @@ export function createHubServer(deps: HubServerDeps) {
           userId,
           tier,
           isAdmin: isAdminIdentity(identity),
-          limits,
+          // maxLayoutSyncs alias (= maxTemplates) for one release: shipped
+          // web reads that key for the template quota; new web reads
+          // maxTemplates + maxLayouts. Drop the alias once old web is gone.
+          limits: { ...limits, maxLayoutSyncs: limits.maxTemplates },
           usage: {
             alertsToday,
             activeAlerts,
@@ -1418,6 +1423,218 @@ export function createHubServer(deps: HubServerDeps) {
           sendJsonTracked(res, 200, { ok: true });
           return;
         }
+      }
+
+      // Saved layouts (workspace documents addressed by /chart/<id>).
+      // Owner-only in Phase 1: an unknown id and another user's id return
+      // the identical 404 so existence never leaks. Writes draw from the
+      // storage-sync rate bucket (apiRateBucketFor), reads from reads.
+      // Limits come from getAlertLimitsForUser so they always match the
+      // /api/plan payload web renders (owner/admin = premium-equivalent).
+      if (pathname === "/api/layouts" || pathname.startsWith("/api/layouts/")) {
+        const notFound = () =>
+          sendJsonTracked(res, 404, { error: "Layout not found" });
+
+        if (pathname === "/api/layouts" && req.method === "GET") {
+          const limits = getAlertLimitsForUser(userId);
+          const layouts = store.listLayouts(userId).map(layoutMetaJson);
+          sendJsonTracked(res, 200, {
+            layouts,
+            limit: limits.maxLayouts,
+            used: layouts.length,
+            tier: limits.tier,
+          });
+          return;
+        }
+
+        if (pathname === "/api/layouts" && req.method === "POST") {
+          const body = await readJsonBody(req, LAYOUT_BODY_MAX_BYTES);
+          if (body.kind === "invalid" || body.kind === "too_large") {
+            sendJsonTracked(res, 400, { error: "Invalid JSON payload", code: "INVALID_JSON" });
+            return;
+          }
+          const input = (body.kind === "ok" ? body.value : {}) as Record<string, unknown>;
+          if (!input || typeof input !== "object" || Array.isArray(input)) {
+            sendJsonTracked(res, 400, { error: "Expected a JSON object" });
+            return;
+          }
+          let name: string | undefined;
+          if (input.name !== undefined) {
+            const verdict = validateLayoutName(input.name);
+            if (!verdict.ok) {
+              sendJsonTracked(res, 400, { error: verdict.error });
+              return;
+            }
+            name = verdict.name;
+          }
+          let stateJson: string | undefined;
+          if (input.state !== undefined) {
+            const verdict = validateLayoutState(input.state);
+            if (!verdict.ok) {
+              sendJsonTracked(res, 400, { error: verdict.error });
+              return;
+            }
+            stateJson = verdict.stateJson;
+          }
+          if (input.fromId !== undefined) {
+            if (typeof input.fromId !== "string" || !input.fromId) {
+              sendJsonTracked(res, 400, { error: "Invalid fromId" });
+              return;
+            }
+            const source = store.getLayout(input.fromId);
+            if (!source || source.ownerId !== userId) {
+              notFound();
+              return;
+            }
+            // Explicit state wins over the duplicate source; the name
+            // defaults to "<source> copy" when not given.
+            stateJson ??= source.stateJson;
+            name ??= `${source.name} copy`.slice(0, LAYOUT_NAME_MAX_CHARS).trimEnd();
+          }
+          const limits = getAlertLimitsForUser(userId);
+          const used = store.countLayouts(userId);
+          if (used >= limits.maxLayouts) {
+            sendJsonTracked(res, 403, {
+              error: `Layout limit reached (${used}/${limits.maxLayouts} on ${limits.label}). Delete a layout or upgrade your plan for more.`,
+              code: "LAYOUT_LIMIT",
+              limit: limits.maxLayouts,
+              used,
+              tier: limits.tier,
+            });
+            return;
+          }
+          const created = store.createLayout({
+            ownerId: userId,
+            name: name ?? "My layout",
+            stateJson: stateJson ?? JSON.stringify(DEFAULT_LAYOUT_STATE),
+          });
+          sendJsonTracked(res, 201, {
+            layout: { ...layoutMetaJson(created), state: JSON.parse(created.stateJson) },
+          });
+          return;
+        }
+
+        const idMatch = /^\/api\/layouts\/([^/]+)$/.exec(pathname);
+        if (idMatch) {
+          let layoutId = "";
+          try {
+            layoutId = decodeURIComponent(idMatch[1]!);
+          } catch {
+            notFound();
+            return;
+          }
+
+          if (req.method === "GET") {
+            const layout = store.getLayout(layoutId);
+            if (!layout || layout.ownerId !== userId) {
+              notFound();
+              return;
+            }
+            const lastOpenedAt = store.touchLayoutOpened(layoutId, userId);
+            let state: unknown;
+            try {
+              state = JSON.parse(layout.stateJson);
+            } catch {
+              sendJsonTracked(res, 500, { error: "Stored layout state is unreadable" });
+              return;
+            }
+            sendJsonTracked(res, 200, {
+              layout: {
+                ...layoutMetaJson(layout),
+                lastOpenedAt: lastOpenedAt ?? layout.lastOpenedAt,
+                state,
+              },
+            });
+            return;
+          }
+
+          if (req.method === "PUT") {
+            const layout = store.getLayout(layoutId);
+            if (!layout || layout.ownerId !== userId) {
+              notFound();
+              return;
+            }
+            const expectedRev = parseIfMatchRev(req.headers["if-match"]);
+            if (expectedRev === null) {
+              sendJsonTracked(res, 400, {
+                error: "Missing or invalid If-Match revision",
+                code: "IF_MATCH_REQUIRED",
+              });
+              return;
+            }
+            const body = await readJsonBody(req, LAYOUT_BODY_MAX_BYTES);
+            if (body.kind !== "ok") {
+              sendJsonTracked(res, 400, { error: "Invalid JSON payload", code: "INVALID_JSON" });
+              return;
+            }
+            const input = body.value as Record<string, unknown>;
+            const verdict = validateLayoutState(
+              input && typeof input === "object" ? input.state : undefined,
+            );
+            if (!verdict.ok) {
+              sendJsonTracked(res, 400, { error: verdict.error });
+              return;
+            }
+            const result = store.updateLayoutState(
+              layoutId,
+              userId,
+              verdict.stateJson,
+              expectedRev,
+            );
+            if (!result.ok) {
+              if (result.reason === "not_found") {
+                notFound();
+                return;
+              }
+              sendJsonTracked(res, 409, {
+                error: "Layout was updated in another tab. Reload the latest copy before saving.",
+                code: "REV_CONFLICT",
+                rev: result.currentRev,
+              });
+              return;
+            }
+            sendJsonTracked(res, 200, { ok: true, rev: result.rev, updatedAt: result.updatedAt });
+            return;
+          }
+
+          if (req.method === "PATCH") {
+            const layout = store.getLayout(layoutId);
+            if (!layout || layout.ownerId !== userId) {
+              notFound();
+              return;
+            }
+            const body = await readJsonBody(req, 16_384);
+            if (body.kind !== "ok") {
+              sendJsonTracked(res, 400, { error: "Invalid JSON payload", code: "INVALID_JSON" });
+              return;
+            }
+            const input = body.value as Record<string, unknown>;
+            const verdict = validateLayoutName(
+              input && typeof input === "object" ? input.name : undefined,
+            );
+            if (!verdict.ok) {
+              sendJsonTracked(res, 400, { error: verdict.error });
+              return;
+            }
+            const renamed = store.renameLayout(layoutId, userId, verdict.name);
+            if (!renamed) {
+              notFound();
+              return;
+            }
+            sendJsonTracked(res, 200, { layout: layoutMetaJson(renamed) });
+            return;
+          }
+
+          if (req.method === "DELETE") {
+            if (!store.deleteLayout(layoutId, userId)) {
+              notFound();
+              return;
+            }
+            sendJsonTracked(res, 200, { ok: true });
+            return;
+          }
+        }
+        // Unsupported method/shape under /api/layouts falls through to 404.
       }
 
       if (pathname === "/api/alerts" && req.method === "GET") {
@@ -1966,6 +2183,110 @@ function sendJson(res: http.ServerResponse, status: number, body: unknown): void
     "Content-Length": String(Buffer.byteLength(serialized, "utf8")),
   });
   res.end(serialized);
+}
+
+/** Layout state document cap (serialized JSON). */
+const LAYOUT_STATE_MAX_BYTES = 512 * 1024;
+/** Request-body cap for layout create/save: state cap + envelope slack. */
+const LAYOUT_BODY_MAX_BYTES = LAYOUT_STATE_MAX_BYTES + 64 * 1024;
+const LAYOUT_NAME_MAX_CHARS = 80;
+const DEFAULT_LAYOUT_STATE = { v: 1, multi: null, prefs: null, indicators: null } as const;
+
+/** Public layout metadata shape (owner id never leaves the hub). */
+function layoutMetaJson(meta: LayoutMeta): {
+  id: string;
+  name: string;
+  rev: number;
+  sharing: boolean;
+  createdAt: number;
+  updatedAt: number;
+  lastOpenedAt: number;
+} {
+  return {
+    id: meta.id,
+    name: meta.name,
+    rev: meta.rev,
+    sharing: meta.sharing,
+    createdAt: meta.createdAt,
+    updatedAt: meta.updatedAt,
+    lastOpenedAt: meta.lastOpenedAt,
+  };
+}
+
+function validateLayoutName(
+  raw: unknown,
+): { ok: true; name: string } | { ok: false; error: string } {
+  if (typeof raw !== "string" || !raw.trim()) {
+    return { ok: false, error: "Layout name must be a non-empty string" };
+  }
+  const name = raw.trim();
+  if (name.length > LAYOUT_NAME_MAX_CHARS) {
+    return { ok: false, error: `Layout name must be at most ${LAYOUT_NAME_MAX_CHARS} characters` };
+  }
+  return { ok: true, name };
+}
+
+/** State must be a versioned JSON object {v:1, ...} within the size cap.
+ *  Returns the canonical serialized form that gets stored. */
+function validateLayoutState(
+  raw: unknown,
+): { ok: true; stateJson: string } | { ok: false; error: string } {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return { ok: false, error: "Layout state must be a JSON object" };
+  }
+  if ((raw as Record<string, unknown>).v !== 1) {
+    return { ok: false, error: "Layout state must have v: 1" };
+  }
+  const stateJson = JSON.stringify(raw);
+  if (Buffer.byteLength(stateJson, "utf8") > LAYOUT_STATE_MAX_BYTES) {
+    return {
+      ok: false,
+      error: `Layout state exceeds ${LAYOUT_STATE_MAX_BYTES / 1024} KB limit`,
+    };
+  }
+  return { ok: true, stateJson };
+}
+
+/** Parse an If-Match revision: bare (`3`) or quoted (`"3"`, `W/"3"`).
+ *  Null = missing/invalid (caller 400s). */
+function parseIfMatchRev(raw: string | string[] | undefined): number | null {
+  if (typeof raw !== "string") return null;
+  const match = /^(?:W\/)?"?([0-9]+)"?$/.exec(raw.trim());
+  if (!match) return null;
+  const rev = Number(match[1]);
+  return Number.isSafeInteger(rev) && rev >= 1 ? rev : null;
+}
+
+type JsonBodyResult =
+  | { kind: "empty" }
+  | { kind: "invalid" }
+  | { kind: "too_large" }
+  | { kind: "ok"; value: unknown };
+
+/** Like readBodyJson but distinguishes empty / invalid / oversized so
+ *  routes can accept an omitted body yet 400 on garbage. Oversized
+ *  bodies are drained-and-discarded (memory stays bounded). */
+async function readJsonBody(req: http.IncomingMessage, maxBytes: number): Promise<JsonBodyResult> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  let tooLarge = false;
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.length;
+    if (total > maxBytes) {
+      tooLarge = true;
+      chunks.length = 0;
+      continue;
+    }
+    if (!tooLarge) chunks.push(buf);
+  }
+  if (tooLarge) return { kind: "too_large" };
+  if (total === 0) return { kind: "empty" };
+  try {
+    return { kind: "ok", value: JSON.parse(Buffer.concat(chunks).toString("utf8")) };
+  } catch {
+    return { kind: "invalid" };
+  }
 }
 
 async function readBodyJson<T>(req: http.IncomingMessage, maxBytes = 64_000): Promise<T | null> {

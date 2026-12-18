@@ -19,8 +19,11 @@ export interface PlanLimits {
   maxCustomIndicators: number | null;
   /** Maximum total indicators per chart (null = unlimited). */
   maxTotalIndicators: number | null;
-  /** Maximum saved chart templates (free 2, pro 5, premium 7). */
-  maxLayoutSyncs: number;
+  /** Maximum saved chart templates (free 2, pro 5, premium 7). Renamed
+   *  from maxLayoutSyncs — it always counted templates, not layouts. */
+  maxTemplates: number;
+  /** Maximum saved layouts / workspaces (free 2, pro 5, premium 7). */
+  maxLayouts: number;
   /** Maximum historical bars available in Bar Replay. */
   replayMaxBars: number;
   /** Drawing tools are unlimited across all tiers. */
@@ -39,7 +42,8 @@ export const PLAN_LIMITS: Record<PlanTier, PlanLimits> = {
     maxBuiltInIndicators: 2,
     maxCustomIndicators: 1,
     maxTotalIndicators: 3,
-    maxLayoutSyncs: 2,
+    maxTemplates: 2,
+    maxLayouts: 2,
     replayMaxBars: 2_000,
     unlimitedDrawings: true,
   },
@@ -54,7 +58,8 @@ export const PLAN_LIMITS: Record<PlanTier, PlanLimits> = {
     maxBuiltInIndicators: 10,
     maxCustomIndicators: 5,
     maxTotalIndicators: 15,
-    maxLayoutSyncs: 5,
+    maxTemplates: 5,
+    maxLayouts: 5,
     replayMaxBars: 5_000,
     unlimitedDrawings: true,
   },
@@ -69,7 +74,8 @@ export const PLAN_LIMITS: Record<PlanTier, PlanLimits> = {
     maxBuiltInIndicators: null,
     maxCustomIndicators: null,
     maxTotalIndicators: null,
-    maxLayoutSyncs: 7,
+    maxTemplates: 7,
+    maxLayouts: 7,
     replayMaxBars: 10_000,
     unlimitedDrawings: true,
   },

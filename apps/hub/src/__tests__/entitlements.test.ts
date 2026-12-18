@@ -152,7 +152,8 @@ describe("Tiered plan entitlements", () => {
       maxBuiltInIndicators: 2,
       maxCustomIndicators: 1,
       maxTotalIndicators: 3,
-      maxLayoutSyncs: 2,
+      maxTemplates: 2,
+      maxLayouts: 2,
       replayMaxBars: 2000,
       unlimitedDrawings: true,
     });
@@ -162,7 +163,8 @@ describe("Tiered plan entitlements", () => {
       maxActiveAlerts: 50,
       telegramNotificationsPerDay: 100,
       alertCooldownSec: 120,
-      maxLayoutSyncs: 5,
+      maxTemplates: 5,
+      maxLayouts: 5,
       replayMaxBars: 5000,
       unlimitedDrawings: true,
     });
@@ -172,7 +174,8 @@ describe("Tiered plan entitlements", () => {
       maxActiveAlerts: 200,
       telegramNotificationsPerDay: 500,
       alertCooldownSec: 60,
-      maxLayoutSyncs: 7,
+      maxTemplates: 7,
+      maxLayouts: 7,
       replayMaxBars: 10000,
       unlimitedDrawings: true,
     });

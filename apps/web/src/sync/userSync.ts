@@ -70,6 +70,95 @@ export function writeScoped(base: string, value: string): void {
   safeStorage.setItem(scopedStorageKey(base), value);
 }
 
+// ── Layout-scoped sections ──────────────────────────────────────────────
+// When a layout is open (layouts/ store, status "ready"), the three
+// layout-owned blobs (split-screen panes, chart prefs, indicator
+// overrides) stop being singleton sync entities: their local caches are
+// scoped per user AND layout (`kandl:u:<scope>:layout:<id>:<base>`) so
+// two tabs on different layouts never share a cache, and dirty marks
+// route to the layout store's debounced PUT instead of the singleton
+// upload. With no layout open (anonymous / fallback / still loading)
+// every helper below degrades to exactly the pre-layout behaviour.
+//
+// The owner scope is part of the registration: during an account switch
+// the previous user's layout registration must not capture the new
+// user's reads/writes before the layout store re-initialises, so the
+// layout cache is only used while the current scope still matches.
+
+/** Sync keys that become sections of the open layout's state. */
+export const LAYOUT_SECTION_KEYS: ReadonlySet<string> = new Set([
+  "layout:multi",
+  "prefs:chart",
+  "indicators:active",
+]);
+
+let activeLayout: { id: string; scope: string; onDirty: () => void } | null = null;
+
+/** Register (or clear, with null) the open layout for section scoping. */
+export function setLayoutSyncScope(
+  layoutId: string | null,
+  onDirty?: () => void,
+): void {
+  activeLayout =
+    layoutId != null && onDirty
+      ? { id: layoutId, scope: currentSyncScope(), onDirty }
+      : null;
+}
+
+/** Open layout ID, only while it still belongs to the current scope. */
+export function activeLayoutScopeId(): string | null {
+  if (activeLayout == null) return null;
+  return activeLayout.scope === currentSyncScope() ? activeLayout.id : null;
+}
+
+function layoutModeActive(): boolean {
+  return activeLayoutScopeId() != null;
+}
+
+/** Cache key for one layout-owned blob: `kandl:u:<scope>:layout:<id>:<base>`. */
+export function layoutCacheKey(scope: string, layoutId: string, base: string): string {
+  return `kandl:u:${scope}:layout:${layoutId}:${base}`;
+}
+
+/**
+ * Read a layout-owned blob. Layout open: that layout's cache only (no
+ * legacy/singleton fallback — another layout's or the pre-migration
+ * singleton value must never leak into this layout). Otherwise the
+ * normal scoped read, legacy migration included.
+ */
+export function readSectionScoped(base: string): string | null {
+  const layoutId = activeLayoutScopeId();
+  if (layoutId != null) {
+    return safeStorage.getItem(layoutCacheKey(currentSyncScope(), layoutId, base));
+  }
+  return readScoped(base);
+}
+
+export function writeSectionScoped(base: string, value: string): void {
+  const layoutId = activeLayoutScopeId();
+  if (layoutId != null) {
+    safeStorage.setItem(layoutCacheKey(currentSyncScope(), layoutId, base), value);
+    return;
+  }
+  writeScoped(base, value);
+}
+
+/** Drop every cached blob of one layout (after delete). */
+export function wipeLayoutCache(scope: string, layoutId: string): void {
+  const prefix = `kandl:u:${scope}:layout:${layoutId}:`;
+  try {
+    const store = window.localStorage;
+    const doomed: string[] = [];
+    for (let i = 0; i < store.length; i++) {
+      const key = store.key(i);
+      if (key != null && key.startsWith(prefix)) doomed.push(key);
+    }
+    for (const key of doomed) safeStorage.removeItem(key);
+  } catch {
+    /* storage unavailable */
+  }
+}
+
 /** Remove every cached key belonging to a scope. */
 export function wipeScopedCache(scope: string): void {
   const prefix = `kandl:u:${scope}:`;
@@ -113,6 +202,12 @@ function adapterStorage() {
  * when bootstrap's copy-on-first-login picks the local value up.
  */
 export function markSyncDirty(serverKey: string): void {
+  // Layout open: section changes dirty the layout document, not the
+  // singleton entity (no dual-write after migration).
+  if (LAYOUT_SECTION_KEYS.has(serverKey) && layoutModeActive()) {
+    activeLayout?.onDirty();
+    return;
+  }
   const existing = uploadTimers.get(serverKey);
   if (existing) clearTimeout(existing);
   uploadTimers.set(
@@ -120,6 +215,9 @@ export function markSyncDirty(serverKey: string): void {
     setTimeout(() => {
       uploadTimers.delete(serverKey);
       if (currentSyncScope() === "anon") return;
+      // A layout opened while this upload was debouncing: the value now
+      // lives in the layout document; never dual-write the singleton.
+      if (LAYOUT_SECTION_KEYS.has(serverKey) && layoutModeActive()) return;
       const storage = adapterStorage();
       const entity = entities.get(serverKey);
       if (!storage || !entity) return;
@@ -162,25 +260,51 @@ function installAuthListener(): void {
  * scope does nothing. Safe to call repeatedly; also re-runs itself
  * on every "kandl-auth-changed" event.
  */
+let bootstrapInFlight: { scope: string; promise: Promise<void> } | null = null;
+
 export async function bootstrapUserSync(): Promise<void> {
   installAuthListener();
   lastScope = currentSyncScope();
   if (lastScope === "anon") return;
+  // The layout store awaits bootstrap before migration; joining the
+  // in-flight run (started by the auth listener) keeps ordering exact
+  // instead of racing a second reconcile.
+  if (bootstrapInFlight != null && bootstrapInFlight.scope === lastScope) {
+    return bootstrapInFlight.promise;
+  }
+  const scope = lastScope;
+  const promise = runBootstrap();
+  bootstrapInFlight = { scope, promise };
+  try {
+    await promise;
+  } finally {
+    if (bootstrapInFlight?.promise === promise) bootstrapInFlight = null;
+  }
+}
+
+async function runBootstrap(): Promise<void> {
   const storage = adapterStorage();
   if (!storage) return;
   await Promise.all(
-    [...entities.values()].map(async (entity) => {
-      try {
-        const remote = await storage.get(entity.serverKey);
-        if (remote != null) {
-          entity.applyRemote(remote);
-        } else {
-          const local = entity.readLocal();
-          if (local != null) await storage.set(entity.serverKey, local);
+    [...entities.values()]
+      // Layout open: the three sections are owned by the layout
+      // document; reconciling the old singletons would overwrite the
+      // open layout's cache. Everything else syncs as before.
+      .filter(
+        (entity) => !(layoutModeActive() && LAYOUT_SECTION_KEYS.has(entity.serverKey)),
+      )
+      .map(async (entity) => {
+        try {
+          const remote = await storage.get(entity.serverKey);
+          if (remote != null) {
+            entity.applyRemote(remote);
+          } else {
+            const local = entity.readLocal();
+            if (local != null) await storage.set(entity.serverKey, local);
+          }
+        } catch {
+          /* one entity failing must not block the rest */
         }
-      } catch {
-        /* one entity failing must not block the rest */
-      }
-    }),
+      }),
   );
 }

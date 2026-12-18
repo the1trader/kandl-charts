@@ -32,6 +32,7 @@ import { VerifyEmailPage } from "./auth/VerifyEmailPage.tsx";
 import { captureInviteCode } from "./auth/invite.ts";
 import { registerAllSyncEntities } from "./sync/registerEntities.ts";
 import { bootstrapUserSync } from "./sync/userSync.ts";
+import { initLayouts } from "./layouts/index.ts";
 
 const choice = chooseAdapter(import.meta.env);
 
@@ -127,10 +128,13 @@ function TerminalRoute() {
  * the chart through the landing CTAs — see landing/route.ts.
  */
 export function Root() {
-  // User sync: register entities once, then bootstrap the account copy.
+  // User sync: register entities once, bootstrap the account copy,
+  // then resolve the open layout (migration/fallback inside; it
+  // awaits the same bootstrap before reading singleton state).
   useEffect(() => {
     registerAllSyncEntities();
     void bootstrapUserSync();
+    void initLayouts();
   }, []);
 
   const [route, setRoute] = useState<AppRoute>(() =>

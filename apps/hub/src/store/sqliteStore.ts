@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import fs from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -182,6 +183,43 @@ export interface TelegramBroadcastRecord {
   sentCount: number;
   failedCount: number;
   createdAt: number;
+}
+
+/** Saved layout (workspace document) metadata — no state payload. */
+export interface LayoutMeta {
+  /** 10-char base62, server-generated; an address, not a permission. */
+  id: string;
+  ownerId: string;
+  name: string;
+  /** Optimistic-concurrency revision; starts at 1, +1 per state save. */
+  rev: number;
+  /** Phase 2 link sharing; always false until that ships. */
+  sharing: boolean;
+  createdAt: number;
+  updatedAt: number;
+  lastOpenedAt: number;
+}
+
+export interface StoredLayout extends LayoutMeta {
+  /** Versioned JSON document: {v:1, multi, prefs, indicators}. */
+  stateJson: string;
+}
+
+const LAYOUT_ID_ALPHABET =
+  "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+
+/** Crypto-random 10-char base62 layout id (~59.5 bits, unguessable).
+ *  Rejection sampling (bytes >= 248 discarded) avoids modulo bias. */
+export function generateLayoutId(): string {
+  let id = "";
+  while (id.length < 10) {
+    for (const byte of crypto.randomBytes(16)) {
+      if (byte >= 248) continue; // 248 = 62 * 4, largest unbiased bound
+      id += LAYOUT_ID_ALPHABET[byte % 62];
+      if (id.length === 10) break;
+    }
+  }
+  return id;
 }
 
 export class SqliteStore {
@@ -395,6 +433,21 @@ export class SqliteStore {
       CREATE INDEX IF NOT EXISTS idx_access_requests_email
         ON access_requests(email, status);
 
+      CREATE TABLE IF NOT EXISTS layouts (
+        id TEXT PRIMARY KEY,
+        owner_id TEXT NOT NULL,
+        name TEXT NOT NULL DEFAULT 'My layout',
+        state_json TEXT NOT NULL,
+        rev INTEGER NOT NULL DEFAULT 1,
+        sharing INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        last_opened_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_layouts_owner
+        ON layouts(owner_id, updated_at DESC);
+
       CREATE TABLE IF NOT EXISTS telegram_broadcasts (
         id TEXT PRIMARY KEY,
         sender_user_id TEXT NOT NULL,
@@ -597,6 +650,134 @@ export class SqliteStore {
       .prepare(`DELETE FROM kv_storage WHERE user_id = ? AND key = ?`)
       .run(userId, key);
     if (key.startsWith("oc_drawings_")) this.drawingsVersion += 1;
+  }
+
+  /** Layout metadata for one owner, most recently updated first. */
+  listLayouts(ownerId: string): LayoutMeta[] {
+    const rows = this.db
+      .prepare(
+        `SELECT id, owner_id, name, rev, sharing, created_at, updated_at, last_opened_at
+         FROM layouts
+         WHERE owner_id = ?
+         ORDER BY updated_at DESC, created_at DESC`,
+      )
+      .all(ownerId) as Array<Record<string, unknown>>;
+    return rows.map(mapLayoutRow);
+  }
+
+  countLayouts(ownerId: string): number {
+    const row = this.db
+      .prepare(`SELECT COUNT(*) AS cnt FROM layouts WHERE owner_id = ?`)
+      .get(ownerId) as { cnt?: number } | undefined;
+    return Number(row?.cnt ?? 0);
+  }
+
+  /** Full layout by id regardless of owner — callers MUST owner-check
+   *  (unknown id and another owner's id both surface as 404). */
+  getLayout(id: string): StoredLayout | null {
+    const row = this.db
+      .prepare(`SELECT * FROM layouts WHERE id = ?`)
+      .get(id) as Record<string, unknown> | undefined;
+    return row ? { ...mapLayoutRow(row), stateJson: String(row.state_json) } : null;
+  }
+
+  /** Insert a layout with a fresh server-generated id, retrying on the
+   *  (astronomically unlikely) primary-key collision. */
+  createLayout(input: { ownerId: string; name: string; stateJson: string }): StoredLayout {
+    const now = Date.now();
+    for (let attempt = 0; attempt < 10; attempt++) {
+      const id = generateLayoutId();
+      try {
+        this.db
+          .prepare(
+            `INSERT INTO layouts
+               (id, owner_id, name, state_json, rev, sharing, created_at, updated_at, last_opened_at)
+             VALUES (?, ?, ?, ?, 1, 0, ?, ?, ?)`,
+          )
+          .run(id, input.ownerId, input.name, input.stateJson, now, now, now);
+        return {
+          id,
+          ownerId: input.ownerId,
+          name: input.name,
+          stateJson: input.stateJson,
+          rev: 1,
+          sharing: false,
+          createdAt: now,
+          updatedAt: now,
+          lastOpenedAt: now,
+        };
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        if (!/UNIQUE constraint failed: layouts\.id/.test(message)) throw err;
+        // id collision — draw a new one
+      }
+    }
+    throw new Error("Could not allocate a unique layout id");
+  }
+
+  /**
+   * Optimistic-concurrency state save: succeeds only when the row is
+   * owned by ownerId AND still at expectedRev. A zero-change update is
+   * disambiguated by re-reading: missing/other-owner = not_found (the
+   * route 404s both identically), rev moved = rev_conflict.
+   */
+  updateLayoutState(
+    id: string,
+    ownerId: string,
+    stateJson: string,
+    expectedRev: number,
+  ):
+    | { ok: true; rev: number; updatedAt: number }
+    | { ok: false; reason: "not_found" }
+    | { ok: false; reason: "rev_conflict"; currentRev: number } {
+    const now = Date.now();
+    const res = this.db
+      .prepare(
+        `UPDATE layouts
+         SET state_json = ?, rev = rev + 1, updated_at = ?
+         WHERE id = ? AND owner_id = ? AND rev = ?`,
+      )
+      .run(stateJson, now, id, ownerId, expectedRev);
+    if (Number(res.changes) === 1) {
+      return { ok: true, rev: expectedRev + 1, updatedAt: now };
+    }
+    const current = this.getLayout(id);
+    if (!current || current.ownerId !== ownerId) return { ok: false, reason: "not_found" };
+    return { ok: false, reason: "rev_conflict", currentRev: current.rev };
+  }
+
+  /** Rename (owner-scoped). Null = unknown id or another owner's layout. */
+  renameLayout(id: string, ownerId: string, name: string): LayoutMeta | null {
+    const res = this.db
+      .prepare(
+        `UPDATE layouts SET name = ?, updated_at = ? WHERE id = ? AND owner_id = ?`,
+      )
+      .run(name, Date.now(), id, ownerId);
+    if (Number(res.changes) !== 1) return null;
+    const updated = this.getLayout(id);
+    if (!updated) return null;
+    const { stateJson: _stateJson, ...meta } = updated;
+    return meta;
+  }
+
+  /** Delete (owner-scoped). False = unknown id or another owner's layout. */
+  deleteLayout(id: string, ownerId: string): boolean {
+    const res = this.db
+      .prepare(`DELETE FROM layouts WHERE id = ? AND owner_id = ?`)
+      .run(id, ownerId);
+    return Number(res.changes) === 1;
+  }
+
+  /** Stamp last_opened_at (owner-scoped; updated_at untouched so opening
+   *  a layout never reorders the list). Returns the stamp, null if the
+   *  layout is unknown or another owner's. */
+  touchLayoutOpened(id: string, ownerId: string, now = Date.now()): number | null {
+    const res = this.db
+      .prepare(
+        `UPDATE layouts SET last_opened_at = ? WHERE id = ? AND owner_id = ?`,
+      )
+      .run(now, id, ownerId);
+    return Number(res.changes) === 1 ? now : null;
   }
 
   listDrawingStorageBySymbol(symbol: string): Array<{ userId: string; value: string }> {
@@ -1802,6 +1983,19 @@ function mapTelegramLinkRow(r: Record<string, unknown>): TelegramLinkRecord {
     deletedAt: r.deleted_at != null ? Number(r.deleted_at) : null,
     verifiedAt: r.verified_at != null ? Number(r.verified_at) : null,
     updatedAt: Number(r.updated_at),
+  };
+}
+
+function mapLayoutRow(r: Record<string, unknown>): LayoutMeta {
+  return {
+    id: String(r.id),
+    ownerId: String(r.owner_id),
+    name: String(r.name ?? "My layout"),
+    rev: Number(r.rev ?? 1),
+    sharing: Number(r.sharing ?? 0) === 1,
+    createdAt: Number(r.created_at ?? 0),
+    updatedAt: Number(r.updated_at ?? 0),
+    lastOpenedAt: Number(r.last_opened_at ?? 0),
   };
 }
 
