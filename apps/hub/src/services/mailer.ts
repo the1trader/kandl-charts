@@ -169,6 +169,30 @@ export function passwordResetEmail(to: string, link: string): MailMessage {
 }
 
 /**
+ * Sent when an access request is approved: the one-time, email-bound
+ * invite link. The recipient asked for access, so this is solicited mail;
+ * it still draws on the shared daily email budget (see accessRequests.ts).
+ */
+export function inviteEmail(to: string, link: string, expiresDays = 14): MailMessage {
+  const footer =
+    `This invite link expires in ${expiresDays} days and can be used once. ` +
+    `Sign up with this email address (${to}) — the invite is bound to it. ` +
+    "If you didn't request access to Kandl, ignore this email.";
+  return {
+    to,
+    subject: "You're invited to Kandl",
+    text: `Your Kandl access request was approved.\n\nCreate your account:\n\n${link}\n\n${footer}`,
+    html: shell(
+      "You're invited to Kandl",
+      "Your access request was approved. Tap the button to create your account.",
+      "Create account",
+      link,
+      footer,
+    ),
+  };
+}
+
+/**
  * Sent when someone tries to register with an already-registered,
  * already-verified address. Only ever goes to a confirmed address, so it
  * doesn't break the anti-spam rule; it lets the owner know (and log in /

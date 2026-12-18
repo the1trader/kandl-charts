@@ -74,6 +74,7 @@ function AuthDialogInner({
   const [inviteCode, setInviteCode] = useState(() => getStoredInviteCode());
   const [fieldErrors, setFieldErrors] = useState<AuthFormErrors>({});
   const [formError, setFormError] = useState<string | null>(null);
+  const [inviteRequired, setInviteRequired] = useState(false);
   const [sent, setSent] = useState<SentState | null>(null);
   const [busy, setBusy] = useState(false);
   const hubAvailable = useKandlAuthStore((s) => s.hubAvailable);
@@ -97,6 +98,7 @@ function AuthDialogInner({
     setMode(next);
     setFieldErrors({});
     setFormError(null);
+    setInviteRequired(false);
     setSent(null);
   };
 
@@ -108,6 +110,7 @@ function AuthDialogInner({
     if (hasAuthFormErrors(errors)) return;
     setBusy(true);
     setFormError(null);
+    setInviteRequired(false);
     try {
       if (mode === "signup") {
         const outcome = await register({
@@ -157,6 +160,7 @@ function AuthDialogInner({
           signedIn: false,
         });
       } else if (err instanceof AuthApiError && err.code === "INVITE_REQUIRED") {
+        setInviteRequired(true);
         setFormError(
           "Kandl is for club members — ask Thomas for an invite link, or sign up with the email he approved.",
         );
@@ -283,7 +287,20 @@ function AuthDialogInner({
 
                 {formError && !hubDown && (
                   <div className="mb-4">
-                    <Notice tone="error">{formError}</Notice>
+                    <Notice tone="error">
+                      {formError}
+                      {inviteRequired && (
+                        <>
+                          {" "}
+                          <a
+                            href="/#request-access"
+                            className="font-medium underline underline-offset-2 hover:no-underline"
+                          >
+                            Request access
+                          </a>
+                        </>
+                      )}
+                    </Notice>
                   </div>
                 )}
 
@@ -388,9 +405,21 @@ function AuthDialogInner({
                       id={`${formId}-invite`}
                       label="Invite code"
                       hint={
-                        inviteCode
-                          ? "Club member invite applied."
-                          : "Kandl is for club members — paste your invite code, or use the email Thomas approved."
+                        inviteCode ? (
+                          "Club member invite applied."
+                        ) : (
+                          <>
+                            Kandl is for club members — paste your invite code, or use the
+                            email Thomas approved. No invite?{" "}
+                            <a
+                              href="/#request-access"
+                              className="font-medium text-accent hover:underline"
+                            >
+                              Request access
+                            </a>
+                            .
+                          </>
+                        )
                       }
                     >
                       <input

@@ -20,6 +20,10 @@ import {
   type PublicUser,
 } from "./services/auth.ts";
 import { InviteService } from "./services/invites.ts";
+import {
+  AccessRequestError,
+  AccessRequestService,
+} from "./services/accessRequests.ts";
 import { BarAggregator, type Timeframe } from "./services/barAggregator.ts";
 import {
   intervalApproxSeconds,
@@ -56,7 +60,11 @@ import {
   MAX_STORAGE_VALUE_BYTES,
   WsTicketStore,
 } from "./services/security.ts";
-import { TelegramBotService, type BroadcastTargetTier } from "./services/telegramBot.ts";
+import {
+  escapeHtml,
+  TelegramBotService,
+  type BroadcastTargetTier,
+} from "./services/telegramBot.ts";
 import type { SqliteStore } from "./store/sqliteStore.ts";
 
 const MIME_TYPES: Record<string, string> = {
@@ -198,13 +206,27 @@ export const HUB_RATE_LIMITS = {
 
 export function createHubServer(deps: HubServerDeps) {
   const { config, registry, store, aggregator, bus, alerts, bridge, getFeedSource, onRemoteIngest } = deps;
+  const mailer = deps.mailer ?? createMailer(config);
   const auth = new AuthService(store, {
-    mailer: deps.mailer ?? createMailer(config),
+    mailer,
     appBaseUrl: config.appBaseUrl,
     signupMode: config.signupMode,
   });
   const invites = new InviteService(store, config.appBaseUrl);
   const telegramBot = deps.telegramBot ?? new TelegramBotService(store, config);
+  const accessRequests = new AccessRequestService(store, invites, {
+    mailer,
+    notifyNewRequest: async (rec) => {
+      const lines = [
+        "🙋 <b>New Kandl access request</b>",
+        `Name: ${escapeHtml(rec.name)}`,
+        `Email: ${escapeHtml(rec.email)}`,
+      ];
+      if (rec.telegram) lines.push(`Telegram: @${escapeHtml(rec.telegram)}`);
+      if (rec.note) lines.push(`Note: ${escapeHtml(rec.note)}`);
+      await telegramBot.notifyOwner(lines.join("\n"));
+    },
+  });
   const ipOpts = {
     trustFlyHeaders: config.trustFlyHeaders,
     trustCloudflareHeaders: config.trustCloudflareHeaders,
@@ -256,6 +278,20 @@ export function createHubServer(deps: HubServerDeps) {
       "Content-Length": String(byteLength),
     });
     res.end(serialized);
+  };
+
+  const sendAccessRequestError = (res: http.ServerResponse, err: unknown): void => {
+    if (err instanceof AccessRequestError) {
+      if (err.retryAfterSec) res.setHeader("Retry-After", String(err.retryAfterSec));
+      sendJsonTracked(res, err.status, {
+        error: err.message,
+        code: err.code,
+        ...(err.retryAfterSec ? { retryAfterSec: err.retryAfterSec } : {}),
+      });
+      return;
+    }
+    console.error("[KandlHub] access-request error", err);
+    sendJsonTracked(res, 500, { error: "Something went wrong. Please try again.", code: "INTERNAL" });
   };
 
   // Memoized per request: the rate limiter resolves identity up front to
@@ -434,6 +470,7 @@ export function createHubServer(deps: HubServerDeps) {
       pathname.startsWith("/api/alerts") ||
       pathname.startsWith("/api/telegram/") ||
       pathname.startsWith("/api/admin/") ||
+      pathname === "/api/access-requests" ||
       pathname === "/api/plan";
     applyHubSecurityHeaders(res, isPrivateApi);
 
@@ -547,6 +584,27 @@ export function createHubServer(deps: HubServerDeps) {
         });
         return;
       }
+    }
+
+    // Public request-access submission (invite-only club gate). Sits
+    // before the authenticated /api gate below; the split limiter above
+    // already bucketed it as an anonymous write (per IP), and the
+    // service adds persisted per-IP/per-email caps. The success body is
+    // identical for new / duplicate-pending / already-member / honeypot
+    // submissions — no membership enumeration.
+    if (pathname === "/api/access-requests" && req.method === "POST") {
+      const body = await readBodyJson<Record<string, unknown>>(req, 16_384);
+      if (!body) {
+        sendJsonTracked(res, 400, { error: "Invalid JSON payload", code: "INVALID_JSON" });
+        return;
+      }
+      try {
+        accessRequests.submit(body, ip);
+        sendJsonTracked(res, 200, { ok: true, message: "Request received." });
+      } catch (err) {
+        sendAccessRequestError(res, err);
+      }
+      return;
     }
 
     // Account auth (sign-up gating). Register/login are public — a visitor
@@ -746,18 +804,29 @@ export function createHubServer(deps: HubServerDeps) {
       return;
     }
 
-    // ── Admin invites + allowlist (club-members sign-up gate) ──
+    // ── Admin invites + allowlist + access requests + stats ──
     // Auth: admin account session (ADMIN_USERS by userId/username) OR
     // `x-admin-token` == INVITE_ADMIN_TOKEN (agent generation while
-    // Thomas is away). Codes/tokens are never logged.
+    // Thomas is away). Codes/tokens are never logged. Stats is internal
+    // only — there is no public stats endpoint.
     if (
       pathname === "/api/admin/invites" ||
       pathname.startsWith("/api/admin/invites/") ||
       pathname === "/api/admin/allowlist" ||
-      pathname.startsWith("/api/admin/allowlist/")
+      pathname.startsWith("/api/admin/allowlist/") ||
+      pathname === "/api/admin/access-requests" ||
+      pathname.startsWith("/api/admin/access-requests/") ||
+      pathname === "/api/admin/stats"
     ) {
       const adminIdentity = resolveIdentity(req, reqUrl);
-      const adminLimit = adminLimiter.consume(adminIdentity ? `admin:user:${adminIdentity.userId}` : `admin:${ip}`);
+      // The stats dashboard polls every 5s (12/min); exempting that one
+      // read-only GET from adminLimiter keeps list/approve/reject from
+      // self-locking against the poll. Authz below still applies, and
+      // the split /api limiter above still bounds it per user/IP.
+      const isStatsPoll = pathname === "/api/admin/stats" && req.method === "GET";
+      const adminLimit = isStatsPoll
+        ? { allowed: true, retryAfterSec: 0 }
+        : adminLimiter.consume(adminIdentity ? `admin:user:${adminIdentity.userId}` : `admin:${ip}`);
       if (!adminLimit.allowed) {
         res.setHeader("Retry-After", String(adminLimit.retryAfterSec));
         sendJsonTracked(res, 429, {
@@ -842,6 +911,43 @@ export function createHubServer(deps: HubServerDeps) {
           email,
           ...(removed ? {} : { error: "Email not on allowlist.", code: "NOT_FOUND" }),
         });
+        return;
+      }
+      if (pathname === "/api/admin/access-requests" && req.method === "GET") {
+        sendJsonTracked(res, 200, { requests: accessRequests.list() });
+        return;
+      }
+      const accessRequestAction = pathname.match(
+        /^\/api\/admin\/access-requests\/([^/]+)\/(approve|reject)$/,
+      );
+      if (accessRequestAction && req.method === "POST") {
+        const id = decodeURIComponent(accessRequestAction[1]!);
+        try {
+          if (accessRequestAction[2] === "approve") {
+            const result = await accessRequests.approve(id, actor);
+            sendJsonTracked(res, 200, { ok: true, ...result });
+          } else {
+            accessRequests.reject(id);
+            sendJsonTracked(res, 200, { ok: true });
+          }
+        } catch (err) {
+          sendAccessRequestError(res, err);
+        }
+        return;
+      }
+      if (pathname === "/api/admin/stats" && req.method === "GET") {
+        sendJsonTracked(
+          res,
+          200,
+          accessRequests.stats({
+            online: { connections: bus.count(), users: bus.countOnlineUsers() },
+            hub: {
+              uptimeSec: Math.round(process.uptime()),
+              memoryRssBytes: process.memoryUsage().rss,
+              bridgeConnected: bridge.getStatus().connected,
+            },
+          }),
+        );
         return;
       }
       sendJsonTracked(res, 404, { error: "Not found" });

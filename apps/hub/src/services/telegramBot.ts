@@ -292,6 +292,29 @@ export class TelegramBotService {
     }
   }
 
+  /**
+   * Owner notification (e.g. new access request). Delivers ONLY to the
+   * owner's chat: env TELEGRAM_CHAT_ID, else a verified link belonging
+   * to an ADMIN_USERS identity. Never broadcasts.
+   */
+  async notifyOwner(htmlText: string): Promise<TelegramSendResult> {
+    if (!this.isConfigured()) {
+      return { ok: false, error: "TELEGRAM_BOT_TOKEN is not configured" };
+    }
+    let chatId = this.config.telegramChatId;
+    if (!chatId) {
+      for (const adminId of this.config.adminUsers) {
+        const link = this.store.getTelegramLink(adminId);
+        if (link && link.verified && link.isActive) {
+          chatId = link.chatId;
+          break;
+        }
+      }
+    }
+    if (!chatId) return { ok: false, error: "Owner Telegram chat not configured" };
+    return this.sendMessage(chatId, htmlText);
+  }
+
   async sendAlertToUser(userId: string, htmlText: string): Promise<TelegramSendResult> {
     const resolved = this.resolveAlertChatId(userId);
     if (!resolved.chatId) {

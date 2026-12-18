@@ -26,7 +26,7 @@ export function Field({
   id: string;
   label: ReactNode;
   error?: string;
-  hint?: string;
+  hint?: ReactNode;
   children: ReactNode;
 }) {
   return (

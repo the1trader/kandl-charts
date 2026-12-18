@@ -139,6 +139,24 @@ export interface AllowlistEntry {
   createdAt: number;
 }
 
+export type AccessRequestStatus = "pending" | "approved" | "rejected";
+
+export interface StoredAccessRequest {
+  id: string;
+  name: string;
+  /** Normalized lowercase. */
+  email: string;
+  /** Telegram handle without leading @, or null. */
+  telegram: string | null;
+  /** Capped at 500 chars by the service, or null. */
+  note: string | null;
+  status: AccessRequestStatus;
+  createdAt: number;
+  decidedAt: number | null;
+  /** Invite issued on approval, or null. */
+  inviteId: string | null;
+}
+
 export interface TelegramBroadcastRecord {
   id: string;
   senderUserId: string;
@@ -327,6 +345,23 @@ export class SqliteStore {
         ON auth_rate_events(bucket, created_at);
       CREATE INDEX IF NOT EXISTS idx_auth_rate_created
         ON auth_rate_events(created_at);
+
+      CREATE TABLE IF NOT EXISTS access_requests (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        email TEXT NOT NULL,
+        telegram TEXT,
+        note TEXT,
+        status TEXT NOT NULL DEFAULT 'pending',
+        created_at INTEGER NOT NULL,
+        decided_at INTEGER,
+        invite_id TEXT
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_access_requests_status
+        ON access_requests(status, created_at DESC);
+      CREATE INDEX IF NOT EXISTS idx_access_requests_email
+        ON access_requests(email, status);
 
       CREATE TABLE IF NOT EXISTS telegram_broadcasts (
         id TEXT PRIMARY KEY,
@@ -863,6 +898,224 @@ export class SqliteStore {
     return res.changes > 0;
   }
 
+  // ── Access requests (request-access queue for the club gate) ──
+
+  createAccessRequest(rec: StoredAccessRequest): void {
+    this.db
+      .prepare(
+        `INSERT INTO access_requests (id, name, email, telegram, note, status, created_at, decided_at, invite_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        rec.id,
+        rec.name,
+        rec.email,
+        rec.telegram,
+        rec.note,
+        rec.status,
+        rec.createdAt,
+        rec.decidedAt,
+        rec.inviteId,
+      );
+  }
+
+  getAccessRequest(id: string): StoredAccessRequest | null {
+    const row = this.db
+      .prepare(`SELECT * FROM access_requests WHERE id = ?`)
+      .get(id) as Record<string, unknown> | undefined;
+    return row ? mapAccessRequestRow(row) : null;
+  }
+
+  getPendingAccessRequestByEmail(email: string): StoredAccessRequest | null {
+    const row = this.db
+      .prepare(
+        `SELECT * FROM access_requests WHERE email = ? AND status = 'pending'
+         ORDER BY created_at DESC LIMIT 1`,
+      )
+      .get(email) as Record<string, unknown> | undefined;
+    return row ? mapAccessRequestRow(row) : null;
+  }
+
+  /** Pending first (oldest waiting first), then decided (most recent first). */
+  listAccessRequests(limit = 200): StoredAccessRequest[] {
+    const rows = this.db
+      .prepare(
+        `SELECT * FROM access_requests
+         ORDER BY (status != 'pending') ASC,
+           CASE WHEN status = 'pending' THEN created_at
+                ELSE -COALESCE(decided_at, created_at) END ASC
+         LIMIT ?`,
+      )
+      .all(Math.max(1, Math.min(500, limit))) as Array<Record<string, unknown>>;
+    return rows.map(mapAccessRequestRow);
+  }
+
+  listRecentAccessRequests(limit = 10): StoredAccessRequest[] {
+    const rows = this.db
+      .prepare(`SELECT * FROM access_requests ORDER BY created_at DESC LIMIT ?`)
+      .all(Math.max(1, Math.min(100, limit))) as Array<Record<string, unknown>>;
+    return rows.map(mapAccessRequestRow);
+  }
+
+  /**
+   * Approve a pending request and insert its invite in ONE transaction —
+   * a race (double approve) has exactly one winner and never leaves an
+   * orphan invite behind.
+   */
+  approveAccessRequestWithInvite(
+    id: string,
+    invite: StoredInvite,
+    decidedAtMs: number,
+  ): "approved" | "not-found" | "not-pending" {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const row = this.db
+        .prepare(`SELECT status FROM access_requests WHERE id = ?`)
+        .get(id) as { status?: string } | undefined;
+      if (!row) {
+        this.db.exec("ROLLBACK");
+        return "not-found";
+      }
+      if (row.status !== "pending") {
+        this.db.exec("ROLLBACK");
+        return "not-pending";
+      }
+      this.createInvite(invite);
+      this.db
+        .prepare(
+          `UPDATE access_requests SET status = 'approved', decided_at = ?, invite_id = ?
+           WHERE id = ? AND status = 'pending'`,
+        )
+        .run(decidedAtMs, invite.id, id);
+      this.db.exec("COMMIT");
+      return "approved";
+    } catch (err) {
+      try {
+        this.db.exec("ROLLBACK");
+      } catch {
+        /* transaction already closed */
+      }
+      throw err;
+    }
+  }
+
+  rejectAccessRequest(
+    id: string,
+    decidedAtMs: number,
+  ): "rejected" | "not-found" | "not-pending" {
+    const row = this.db
+      .prepare(`SELECT status FROM access_requests WHERE id = ?`)
+      .get(id) as { status?: string } | undefined;
+    if (!row) return "not-found";
+    if (row.status !== "pending") return "not-pending";
+    const res = this.db
+      .prepare(
+        `UPDATE access_requests SET status = 'rejected', decided_at = ?
+         WHERE id = ? AND status = 'pending'`,
+      )
+      .run(decidedAtMs, id);
+    return res.changes === 1 ? "rejected" : "not-pending";
+  }
+
+  // ── Admin stats aggregates (exact SQL counts, no list caps) ──
+
+  countUsers(): { total: number; verified: number } {
+    const row = this.db
+      .prepare(
+        `SELECT COUNT(*) AS total,
+                COALESCE(SUM(email_verified_at IS NOT NULL), 0) AS verified
+         FROM users`,
+      )
+      .get() as { total?: number; verified?: number } | undefined;
+    return { total: Number(row?.total ?? 0), verified: Number(row?.verified ?? 0) };
+  }
+
+  countUsersCreatedSince(sinceMs: number): number {
+    const row = this.db
+      .prepare(`SELECT COUNT(*) AS cnt FROM users WHERE created_at >= ?`)
+      .get(sinceMs) as { cnt?: number } | undefined;
+    return Number(row?.cnt ?? 0);
+  }
+
+  listRecentUsers(
+    limit = 10,
+  ): Array<{ username: string | null; email: string; createdAt: number; verified: boolean }> {
+    const rows = this.db
+      .prepare(
+        `SELECT username, email, created_at, email_verified_at
+         FROM users ORDER BY created_at DESC LIMIT ?`,
+      )
+      .all(Math.max(1, Math.min(100, limit))) as Array<Record<string, unknown>>;
+    return rows.map((r) => ({
+      username: r.username != null ? String(r.username) : null,
+      email: String(r.email),
+      createdAt: Number(r.created_at ?? 0),
+      verified: r.email_verified_at != null,
+    }));
+  }
+
+  countAccessRequests(): {
+    pending: number;
+    approved: number;
+    rejected: number;
+    total: number;
+  } {
+    const row = this.db
+      .prepare(
+        `SELECT COUNT(*) AS total,
+                COALESCE(SUM(status = 'pending'), 0) AS pending,
+                COALESCE(SUM(status = 'approved'), 0) AS approved,
+                COALESCE(SUM(status = 'rejected'), 0) AS rejected
+         FROM access_requests`,
+      )
+      .get() as Record<string, number> | undefined;
+    return {
+      pending: Number(row?.pending ?? 0),
+      approved: Number(row?.approved ?? 0),
+      rejected: Number(row?.rejected ?? 0),
+      total: Number(row?.total ?? 0),
+    };
+  }
+
+  countAccessRequestsSince(sinceMs: number): number {
+    const row = this.db
+      .prepare(`SELECT COUNT(*) AS cnt FROM access_requests WHERE created_at >= ?`)
+      .get(sinceMs) as { cnt?: number } | undefined;
+    return Number(row?.cnt ?? 0);
+  }
+
+  /** issued = all rows; unused = still redeemable; expired = lapsed unused/unrevoked. */
+  countInvites(nowMs: number): {
+    issued: number;
+    used: number;
+    unused: number;
+    expired: number;
+  } {
+    const row = this.db
+      .prepare(
+        `SELECT COUNT(*) AS issued,
+                COALESCE(SUM(used_at IS NOT NULL), 0) AS used,
+                COALESCE(SUM(used_at IS NULL AND revoked_at IS NULL AND expires_at > ?), 0) AS unused,
+                COALESCE(SUM(used_at IS NULL AND revoked_at IS NULL AND expires_at <= ?), 0) AS expired
+         FROM invites`,
+      )
+      .get(nowMs, nowMs) as Record<string, number> | undefined;
+    return {
+      issued: Number(row?.issued ?? 0),
+      used: Number(row?.used ?? 0),
+      unused: Number(row?.unused ?? 0),
+      expired: Number(row?.expired ?? 0),
+    };
+  }
+
+  /** Enabled price alerts across all users. */
+  countAllActiveAlerts(): number {
+    const row = this.db
+      .prepare(`SELECT COUNT(*) AS cnt FROM alerts WHERE enabled = 1`)
+      .get() as { cnt?: number } | undefined;
+    return Number(row?.cnt ?? 0);
+  }
+
   // ── Persisted auth rate-limit events (survive hub restart) ──
   // Buckets arrive pre-hashed from AuthService (no raw email/IP at rest).
 
@@ -1396,6 +1649,20 @@ function mapInviteRow(r: Record<string, unknown>): StoredInvite {
     usedAt: r.used_at != null ? Number(r.used_at) : null,
     usedBy: r.used_by != null ? String(r.used_by) : null,
     revokedAt: r.revoked_at != null ? Number(r.revoked_at) : null,
+  };
+}
+
+function mapAccessRequestRow(r: Record<string, unknown>): StoredAccessRequest {
+  return {
+    id: String(r.id),
+    name: String(r.name ?? ""),
+    email: String(r.email),
+    telegram: r.telegram != null ? String(r.telegram) : null,
+    note: r.note != null ? String(r.note) : null,
+    status: String(r.status) as AccessRequestStatus,
+    createdAt: Number(r.created_at ?? 0),
+    decidedAt: r.decided_at != null ? Number(r.decided_at) : null,
+    inviteId: r.invite_id != null ? String(r.invite_id) : null,
   };
 }
 

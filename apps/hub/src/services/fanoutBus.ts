@@ -405,4 +405,13 @@ export class FanoutBus {
   count(): number {
     return this.clients.size;
   }
+
+  /** Unique signed-in userIds with a live socket (anonymous excluded). */
+  countOnlineUsers(): number {
+    const users = new Set<string>();
+    for (const c of this.clients) {
+      if (!c.isAnonymous) users.add(c.userId);
+    }
+    return users.size;
+  }
 }
