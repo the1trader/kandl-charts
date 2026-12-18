@@ -415,6 +415,16 @@ export function createHubServer(deps: HubServerDeps) {
     );
 
   const server = http.createServer(async (req, res) => {
+    // Never honor `Connection: close` by closing our socket after the
+    // response. On the Cloudflare -> Fly proxy -> hub path, a close
+    // propagated to this origin truncates the tail of the response
+    // before Cloudflare finishes re-chunking it to the client
+    // (measured 2026-12-18: keep-alive clients 0/20 drops, otherwise
+    // identical `Connection: close` clients lost the final bytes on
+    // most larger JSON responses, writes landing server-side while
+    // the client saw IncompleteRead). The proxies own client-side
+    // close; our socket simply idles out at keepAliveTimeout.
+    res.shouldKeepAlive = true;
     const reqUrl = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
     const pathname = reqUrl.pathname;
     const ip = clientIp(req);

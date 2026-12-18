@@ -1229,6 +1229,14 @@ describe("hub HTTP proxy-safety (Cloudflare -> Fly -> hub)", () => {
       // through the proxy chain read as a truncated body).
       expect(res.headers.get("transfer-encoding")).toBeNull();
       expect(Number(res.headers.get("content-length"))).toBe(Buffer.byteLength(body, "utf8"));
+
+      // `Connection: close` must not close our socket after the
+      // response (tail truncation through Cloudflare -> Fly).
+      const closeRes = await fetch(`http://127.0.0.1:${addr.port}/api/health`, {
+        headers: { Connection: "close" },
+      });
+      await closeRes.text();
+      expect(closeRes.headers.get("connection")).toBe("keep-alive");
     } finally {
       await srv.stop();
       agg.close();
