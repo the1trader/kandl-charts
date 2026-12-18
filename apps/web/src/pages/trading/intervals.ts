@@ -9,7 +9,7 @@
  * keeps working; new ids (`2h`, `1M`, custom `45m`, …) persist through
  * the same paths once validators use {@link isTimeframe}.
  *
- * Display labels are TradingView-style (`1m 5m 45m 1H 2H 4H 1D 1W 1M`)
+ * Display labels are TradingView-style (`1m 5m 45m 1h 2h 4h D W M`)
  * while ids keep their lowercase `h/d/w` spelling.
  */
 
@@ -98,21 +98,17 @@ export function intervalMs(tf: string): number {
   return parsed.count * UNIT_MS[parsed.unit];
 }
 
-/** TradingView-style toolbar label: 1m, 45m, 1H, 2H, 1D, 1W, 1M, 3M. */
+/**
+ * TradingView toolbar label: 1m, 45m, 1h, 4h, D, W, M (bare letter for
+ * 1 day/week/month), 2D, 2W, 3M.
+ */
 export function intervalLabel(tf: string): string {
   const parsed = parseInterval(tf);
   if (!parsed) return tf;
-  const suffix =
-    parsed.unit === "m"
-      ? "m"
-      : parsed.unit === "h"
-        ? "H"
-        : parsed.unit === "d"
-          ? "D"
-          : parsed.unit === "w"
-            ? "W"
-            : "M";
-  return `${parsed.count}${suffix}`;
+  if (parsed.unit === "m") return `${parsed.count}m`;
+  if (parsed.unit === "h") return `${parsed.count}h`;
+  const suffix = parsed.unit === "d" ? "D" : parsed.unit === "w" ? "W" : "M";
+  return parsed.count === 1 ? suffix : `${parsed.count}${suffix}`;
 }
 
 /** Long label for titles/menus: "15 minutes", "2 hours", "1 month". */
@@ -169,7 +165,7 @@ export const CATALOGUE_INTERVALS: Timeframe[] = INTERVAL_CATALOGUE.flatMap((g) =
  */
 export const TIMEFRAMES = ["1m", "5m", "15m", "30m", "1h", "4h", "1d", "1w"] as const;
 
-/** Thomas's default toolbar favorites: 1-5-15-1H-4H-daily-weekly. */
+/** Thomas's default toolbar favorites: 1m-5m-15m-1h-4h-D-W (TV bar). */
 export const DEFAULT_FAVORITE_INTERVALS: Timeframe[] = ["1m", "5m", "15m", "1h", "4h", "1d", "1w"];
 
 /**
@@ -180,10 +176,18 @@ export const DEFAULT_FAVORITE_INTERVALS: Timeframe[] = ["1m", "5m", "15m", "1h",
  * caller passes `allowEmpty` (the picker prevents removing the last
  * favorite, so stored empties mean corruption, not intent).
  */
+/**
+ * Practical cap on toolbar favorites (TradingView-like): the bar keeps its
+ * purpose — quick switching — instead of growing into a second picker.
+ * Overflow favorites beyond the cap stay reachable in the chevron picker.
+ */
+export const MAX_FAVORITE_INTERVALS = 12;
+
 export function normalizeFavorites(value: unknown): Timeframe[] {
   if (!Array.isArray(value)) return [...DEFAULT_FAVORITE_INTERVALS];
   const sorted = sortIntervals(value.filter((v): v is string => typeof v === "string"));
-  return sorted.length > 0 ? sorted : [...DEFAULT_FAVORITE_INTERVALS];
+  const capped = sorted.slice(0, MAX_FAVORITE_INTERVALS);
+  return capped.length > 0 ? capped : [...DEFAULT_FAVORITE_INTERVALS];
 }
 
 /**
@@ -198,6 +202,7 @@ export function toggleFavorite(favorites: readonly string[], rawTf: string): Tim
     if (current.length <= 1) return current;
     return current.filter((f) => f !== tf);
   }
+  if (current.length >= MAX_FAVORITE_INTERVALS) return current;
   return sortIntervals([...current, tf]);
 }
 
@@ -221,6 +226,35 @@ export function toolbarIntervals(
     isFavorite: favs.includes(tf),
     isActive: tf === canonicalActive,
   }));
+}
+
+/**
+ * Width-aware toolbar overflow: at most `maxVisible` slots render inline,
+ * the rest collapse into the chevron picker. The active interval always
+ * stays visible (it swaps in for the last non-active slot), and removing
+ * the active favorite keeps it as the temporary slot via toolbarIntervals.
+ */
+export function visibleToolbarSlots<T extends { tf: Timeframe; isActive: boolean }>(
+  slots: readonly T[],
+  maxVisible: number,
+): T[] {
+  const cap = Math.max(1, Math.floor(maxVisible));
+  if (slots.length <= cap) return [...slots];
+  const visible = slots.slice(0, cap);
+  const active = slots.find((s) => s.isActive);
+  if (active && !visible.includes(active)) {
+    visible[cap - 1] = active;
+    visible.sort((a, b) => compareIntervals(a.tf, b.tf));
+  }
+  return visible;
+}
+
+/** Inline favorite slots that fit a viewport width (phone → desktop). */
+export function maxVisibleFavorites(viewportWidth: number): number {
+  if (viewportWidth < 480) return 4;
+  if (viewportWidth < 768) return 6;
+  if (viewportWidth < 1100) return 8;
+  return MAX_FAVORITE_INTERVALS + 1; // favorites + temporary active slot
 }
 
 /**

@@ -45,6 +45,7 @@ import {
   detectCrossings,
   playAlertBeep,
 } from "../../lib/chart-plugins/drawing-tools/line-alerts.ts";
+import { isPriceAxisX, isTimeAxisY, nextAxisTag, roundToTick } from "./axisPrice.ts";
 import { applyOpacity } from "./settings/colorAlpha.ts";
 import { isDrawingVisibleOnTf } from "../../lib/chart-plugins/drawing-tools/drawing-visibility.ts";
 import { DrawingToolsManager } from "../../lib/chart-plugins/drawing-tools/manager.ts";
@@ -1925,6 +1926,7 @@ export function ChartPanel({
     if (!chart) return;
     chart.timeScale().resetTimeScale();
     chart.priceScale("right").applyOptions({ autoScale: true });
+    chart.priceScale("left").applyOptions({ autoScale: true });
     chart.timeScale().scrollToRealTime();
   }, []);
 
@@ -2001,7 +2003,7 @@ export function ChartPanel({
         onOpenCreateAlert(price);
         return;
       }
-      const rounded = parseFloat(price.toFixed(effectiveDigits));
+      const rounded = roundToTick(price, symbolInfo?.tickSize ?? 0, effectiveDigits);
       onAddDrawing({
         id: crypto.randomUUID(),
         type: "horizontal",
@@ -2012,12 +2014,12 @@ export function ChartPanel({
       });
       toast.info("Alert set", `${selectedSymbol} at ${rounded}`);
     },
-    [onOpenCreateAlert, onAddDrawing, effectiveDigits, timeframe, selectedSymbol],
+    [onOpenCreateAlert, onAddDrawing, effectiveDigits, timeframe, selectedSymbol, symbolInfo?.tickSize],
   );
 
   const handleDrawHorizontalLine = useCallback(
     (price: number) => {
-      const rounded = parseFloat(price.toFixed(effectiveDigits));
+      const rounded = roundToTick(price, symbolInfo?.tickSize ?? 0, effectiveDigits);
       const defaults = getStyleDefaults().horizontal;
       onAddDrawing({
         id: crypto.randomUUID(),
@@ -2031,12 +2033,12 @@ export function ChartPanel({
       });
       toast.info("Horizontal line", `${selectedSymbol} @ ${rounded.toFixed(effectiveDigits)}`);
     },
-    [onAddDrawing, effectiveDigits, timeframe, selectedSymbol],
+    [onAddDrawing, effectiveDigits, timeframe, selectedSymbol, symbolInfo?.tickSize],
   );
 
   const handleDrawHorizontalAlertLine = useCallback(
     (price: number) => {
-      const rounded = parseFloat(price.toFixed(effectiveDigits));
+      const rounded = roundToTick(price, symbolInfo?.tickSize ?? 0, effectiveDigits);
       onAddDrawing({
         id: crypto.randomUUID(),
         type: "horizontal",
@@ -2048,7 +2050,7 @@ export function ChartPanel({
       });
       toast.info("Alert line set", `${selectedSymbol} @ ${rounded.toFixed(effectiveDigits)}`);
     },
-    [onAddDrawing, effectiveDigits, timeframe, selectedSymbol],
+    [onAddDrawing, effectiveDigits, timeframe, selectedSymbol, symbolInfo?.tickSize],
   );
 
   const handleToggleIndicatorVisibility = useCallback(
@@ -2536,7 +2538,9 @@ export function ChartPanel({
           const p = candleSeries.coordinateToPrice(param.point.y);
           if (typeof p === "number" && Number.isFinite(p) && p > 0) {
             const scaleWidth = Math.max(56, Math.round(chart.priceScale("right").width() || 68));
-            setAxisQuickAdd({ y: param.point.y, price: p, scaleWidth });
+            // Whole-pixel tag + dedupe: no re-render jitter between the
+            // crosshair y and the wrapper mousemove y sources.
+            setAxisQuickAdd((prev) => nextAxisTag(prev, param.point!.y, p, scaleWidth));
           }
         }
       }
@@ -3262,11 +3266,7 @@ export function ChartPanel({
             56,
             Math.round(chartRef.current?.priceScale("right").width() || 68),
           );
-          setAxisQuickAdd((prev) =>
-            prev && Math.abs(prev.y - y) < 0.5 && prev.scaleWidth === scaleWidth
-              ? prev
-              : { y, price: p, scaleWidth },
-          );
+          setAxisQuickAdd((prev) => nextAxisTag(prev, y, p, scaleWidth));
         }
       }
     },
@@ -3514,7 +3514,26 @@ export function ChartPanel({
         ref={containerRef}
         className="w-full h-full cursor-crosshair"
         onContextMenu={handleChartContextMenu}
-        onDoubleClick={() => {
+        onDoubleClick={(e) => {
+          const chart = chartRef.current;
+          const rect = e.currentTarget.getBoundingClientRect();
+          const x = e.clientX - rect.left;
+          const y = e.clientY - rect.top;
+          // TradingView: double-click the price bar = fit/reset view.
+          // Distinguished by the actual price-scale width, so plot
+          // double-click (settings / drawing settings) is untouched.
+          const side = chartPrefs.scalesPlacement === "left" ? "left" : "right";
+          const scaleWidth = chart?.priceScale(side).width() ?? 0;
+          if (chart && isPriceAxisX(x, rect.width, scaleWidth, side)) {
+            handleResetView();
+            return;
+          }
+          const axisHeight = chart?.timeScale().height() ?? 0;
+          if (chart && isTimeAxisY(y, rect.height, axisHeight)) {
+            chart.timeScale().resetTimeScale();
+            chart.timeScale().scrollToRealTime();
+            return;
+          }
           if (drawingTool === "none" && selectedDrawingIds.length === 0) {
             openChartSettings();
           }

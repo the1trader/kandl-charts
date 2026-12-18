@@ -27,7 +27,7 @@ function renderSelector(overrides: Partial<Parameters<typeof TimeframeSelector>[
 describe("TimeframeSelector toolbar", () => {
   it("shows default favorites with TV labels and active highlighted", () => {
     renderSelector();
-    for (const label of ["1m", "5m", "15m", "1H", "4H", "1D", "1W"]) {
+    for (const label of ["1m", "5m", "15m", "1h", "4h", "D", "W"]) {
       expect(screen.getByRole("button", { name: label })).toBeTruthy();
     }
     expect(screen.queryByRole("button", { name: "30m" })).toBeNull();
@@ -36,9 +36,9 @@ describe("TimeframeSelector toolbar", () => {
 
   it("shows active non-favorite as a temporary slot and switches on click", () => {
     const { onTimeframeChange } = renderSelector({ timeframe: "2h" });
-    const slot = screen.getByRole("button", { name: "2H" });
+    const slot = screen.getByRole("button", { name: "2h" });
     expect(slot.getAttribute("aria-pressed")).toBe("true");
-    fireEvent.click(screen.getByRole("button", { name: "1H" }));
+    fireEvent.click(screen.getByRole("button", { name: "1h" }));
     expect(onTimeframeChange).toHaveBeenCalledWith("1h");
   });
 });
@@ -50,9 +50,9 @@ describe("interval picker popover", () => {
     for (const group of ["Minutes", "Hours", "Days", "Weeks", "Months", "Custom interval"]) {
       expect(screen.getAllByText(group).length).toBeGreaterThan(0);
     }
-    fireEvent.click(screen.getByRole("button", { name: "Add 2H to favorites" }));
+    fireEvent.click(screen.getByRole("button", { name: "Add 2h to favorites" }));
     expect(onToggleFavorite).toHaveBeenCalledWith("2h");
-    fireEvent.click(screen.getByRole("button", { name: "1M 1 month" }));
+    fireEvent.click(screen.getByRole("button", { name: "1 month" }));
     expect(onTimeframeChange).toHaveBeenCalledWith("1M");
   });
 
