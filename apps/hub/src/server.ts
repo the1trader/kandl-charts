@@ -41,6 +41,7 @@ import {
 } from "./services/fanoutBus.ts";
 import { createMailer, type Mailer } from "./services/mailer.ts";
 import {
+  apiRateBucketFor,
   applyHubSecurityHeaders,
   BoundedRateLimiter,
   DailyEgressTracker,
@@ -158,6 +159,20 @@ export function isOriginAllowed(origin: string, allowedOrigins: readonly string[
   return false;
 }
 
+/** Per-minute /api rate caps (fixed window). Exported for tests. */
+export const HUB_RATE_LIMITS = {
+  /** Authenticated reads (polling/candles/alerts list): generous, per user. */
+  userReadPerMin: 600,
+  /** Anonymous reads (public watch): per client IP. */
+  anonReadPerMin: 300,
+  /** Authenticated writes (alerts/profile/telegram): per user. */
+  userWritePerMin: 180,
+  /** Anonymous writes (auth endpoints also carry stricter caps): per IP. */
+  anonWritePerMin: 120,
+  /** Per-user storage-sync uploads: own bucket, never starves alert writes. */
+  storageWritePerMin: 240,
+} as const;
+
 export function createHubServer(deps: HubServerDeps) {
   const { config, registry, store, aggregator, bus, alerts, bridge, getFeedSource, onRemoteIngest } = deps;
   const auth = new AuthService(store, {
@@ -172,9 +187,20 @@ export function createHubServer(deps: HubServerDeps) {
     trustCloudflareHeaders: config.trustCloudflareHeaders,
   };
 
-  // Spike & billing protection: per-IP HTTP/WS rate limiters + daily egress breaker
-  const apiLimiter = new BoundedRateLimiter(180, 60_000);
+  // Spike & billing protection: split HTTP/WS rate limiters + daily egress breaker.
+  // Authenticated traffic is bucketed PER USER and split read/write/storage
+  // (see apiRateBucketFor) so chart polling or sync uploads can never lock
+  // out alert/profile writes, and users sharing an IP (NAT, Cloudflare edge)
+  // never share a bucket. Anonymous traffic stays per-IP and tighter; the
+  // strict auth caps (authIpLimiter + AuthService persisted limits) and the
+  // alert daily/active caps are unchanged.
+  const userReadLimiter = new BoundedRateLimiter(HUB_RATE_LIMITS.userReadPerMin, 60_000);
+  const anonReadLimiter = new BoundedRateLimiter(HUB_RATE_LIMITS.anonReadPerMin, 60_000);
+  const userWriteLimiter = new BoundedRateLimiter(HUB_RATE_LIMITS.userWritePerMin, 60_000);
+  const anonWriteLimiter = new BoundedRateLimiter(HUB_RATE_LIMITS.anonWritePerMin, 60_000);
+  const storageWriteLimiter = new BoundedRateLimiter(HUB_RATE_LIMITS.storageWritePerMin, 60_000);
   const candlesLimiter = new BoundedRateLimiter(45, 60_000);
+  const userCandlesLimiter = new BoundedRateLimiter(90, 60_000);
   const authIpLimiter = new BoundedRateLimiter(30, 15 * 60_000);
   const subscribeLimiter = new BoundedRateLimiter(12, 60_000);
   const telegramActionLimiter = new BoundedRateLimiter(5, 60_000);
@@ -200,7 +226,18 @@ export function createHubServer(deps: HubServerDeps) {
     res.end(serialized);
   };
 
+  // Memoized per request: the rate limiter resolves identity up front to
+  // pick a per-user bucket, and routes resolve again — one session lookup.
+  const identityCache = new WeakMap<http.IncomingMessage, ResolvedIdentity | null>();
   const resolveIdentity = (req: http.IncomingMessage, url: URL): ResolvedIdentity | null => {
+    const cached = identityCache.get(req);
+    if (cached !== undefined) return cached;
+    const resolved = resolveIdentityUncached(req, url);
+    identityCache.set(req, resolved);
+    return resolved;
+  };
+
+  const resolveIdentityUncached = (req: http.IncomingMessage, url: URL): ResolvedIdentity | null => {
     const authHeader = req.headers.authorization;
     const bearer = authHeader?.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
     const queryToken = url.searchParams.get("token")?.trim() || "";
@@ -440,15 +477,31 @@ export function createHubServer(deps: HubServerDeps) {
       return;
     }
 
-    // Global per-IP HTTP rate limit on all /api/* routes (protects 256MB VM & billing)
+    // Split rate limit on /api/* (protects 256MB VM & billing without
+    // locking out ordinary use): reads, writes, and storage-sync writes
+    // draw from separate buckets; authenticated buckets are per user,
+    // anonymous buckets per client IP. Health + bridge ingest above are
+    // exempt (health is Fly/CF-polled; ingest is token-authenticated).
     if (pathname.startsWith("/api/")) {
-      const globalCheck = apiLimiter.consume(ip);
-      if (!globalCheck.allowed) {
-        res.setHeader("Retry-After", String(globalCheck.retryAfterSec));
+      const identity = resolveIdentity(req, reqUrl);
+      const bucket = apiRateBucketFor(req.method, pathname);
+      const limiter = identity
+        ? bucket === "read"
+          ? userReadLimiter
+          : bucket === "storage-write"
+            ? storageWriteLimiter
+            : userWriteLimiter
+        : bucket === "read"
+          ? anonReadLimiter
+          : anonWriteLimiter;
+      const key = identity ? `${bucket}:user:${identity.userId}` : `${bucket}:ip:${ip}`;
+      const check = limiter.consume(key);
+      if (!check.allowed) {
+        res.setHeader("Retry-After", String(check.retryAfterSec));
         sendJsonTracked(res, 429, {
-          error: "Too many requests. Please slow down.",
+          error: `Too many requests. Please retry in ${check.retryAfterSec}s.`,
           code: "RATE_LIMITED",
-          retryAfterSec: globalCheck.retryAfterSec,
+          retryAfterSec: check.retryAfterSec,
         });
         return;
       }
@@ -457,7 +510,7 @@ export function createHubServer(deps: HubServerDeps) {
     // Account auth (sign-up gating). Register/login are public — a visitor
     // must be able to create an account without an ACCESS_TOKEN.
     if (pathname === "/api/auth/register" && req.method === "POST") {
-      const authLimit = authIpLimiter.consume(`auth:${ip}`);
+      const authLimit = authIpLimiter.consume(`auth:register:${ip}`);
       if (!authLimit.allowed) {
         res.setHeader("Retry-After", String(authLimit.retryAfterSec));
         sendJsonTracked(res, 429, {
@@ -483,7 +536,7 @@ export function createHubServer(deps: HubServerDeps) {
     }
 
     if (pathname === "/api/auth/login" && req.method === "POST") {
-      const authLimit = authIpLimiter.consume(`auth:${ip}`);
+      const authLimit = authIpLimiter.consume(`auth:login:${ip}`);
       if (!authLimit.allowed) {
         res.setHeader("Retry-After", String(authLimit.retryAfterSec));
         sendJsonTracked(res, 429, {
@@ -661,7 +714,8 @@ export function createHubServer(deps: HubServerDeps) {
       pathname === "/api/admin/allowlist" ||
       pathname.startsWith("/api/admin/allowlist/")
     ) {
-      const adminLimit = adminLimiter.consume(`admin:${ip}`);
+      const adminIdentity = resolveIdentity(req, reqUrl);
+      const adminLimit = adminLimiter.consume(adminIdentity ? `admin:user:${adminIdentity.userId}` : `admin:${ip}`);
       if (!adminLimit.allowed) {
         res.setHeader("Retry-After", String(adminLimit.retryAfterSec));
         sendJsonTracked(res, 429, {
@@ -855,7 +909,9 @@ export function createHubServer(deps: HubServerDeps) {
       }
 
       if (pathname === "/api/candles" && req.method === "GET") {
-        const candleRate = candlesLimiter.consume(`candles:${ip}`);
+        const candleRate = userId
+          ? userCandlesLimiter.consume(`candles:user:${userId}`)
+          : candlesLimiter.consume(`candles:${ip}`);
         if (!candleRate.allowed) {
           res.setHeader("Retry-After", String(candleRate.retryAfterSec));
           sendJsonTracked(res, 429, {
@@ -1003,7 +1059,7 @@ export function createHubServer(deps: HubServerDeps) {
       }
 
       if (pathname === "/api/symbols/subscribe" && req.method === "POST") {
-        const subLimit = subscribeLimiter.consume(`sub:${ip}`);
+        const subLimit = subscribeLimiter.consume(`sub:user:${userId}`);
         if (!subLimit.allowed) {
           res.setHeader("Retry-After", String(subLimit.retryAfterSec));
           sendJsonTracked(res, 429, {
@@ -1416,12 +1472,6 @@ export function createHubServer(deps: HubServerDeps) {
     }
 
     const ip = clientIp(req);
-    const upgradeRate = wsUpgradeLimiter.consume(`ws:${ip}`);
-    if (!upgradeRate.allowed) {
-      socket.write(`HTTP/1.1 429 Too Many Requests\r\nRetry-After: ${upgradeRate.retryAfterSec}\r\n\r\n`);
-      socket.destroy();
-      return;
-    }
 
     // Validate WebSocket Origin against ALLOWED_ORIGINS (blocks cross-site leeching / CSWSH)
     const originHeader = typeof req.headers.origin === "string" ? req.headers.origin : "";
@@ -1437,6 +1487,17 @@ export function createHubServer(deps: HubServerDeps) {
     const identity = ticketRec
       ? { userId: ticketRec.userId, via: ticketRec.via }
       : resolveIdentity(req, reqUrl);
+
+    // Upgrade cap per user when authenticated (shared NAT / Cloudflare edge
+    // IPs must not lock out each other's reconnects), per IP when anonymous.
+    const upgradeRate = wsUpgradeLimiter.consume(
+      identity ? `ws:user:${identity.userId}` : `ws:${ip}`,
+    );
+    if (!upgradeRate.allowed) {
+      socket.write(`HTTP/1.1 429 Too Many Requests\r\nRetry-After: ${upgradeRate.retryAfterSec}\r\n\r\n`);
+      socket.destroy();
+      return;
+    }
 
     const isAnonymous = !identity;
     if (isAnonymous) {
