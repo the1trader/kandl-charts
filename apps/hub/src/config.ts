@@ -164,6 +164,9 @@ export function loadConfig(): HubConfig {
       wsUrl: process.env.CTRADER_WS_URL?.trim() || undefined,
     },
     simFallback: process.env.SIM_FALLBACK === "1",
+    // US2000 (Russell) and XCUUSD (copper) are intentionally absent: the
+    // broker catalog carries neither under any known spelling (verified live
+    // 2026-12-18). Their metadata/aliases remain for dynamic subscribe.
     symbols: parseList(process.env.SYMBOLS, [
       "XAUUSD",
       "XAGUSD",
@@ -183,14 +186,12 @@ export function loadConfig(): HubConfig {
       "AUS200",
       "FRA40",
       "EU50",
-      "US2000",
       "NZDUSD",
       "USDCAD",
       "USDCHF",
       "EURGBP",
       "XBRUSD",
       "XNGUSD",
-      "XCUUSD",
     ]),
     binanceCryptoEnabled: process.env.BINANCE_CRYPTO_ENABLED !== "0",
     cryptoSymbols: parseList(process.env.CRYPTO_SYMBOLS, [
