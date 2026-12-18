@@ -132,6 +132,10 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
     },
     [selectedSymbol],
   );
+  const setTimeframeForSymbol = useCallback((symbol: string, tf: Timeframe) => {
+    setTimeframeBySymbol((prev) => ({ ...prev, [symbol]: tf }));
+    recordTimeframeForSymbol(symbol, tf);
+  }, []);
 
   // Account workspace applied from sync (another device): refresh timeframes.
   useEffect(() => {
@@ -471,6 +475,7 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
 
     timeframe,
     setTimeframe,
+    setTimeframeForSymbol,
 
     candles,
     liveCandle,

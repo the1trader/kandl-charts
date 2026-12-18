@@ -85,6 +85,12 @@ import {
   type Timeframe,
 } from "./constants.ts";
 import { ChartTemplatesMenu } from "./ChartTemplatesMenu.tsx";
+import { LayoutPicker } from "./LayoutPicker.tsx";
+import type {
+  LayoutKind,
+  LayoutSyncPrefs,
+  MultiChartLayout,
+} from "./multiChartLayout.ts";
 import { ReplayHUD } from "./ReplayHUD.tsx";
 import { getPipDigits } from "./utils.ts";
 
@@ -151,6 +157,10 @@ export interface ChartToolbarProps {
   onOpenTelegramAlerts?: () => void;
   onOpenShortcuts?: () => void;
   isDark?: boolean;
+  /** Split-screen layout; picker hidden when absent (standalone panels). */
+  multiLayout?: MultiChartLayout;
+  onLayoutKind?: (kind: LayoutKind) => void;
+  onLayoutSyncChange?: (key: keyof LayoutSyncPrefs, value: boolean) => void;
 }
 
 export function ChartToolbar({
@@ -192,6 +202,9 @@ export function ChartToolbar({
   onOpenTelegramAlerts,
   onOpenShortcuts,
   isDark = true,
+  multiLayout,
+  onLayoutKind,
+  onLayoutSyncChange,
 }: ChartToolbarProps) {
   const [showSymbolSearch, setShowSymbolSearch] = useState(false);
   const [symbolFilter, setSymbolFilter] = useState("");
@@ -890,6 +903,14 @@ export function ChartToolbar({
               )}
             />
           </button>
+        )}
+
+        {multiLayout && onLayoutKind && onLayoutSyncChange && (
+          <LayoutPicker
+            layout={multiLayout}
+            onSelectKind={onLayoutKind}
+            onSyncChange={onLayoutSyncChange}
+          />
         )}
 
         <div className="hidden sm:block">
