@@ -84,12 +84,68 @@ export class AlertEngine {
   private readonly listeners = new Set<(event: TriggeredAlertEvent) => void>();
   private readonly telegram: TelegramBotService;
 
+  // Version-gated in-memory caches so tick evaluation does ZERO SQLite scans
+  // and ZERO JSON.parse() calls on the hot path unless drawings/alerts changed.
+  private cachedDrawingsVersion = -1;
+  private readonly drawingsBySymbol = new Map<string, Array<{ userId: string; drawings: StoredDrawing[] }>>();
+  private cachedAlertsVersion = -1;
+  private readonly alertsBySymbol = new Map<string, ReturnType<SqliteStore["listActiveAlertsForSymbol"]>>();
+
   constructor(
     private readonly store: SqliteStore,
     private readonly config: HubConfig,
     telegram?: TelegramBotService,
   ) {
     this.telegram = telegram ?? new TelegramBotService(store, config);
+  }
+
+  private getCachedDrawings(sym: string): Array<{ userId: string; drawings: StoredDrawing[] }> {
+    const ver = this.store.getDrawingsVersion();
+    if (ver !== this.cachedDrawingsVersion) {
+      this.drawingsBySymbol.clear();
+      this.cachedDrawingsVersion = ver;
+    }
+    const existing = this.drawingsBySymbol.get(sym);
+    if (existing) return existing;
+
+    const rawRows = this.store.listDrawingStorageBySymbol(sym);
+    const parsedRows: Array<{ userId: string; drawings: StoredDrawing[] }> = [];
+    for (const row of rawRows) {
+      try {
+        const parsed = JSON.parse(row.value) as unknown;
+        if (!Array.isArray(parsed)) continue;
+        // Retain only alert-enabled drawings to keep tick evaluation O(active-alerts)
+        const alertable = (parsed as StoredDrawing[]).filter((d) => Boolean(d?.alertEnabled));
+        if (alertable.length > 0) {
+          parsedRows.push({ userId: row.userId, drawings: alertable });
+        }
+      } catch {
+        /* ignore malformed drawing JSON */
+      }
+    }
+    this.drawingsBySymbol.set(sym, parsedRows);
+    return parsedRows;
+  }
+
+  private getCachedActiveAlerts(sym: string) {
+    const ver = this.store.getAlertsVersion();
+    if (ver !== this.cachedAlertsVersion) {
+      this.alertsBySymbol.clear();
+      this.cachedAlertsVersion = ver;
+    }
+    const existing = this.alertsBySymbol.get(sym);
+    if (existing) return existing;
+    const loaded = this.store.listActiveAlertsForSymbol(sym);
+    this.alertsBySymbol.set(sym, loaded);
+    return loaded;
+  }
+
+  private pruneCooldowns(nowMs: number): void {
+    if (this.drawingCooldowns.size <= 2048) return;
+    const ttlMs = this.config.telegramCooldownSec * 1000;
+    for (const [k, at] of this.drawingCooldowns) {
+      if (nowMs - at >= ttlMs) this.drawingCooldowns.delete(k);
+    }
   }
 
   onAlert(listener: (event: TriggeredAlertEvent) => void): () => void {
@@ -107,18 +163,11 @@ export class AlertEngine {
     const nowSec = Math.floor(tick.timestamp / 1000);
     const nowMs = Date.now();
 
-    // 1. Evaluate synced chart drawing alerts (`oc_drawings_<SYMBOL>`)
-    const drawingSets = this.store.listDrawingStorageBySymbol(sym);
+    // 1. Evaluate synced chart drawing alerts (`oc_drawings_<SYMBOL>`) from in-memory cache
+    this.pruneCooldowns(nowMs);
+    const drawingSets = this.getCachedDrawings(sym);
     for (const row of drawingSets) {
-      let drawings: StoredDrawing[] = [];
-      try {
-        const parsed = JSON.parse(row.value) as unknown;
-        if (Array.isArray(parsed)) drawings = parsed as StoredDrawing[];
-      } catch {
-        continue;
-      }
-
-      for (const d of drawings) {
+      for (const d of row.drawings) {
         const target = drawingLinePriceAt(d, nowSec);
         if (target == null) continue;
         // Straddle check (same logic as OpenCharts line-alerts.ts)
@@ -155,8 +204,8 @@ export class AlertEngine {
       }
     }
 
-    // 2. Evaluate explicit price alerts (`alerts` table)
-    const alerts = this.store.listActiveAlertsForSymbol(sym);
+    // 2. Evaluate explicit price alerts (`alerts` table) from in-memory cache
+    const alerts = this.getCachedActiveAlerts(sym);
     for (const alert of alerts) {
       const target = alert.targetPrice;
       const crossedUp = prev < target && price >= target;

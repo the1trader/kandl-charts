@@ -257,6 +257,24 @@ describe("AuthGateProvider", () => {
     expect(useKandlAuthStore.getState().status).toBe("anonymous");
     expect(window.localStorage.getItem("kandl_session_token")).toBeNull();
   });
+
+  it("blocks DevTools localStorage.kandl_access_token tampering when Hub rejects with 401", async () => {
+    window.localStorage.setItem("kandl_access_token", "fake-devtools-token");
+    stubFetch(liveHubHandler);
+    const onAction = vi.fn();
+    const user = userEvent.setup();
+    render(
+      <AuthGateProvider>
+        <GateProbe onAction={onAction} />
+      </AuthGateProvider>,
+    );
+    await waitFor(() => expect(screen.getByTestId("status")).toHaveTextContent("anonymous"));
+    expect(window.localStorage.getItem("kandl_access_token")).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "Draw trend line" }));
+    expect(onAction).not.toHaveBeenCalled();
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+  });
 });
 
 describe("username + account flows", () => {

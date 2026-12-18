@@ -92,11 +92,17 @@ export async function refreshPlanState(): Promise<PlanState> {
     };
     notify();
   } catch {
-    // Fallback gracefully to free limits in offline/demo mode
-    cachedPlan = { ...cachedPlan, loaded: true };
+    // Reset to free limits when anonymous/offline
+    cachedPlan = { ...DEFAULT_PLAN_STATE, loaded: true };
     notify();
   }
   return cachedPlan;
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("kandl-auth-changed", () => {
+    void refreshPlanState();
+  });
 }
 
 export function getPlanState(): PlanState {

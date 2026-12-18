@@ -5,8 +5,11 @@ export interface SubscriberClient {
   userId: string;
   tabId: string;
   deviceId: string;
+  ip: string;
+  isAnonymous: boolean;
   connectedAt: number;
   lastSeenAt: number;
+  congestedSince: number | null;
   symbols: Set<string> | null;
   pending: Map<string, string>;
 }
@@ -24,6 +27,8 @@ export const MAX_TABS_CLOSE_CODE = 4003;
 export const MAX_TABS_CLOSE_REASON = "MAX_TABS_EXCEEDED";
 export const REPLACED_CLOSE_CODE = 4004;
 export const REPLACED_CLOSE_REASON = "SESSION_REPLACED";
+export const CAPACITY_CLOSE_CODE = 4008;
+export const CAPACITY_CLOSE_REASON = "SERVER_AT_CAPACITY";
 
 export type FanoutPayload =
   | { type: "tick"; symbol: string; bid: number; ask: number; timestamp: number; seq?: number }
@@ -56,15 +61,26 @@ export type FanoutPayload =
       code: typeof MAX_TABS_CLOSE_REASON;
       maxTabs: number;
       message: string;
+    }
+  | {
+      type: "server_at_capacity";
+      code: typeof CAPACITY_CLOSE_REASON;
+      retryAfterSec: number;
+      activeViewers: number;
+      maxViewers: number;
+      message: string;
     };
 
 export interface FanoutBusOptions {
   coalesceMs?: number;
   maxBufferedBytes?: number;
+  maxCongestedMs?: number;
+  onBytesSent?: (bytes: number) => void;
 }
 
 const DEFAULT_COALESCE_MS = 100;
-const DEFAULT_MAX_BUFFERED_BYTES = 256 * 1024;
+const DEFAULT_MAX_BUFFERED_BYTES = 64 * 1024;
+const DEFAULT_MAX_CONGESTED_MS = 10_000;
 
 /**
  * Single-stream fan-out: one upstream feeds every connected device.
@@ -79,19 +95,33 @@ export class FanoutBus {
   private readonly clients = new Set<SubscriberClient>();
   private readonly coalesceMs: number;
   private readonly maxBufferedBytes: number;
+  private readonly maxCongestedMs: number;
+  private onBytesSent?: (bytes: number) => void;
   private flushTimer: NodeJS.Timeout | null = null;
   private seq = 0;
 
   constructor(options: FanoutBusOptions = {}) {
     this.coalesceMs = options.coalesceMs ?? DEFAULT_COALESCE_MS;
     this.maxBufferedBytes = options.maxBufferedBytes ?? DEFAULT_MAX_BUFFERED_BYTES;
+    this.maxCongestedMs = options.maxCongestedMs ?? DEFAULT_MAX_CONGESTED_MS;
+    this.onBytesSent = options.onBytesSent;
+  }
+
+  setBytesSentObserver(fn: (bytes: number) => void): void {
+    this.onBytesSent = fn;
   }
 
   currentSeq(): number {
     return this.seq;
   }
 
-  add(ws: WebSocket, userId: string, tabId = "", deviceId = ""): SubscriberClient {
+  add(
+    ws: WebSocket,
+    userId: string,
+    tabId = "",
+    deviceId = "",
+    meta?: { ip?: string; isAnonymous?: boolean },
+  ): SubscriberClient {
     if (tabId) {
       for (const existing of [...this.clients]) {
         if (existing.userId === userId && existing.tabId === tabId && existing.ws !== ws) {
@@ -113,8 +143,11 @@ export class FanoutBus {
       userId,
       tabId,
       deviceId,
+      ip: meta?.ip ?? "",
+      isAnonymous: Boolean(meta?.isAnonymous),
       connectedAt: Date.now(),
       lastSeenAt: Date.now(),
+      congestedSince: null,
       symbols: null,
       pending: new Map(),
     };
@@ -152,6 +185,45 @@ export class FanoutBus {
 
   getUserConnectionCount(userId: string): number {
     return this.getUserClients(userId).length;
+  }
+
+  countAnonymous(): number {
+    let n = 0;
+    for (const c of this.clients) {
+      if (c.isAnonymous) n += 1;
+    }
+    return n;
+  }
+
+  countByIp(ip: string, anonymousOnly = false): number {
+    if (!ip) return 0;
+    let n = 0;
+    for (const c of this.clients) {
+      if (c.ip !== ip) continue;
+      if (anonymousOnly && !c.isAnonymous) continue;
+      n += 1;
+    }
+    return n;
+  }
+
+  /** Disconnect anonymous viewers when daily bandwidth circuit breaker trips. */
+  shedAnonymous(reason = "DAILY_BANDWIDTH_PROTECT"): number {
+    let dropped = 0;
+    for (const c of [...this.clients]) {
+      if (!c.isAnonymous) continue;
+      this.remove(c);
+      dropped += 1;
+      try {
+        c.ws.close(CAPACITY_CLOSE_CODE, reason);
+      } catch {
+        try {
+          c.ws.terminate();
+        } catch {
+          /* already closed */
+        }
+      }
+    }
+    return dropped;
   }
 
   enforceMaxTabs(userId: string, maxTabs: number, newClient?: SubscriberClient): boolean {
@@ -202,6 +274,7 @@ export class FanoutBus {
   private sendRaw(client: SubscriberClient, raw: string): void {
     try {
       client.ws.send(raw);
+      this.onBytesSent?.(Buffer.byteLength(raw, "utf8"));
     } catch {
       this.remove(client);
     }
@@ -248,16 +321,30 @@ export class FanoutBus {
 
   flushPending(): void {
     let held = false;
-    for (const client of this.clients) {
+    const now = Date.now();
+    for (const client of [...this.clients]) {
       if (client.pending.size === 0) continue;
       if (client.ws.readyState !== WebSocket.OPEN) {
         client.pending.clear();
         continue;
       }
       if ((client.ws.bufferedAmount ?? 0) > this.maxBufferedBytes) {
+        if (client.congestedSince == null) {
+          client.congestedSince = now;
+        } else if (now - client.congestedSince >= this.maxCongestedMs) {
+          // Slow/stalled consumer held above ceiling too long: drop to protect server RAM.
+          this.remove(client);
+          try {
+            client.ws.terminate();
+          } catch {
+            /* already closed */
+          }
+          continue;
+        }
         held = true;
         continue;
       }
+      client.congestedSince = null;
       const queued = [...client.pending.values()];
       client.pending.clear();
       for (const raw of queued) this.sendRaw(client, raw);
