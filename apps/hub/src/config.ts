@@ -66,6 +66,10 @@ export interface HubConfig {
   mailFrom?: string;
   /** Public app base URL for email links (default https://kandl.one). */
   appBaseUrl?: string;
+  /** Require email confirmation before login (EMAIL_VERIFICATION_REQUIRED=1).
+   *  Default OFF: sign-up auto-verifies and signs in immediately. Turn on
+   *  only once the mailer (Resend) is configured, or sign-ups lock out. */
+  emailVerificationRequired?: boolean;
   /** Allow anonymous visitors to watch default live prices/charts without sign-up (mutations stay 401 hard-gated). */
   publicWatchEnabled?: boolean;
   /** Hard global ceiling on concurrent WebSocket viewers (protects 256MB Fly VM & billing). */
@@ -231,6 +235,9 @@ export function loadConfig(): HubConfig {
     resendApiKey: process.env.RESEND_API_KEY?.trim() || "",
     mailFrom: process.env.MAIL_FROM?.trim() || "",
     appBaseUrl: (process.env.APP_BASE_URL?.trim() || "https://kandl.one").replace(/\/+$/, ""),
+    emailVerificationRequired:
+      process.env.EMAIL_VERIFICATION_REQUIRED === "1" ||
+      process.env.EMAIL_VERIFICATION_REQUIRED === "true",
     publicWatchEnabled: process.env.PUBLIC_WATCH_ENABLED === "1",
     maxTotalWs: Math.max(10, Number(process.env.MAX_TOTAL_WS || 120)),
     maxAnonWs: Math.max(5, Number(process.env.MAX_ANON_WS || 80)),

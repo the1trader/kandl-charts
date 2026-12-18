@@ -48,6 +48,7 @@ function ProfileDialogInner({ onClose }: { onClose: () => void }) {
   const applyUser = useKandlAuthStore((s) => s.applyUser);
   const refreshProfile = useKandlAuthStore((s) => s.refreshProfile);
   const logout = useKandlAuthStore((s) => s.logout);
+  const emailVerificationRequired = useKandlAuthStore((s) => s.emailVerificationRequired);
   const formId = useId();
 
   const [username, setUsername] = useState(user?.username ?? "");
@@ -96,7 +97,8 @@ function ProfileDialogInner({ onClose }: { onClose: () => void }) {
   const syncedName = profileTouched ? name : (user?.name ?? "");
 
   if (!user) return null;
-  const verified = user.emailVerified !== false;
+  // With the hub gate off, unverified is not a state to nag about.
+  const verified = user.emailVerified !== false || !emailVerificationRequired;
   const usernameError = validateUsername(syncedUsername);
 
   const saveProfile = async (e: React.FormEvent) => {

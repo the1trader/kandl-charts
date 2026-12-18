@@ -23,17 +23,20 @@ import { BusyError, ConcurrencySemaphore } from "./security.ts";
  * anonymous requests still fail closed on market-data routes. A session
  * token is just another credential `resolveUserId` can resolve.
  *
- * Email ownership (owner requirement, anti-spam): a new account is
- * UNVERIFIED and inert — login is blocked until the confirmation link
- * is clicked, so an unconfirmed address can never be used to operate an
- * account, and it receives nothing beyond the confirmation email itself
- * (password-reset mail only goes to verified addresses). Register /
- * resend / forgot responses are generic and identical whether or not
- * the email exists (no enumeration); the tradeoff is sign-up UX can no
- * longer say "email taken, log in instead" inline — instead the owner
- * of an already-verified address gets an "account exists" email.
- * Accounts created before confirmation shipped are grandfathered as
- * verified by the store migration.
+ * Email ownership is config-gated (EMAIL_VERIFICATION_REQUIRED, default
+ * OFF — owner decision 2026-12-18 while the mailer is unconfigured):
+ * - OFF: register auto-verifies and returns a session immediately; an
+ *   existing unverified account auto-verifies on first correct-password
+ *   login (self-healing, no DB surgery); no confirmation mail is sent.
+ * - ON: a new account is UNVERIFIED and inert — login is blocked until
+ *   the confirmation link is clicked, so an unconfirmed address can
+ *   never operate an account and receives nothing beyond the
+ *   confirmation email (reset mail only to verified addresses).
+ *   Register / resend / forgot responses are generic and identical
+ *   whether or not the email exists (no enumeration); the owner of an
+ *   already-verified address gets an "account exists" email instead.
+ * All verification flows stay intact either way. Accounts created
+ * before confirmation shipped are grandfathered verified by migration.
  */
 
 export const SESSION_TOKEN_PREFIX = "ks1_";
@@ -97,6 +100,17 @@ export interface GenericEmailResult {
   mailerConfigured: boolean;
   message: string;
 }
+
+/** Register with verification OFF: account auto-verified, session issued. */
+export interface RegisterSuccess extends AuthSuccess {
+  ok: true;
+  emailVerificationRequired: false;
+  confirmationEmailSent: false;
+  mailerConfigured: boolean;
+  message: string;
+}
+
+export type RegisterResult = GenericEmailResult | RegisterSuccess;
 
 export interface AuthSuccess {
   /** Raw bearer token — returned once, stored only as a hash. */
@@ -265,6 +279,8 @@ export interface AuthServiceOptions {
   mailer?: Mailer;
   /** Base for email links, default https://kandl.one. */
   appBaseUrl?: string;
+  /** Require email confirmation before login. Default false (off). */
+  emailVerificationRequired?: boolean;
   sessionTtlMs?: number;
   /** Failed logins per ip+email before lockout (default 10 / 15 min). */
   loginFailureLimit?: number;
@@ -294,6 +310,7 @@ export class AuthService {
   private readonly emailSends: AttemptLimiter;
   private readonly mailer: Mailer;
   private readonly appBaseUrl: string;
+  private readonly verificationRequired: boolean;
   private readonly scryptGate: ConcurrencySemaphore;
   private readonly maxSessionsPerUser: number;
   private readonly now: () => number;
@@ -301,6 +318,10 @@ export class AuthService {
 
   get mailerConfigured(): boolean {
     return this.mailer.configured;
+  }
+
+  get emailVerificationRequired(): boolean {
+    return this.verificationRequired;
   }
 
   constructor(
@@ -328,6 +349,7 @@ export class AuthService {
     this.emailSends = new AttemptLimiter(3, 60 * 60 * 1000, this.now);
     this.mailer = opts.mailer ?? new ResendMailer();
     this.appBaseUrl = (opts.appBaseUrl?.trim() || "https://kandl.one").replace(/\/+$/, "");
+    this.verificationRequired = opts.emailVerificationRequired ?? false;
     this.scryptGate = new ConcurrencySemaphore(
       opts.maxConcurrentScrypt ?? 2,
       opts.maxQueuedScrypt ?? 6,
@@ -347,14 +369,12 @@ export class AuthService {
   }
 
   /**
-   * Create an UNVERIFIED account and email a confirmation link.
-   * No session is issued: login stays blocked until the link is clicked
-   * (see file header). The response is generic — identical whether the
-   * email is new, already registered-unverified (confirmation re-sent),
-   * or already registered-verified (owner gets an "account exists"
-   * email) — so it cannot be used to enumerate accounts. The one
-   * exception is USERNAME_TAKEN: usernames are public identifiers and
-   * the user must be able to pick a free one.
+   * Verification ON: create an UNVERIFIED account, email a confirmation
+   * link, issue no session; response generic/enumeration-safe (see file
+   * header). Verification OFF (default): auto-verify, return a session
+   * immediately, send no mail; an existing email is a plain EMAIL_TAKEN
+   * (web routes to login, where an unverified account self-heals).
+   * USERNAME_TAKEN is explicit either way: usernames are public.
    */
   async register(input: {
     email?: unknown;
@@ -364,7 +384,7 @@ export class AuthService {
     firstName?: unknown;
     lastName?: unknown;
     ip?: string;
-  }): Promise<GenericEmailResult> {
+  }): Promise<RegisterResult> {
     const ip = input.ip || "unknown";
     const retry = this.registerAttempts.retryAfterSec(`register:${ip}`);
     if (retry > 0) {
@@ -401,6 +421,9 @@ export class AuthService {
     }
 
     if (existing) {
+      if (!this.verificationRequired) {
+        throw new AuthError(409, "EMAIL_TAKEN", "An account with this email already exists. Log in instead.");
+      }
       // Never modify the existing account from a public register call
       // (password/username in this request are ignored).
       if (existing.emailVerifiedAt != null) {
@@ -420,16 +443,29 @@ export class AuthService {
       passwordHash: await this.runScrypt(() => hashPassword(input.password as string)),
       createdAt: this.now(),
       username: username || null,
-      emailVerifiedAt: null,
+      emailVerifiedAt: this.verificationRequired ? null : this.now(),
       pendingEmail: null,
     };
     try {
       this.store.createUser(user);
     } catch {
+      if (!this.verificationRequired) {
+        throw new AuthError(409, "EMAIL_TAKEN", "An account with this email already exists. Log in instead.");
+      }
       // Unique email/username race. Stay generic for email; a username
       // race is indistinguishable here, and the retry will surface
       // USERNAME_TAKEN cleanly if that was the cause.
       return this.genericEmailResult();
+    }
+    if (!this.verificationRequired) {
+      return {
+        ok: true,
+        emailVerificationRequired: false,
+        confirmationEmailSent: false,
+        mailerConfigured: this.mailer.configured,
+        message: "Account created. You're signed in.",
+        ...this.issueSession(user),
+      };
     }
     await this.sendConfirmation(user);
     return this.genericEmailResult();
@@ -461,6 +497,7 @@ export class AuthService {
 
   /** Generic: re-sends confirmation only if an unverified account exists. */
   async resendConfirmation(input: { email?: unknown; ip?: string }): Promise<GenericEmailResult> {
+    if (!this.verificationRequired) return this.genericEmailResult();
     const email = normalizeEmail(input.email);
     if (!validateEmail(email)) {
       const user = this.store.getUserByEmail(email);
@@ -486,7 +523,7 @@ export class AuthService {
         });
       }
     }
-    return this.genericEmailResult(false);
+    return this.genericEmailResult(false, "reset");
   }
 
   /** Reset via mailed token. Revokes ALL sessions + outstanding tokens. */
@@ -663,6 +700,14 @@ export class AuthService {
     }
     this.loginFailures.clear(failKey);
     if (user.emailVerifiedAt == null) {
+      if (!this.verificationRequired) {
+        // Self-heal accounts registered while confirmation was required
+        // (e.g. demo@kandl.one): correct password proves enough with the
+        // gate off, so verify in place and sign in.
+        const verifiedAt = this.now();
+        this.store.markEmailVerified(user.id, verifiedAt);
+        return this.issueSession({ ...user, emailVerifiedAt: verifiedAt });
+      }
       // Password proven, so naming the state leaks nothing new. The
       // account stays inert until the confirmation link is clicked.
       throw new AuthError(
@@ -705,18 +750,25 @@ export class AuthService {
     this.store.deleteSession(hashSessionToken(token));
   }
 
-  private genericEmailResult(verificationRequired = true): GenericEmailResult {
+  private genericEmailResult(
+    verificationRequired = this.verificationRequired,
+    kind: "confirm" | "reset" = "confirm",
+  ): GenericEmailResult {
     const configured = this.mailer.configured;
     return {
       ok: true,
       emailVerificationRequired: verificationRequired,
-      confirmationEmailSent: configured,
+      // With verification off no confirmation mail is attempted at all.
+      confirmationEmailSent: kind === "confirm" && !verificationRequired ? false : configured,
       mailerConfigured: configured,
-      message: configured
-        ? verificationRequired
-          ? "If this email can be registered, a confirmation email is on its way. Click the link to activate your account."
-          : "If an account exists for this email, a password-reset email is on its way."
-        : "Confirmation email could not be sent: mail is not configured on the hub yet. Your account is saved — use resend once mail is set up.",
+      message:
+        kind === "confirm" && !verificationRequired
+          ? "Email confirmation is not required. Log in with your account email and password."
+          : configured
+            ? kind === "confirm"
+              ? "If this email can be registered, a confirmation email is on its way. Click the link to activate your account."
+              : "If an account exists for this email, a password-reset email is on its way."
+            : "Confirmation email could not be sent: mail is not configured on the hub yet. Your account is saved — use resend once mail is set up.",
     };
   }
 

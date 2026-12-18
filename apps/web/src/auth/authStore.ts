@@ -27,7 +27,7 @@ export const AUTH_CHANGED_EVENT = "kandl-auth-changed";
 export type AuthStatus = "unknown" | "anonymous" | "authenticated" | "owner";
 
 export interface RegisterOutcome {
-  user: AuthUser;
+  user: AuthUser | null;
   signedIn: boolean;
   emailVerificationRequired: boolean;
   mailerConfigured: boolean;
@@ -40,6 +40,9 @@ export interface AuthStoreState {
   identity: string | null;
   /** null = not probed yet; false = no hub reachable (demo fallback). */
   hubAvailable: boolean | null;
+  /** Hub EMAIL_VERIFICATION_REQUIRED. Defaults true (pre-flag hubs);
+   *  false hides confirm-email UI (banner, profile resend). */
+  emailVerificationRequired: boolean;
   restore: () => Promise<void>;
   register: (input: {
     email: string;
@@ -68,11 +71,14 @@ function emitAuthChanged(status: AuthStatus, user: AuthUser | null): void {
   }
 }
 
-function initialState(): Pick<AuthStoreState, "status" | "user" | "identity" | "hubAvailable"> {
+function initialState(): Pick<
+  AuthStoreState,
+  "status" | "user" | "identity" | "hubAvailable" | "emailVerificationRequired"
+> {
   // Always start "unknown" until /api/auth/me verifies credentials with the Hub.
   // Never trust localStorage tokens optimistically — prevents Chrome DevTools
   // localStorage tampering from bypassing AuthGate before server verification.
-  return { status: "unknown", user: null, identity: null, hubAvailable: null };
+  return { status: "unknown", user: null, identity: null, hubAvailable: null, emailVerificationRequired: true };
 }
 
 let restoreInFlight: Promise<void> | null = null;
@@ -103,6 +109,9 @@ export const useKandlAuthStore = create<AuthStoreState>((set, get) => {
         const token = getSessionToken();
         try {
           const me = await authClient.me(token || undefined);
+          if (typeof me.emailVerificationRequired === "boolean") {
+            set({ emailVerificationRequired: me.emailVerificationRequired });
+          }
           if (me.user) {
             if (generation === userGeneration) {
               safeStorage.setJSON(SESSION_USER_KEY, me.user);
@@ -146,12 +155,13 @@ export const useKandlAuthStore = create<AuthStoreState>((set, get) => {
       const result = await authClient.register(input);
       const token = result.sessionToken ?? result.token ?? result.accessToken;
       const emailVerificationRequired = Boolean(result.emailVerificationRequired);
-      if (token) {
+      set({ emailVerificationRequired });
+      if (token && result.user) {
         applySession(token, result.user);
       }
       return {
-        user: result.user,
-        signedIn: Boolean(token),
+        user: result.user ?? null,
+        signedIn: Boolean(token && result.user),
         emailVerificationRequired,
         // Unknown counts as configured: only an explicit false means the
         // hub cannot send mail, and the UI must not claim "email sent".
@@ -180,6 +190,9 @@ export const useKandlAuthStore = create<AuthStoreState>((set, get) => {
 
     login: async (input) => {
       const session = await authClient.login(input);
+      if (typeof session.emailVerificationRequired === "boolean") {
+        set({ emailVerificationRequired: session.emailVerificationRequired });
+      }
       applySession(session.token, session.user);
       return session.user;
     },

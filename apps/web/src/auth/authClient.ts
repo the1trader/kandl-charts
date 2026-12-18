@@ -27,12 +27,15 @@ export interface AuthSession {
   token: string;
   expiresAt: number;
   user: AuthUser;
+  emailVerificationRequired?: boolean;
 }
 
-/** Register may or may not sign the user in: when email confirmation is
- *  required the hub can withhold the session until the link is clicked. */
+/** Register may or may not sign the user in: with email confirmation
+ *  required (hub flag on) the hub withholds the session — and the user
+ *  record, enumeration-safe — until the link is clicked. Flag off
+ *  (default): auto-verified, session + user returned immediately. */
 export interface RegisterResult {
-  user: AuthUser;
+  user?: AuthUser;
   token?: string;
   sessionToken?: string;
   accessToken?: string;
@@ -54,6 +57,7 @@ export interface MeResponse {
   identity: string;
   via: "access-token" | "session" | "loopback" | "open-access";
   expiresAt?: number;
+  emailVerificationRequired?: boolean;
 }
 
 export const HUB_UNAVAILABLE_MESSAGE =

@@ -80,7 +80,7 @@ function GateProbe({ onAction }: { onAction: () => void }) {
 
 beforeEach(() => {
   window.localStorage.clear();
-  useKandlAuthStore.setState({ status: "unknown", user: null, identity: null, hubAvailable: null });
+  useKandlAuthStore.setState({ status: "unknown", user: null, identity: null, hubAvailable: null, emailVerificationRequired: true });
 });
 
 afterEach(() => {
@@ -318,6 +318,91 @@ describe("username + account flows", () => {
     expect(screen.getByRole("button", { name: "Resend confirmation email" })).toBeInTheDocument();
     // No session was issued, so still anonymous.
     expect(screen.getByTestId("status")).toHaveTextContent("anonymous");
+  });
+
+  it("sign-up with confirmation gate off signs in immediately, no confirm state", async () => {
+    stubFetch((url) => {
+      if (url.endsWith("/api/auth/register")) {
+        return Promise.resolve(
+          jsonResponse(201, {
+            ok: true,
+            token: "ks1_testtoken",
+            accessToken: "ks1_testtoken",
+            expiresAt: Date.now() + 1000,
+            user: USER,
+            emailVerificationRequired: false,
+            confirmationEmailSent: false,
+            mailerConfigured: false,
+          }),
+        );
+      }
+      return liveHubHandler(url);
+    });
+    const onAction = vi.fn();
+    const user = userEvent.setup();
+    render(
+      <AuthGateProvider>
+        <GateProbe onAction={onAction} />
+      </AuthGateProvider>,
+    );
+    await waitFor(() => expect(screen.getByTestId("status")).toHaveTextContent("anonymous"));
+    await user.click(screen.getByRole("button", { name: "Draw trend line" }));
+    await user.type(screen.getByLabelText("Email"), "alice@example.com");
+    await user.type(screen.getByLabelText("Password"), "password-123");
+    await user.click(screen.getByRole("button", { name: "Sign up free" }));
+    await waitFor(() => expect(screen.getByTestId("status")).toHaveTextContent("authenticated"));
+    expect(onAction).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.queryByText(/Confirm your email/)).not.toBeInTheDocument();
+    expect(useKandlAuthStore.getState().emailVerificationRequired).toBe(false);
+  });
+
+  it("unverified banner hidden when gate off, shown when gate on", async () => {
+    window.localStorage.setItem("kandl_session_token", "ks1_testtoken");
+    const unverified = { ...USER, emailVerified: false };
+    stubFetch((url) => {
+      if (url.endsWith("/api/auth/me")) {
+        return Promise.resolve(
+          jsonResponse(200, {
+            user: unverified,
+            identity: USER.id,
+            via: "session",
+            emailVerificationRequired: false,
+          }),
+        );
+      }
+      return liveHubHandler(url);
+    });
+    const { unmount } = render(
+      <AuthGateProvider>
+        <GateProbe onAction={vi.fn()} />
+      </AuthGateProvider>,
+    );
+    await waitFor(() => expect(screen.getByTestId("status")).toHaveTextContent("authenticated"));
+    expect(screen.queryByText(/Confirm your email to secure/)).not.toBeInTheDocument();
+    unmount();
+
+    useKandlAuthStore.setState({ status: "unknown", user: null, identity: null, hubAvailable: null, emailVerificationRequired: true });
+    stubFetch((url) => {
+      if (url.endsWith("/api/auth/me")) {
+        return Promise.resolve(
+          jsonResponse(200, {
+            user: unverified,
+            identity: USER.id,
+            via: "session",
+            emailVerificationRequired: true,
+          }),
+        );
+      }
+      return liveHubHandler(url);
+    });
+    render(
+      <AuthGateProvider>
+        <GateProbe onAction={vi.fn()} />
+      </AuthGateProvider>,
+    );
+    await waitFor(() => expect(screen.getByTestId("status")).toHaveTextContent("authenticated"));
+    expect(screen.getByText(/Confirm your email to secure/)).toBeInTheDocument();
   });
 
   it("forgot password uses enumeration-safe copy", async () => {

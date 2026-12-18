@@ -154,6 +154,7 @@ export function createHubServer(deps: HubServerDeps) {
   const auth = new AuthService(store, {
     mailer: deps.mailer ?? createMailer(config),
     appBaseUrl: config.appBaseUrl,
+    emailVerificationRequired: config.emailVerificationRequired ?? false,
   });
   const telegramBot = deps.telegramBot ?? new TelegramBotService(store, config);
   const ipOpts = {
@@ -367,6 +368,7 @@ export function createHubServer(deps: HubServerDeps) {
         symbols: symbolNames,
         telegramConfigured: Boolean(config.telegramBotToken),
         mailerConfigured: auth.mailerConfigured,
+        emailVerificationRequired: auth.emailVerificationRequired,
         telegramBotUsername: telegramBot.getBotUsername(),
         lastTickAgeMs: tickHealth.lastTickAgeMs,
         staleCount: tickHealth.staleCount,
@@ -431,9 +433,23 @@ export function createHubServer(deps: HubServerDeps) {
         return;
       }
       try {
-        // Generic, enumeration-safe: no session until email confirmed.
+        // Verification on: generic, enumeration-safe, no session until
+        // email confirmed. Off (default): auto-verified + session now.
         const result = await auth.register({ ...body, ip });
-        sendJsonTracked(res, 201, result);
+        sendJsonTracked(
+          res,
+          201,
+          "token" in result
+            ? {
+                ...authSuccessBody(result),
+                ok: true,
+                emailVerificationRequired: false,
+                confirmationEmailSent: false,
+                mailerConfigured: result.mailerConfigured,
+                message: result.message,
+              }
+            : result,
+        );
       } catch (err) {
         sendAuthError(res, err);
       }
@@ -458,7 +474,10 @@ export function createHubServer(deps: HubServerDeps) {
       }
       try {
         const result = await auth.login({ ...body, ip });
-        sendJsonTracked(res, 200, authSuccessBody(result));
+        sendJsonTracked(res, 200, {
+          ...authSuccessBody(result),
+          emailVerificationRequired: auth.emailVerificationRequired,
+        });
       } catch (err) {
         sendAuthError(res, err);
       }
@@ -475,6 +494,7 @@ export function createHubServer(deps: HubServerDeps) {
         user: identity.user ?? null,
         identity: identity.userId,
         via: identity.via,
+        emailVerificationRequired: auth.emailVerificationRequired,
         ...(identity.sessionExpiresAt ? { expiresAt: identity.sessionExpiresAt } : {}),
       });
       return;
