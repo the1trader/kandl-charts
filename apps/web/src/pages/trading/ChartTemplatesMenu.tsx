@@ -334,6 +334,10 @@ export function ChartTemplatesMenu(props: ChartTemplatesMenuProps) {
             <div className="px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
               Layout templates
             </div>
+            <div className="px-3 pb-1.5 text-[11px] text-muted-foreground">
+              {templates.length} of {plan.limits.maxLayoutSyncs} templates · {plan.limits.label}
+              {plan.tier !== "premium" ? " (Free: 2, Pro: 5, Premium: 7)" : ""}
+            </div>
             <AutosaveRow
               enabled={autosave}
               onToggle={() => updateChartPreferences({ chartTemplateAutosave: !autosave })}
