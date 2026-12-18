@@ -233,6 +233,7 @@ export function createHubServer(deps: HubServerDeps) {
     mailer,
     appBaseUrl: config.appBaseUrl,
     signupMode: config.signupMode,
+    presetAllowlistEmails: config.signupAllowlistEmails,
     emailVerificationRequired: config.emailVerificationRequired ?? true,
   });
   const invites = new InviteService(store, config.appBaseUrl);
@@ -385,12 +386,21 @@ export function createHubServer(deps: HubServerDeps) {
 
   const clientIp = (req: http.IncomingMessage): string => extractClientIp(req, ipOpts);
 
-  /** Admin = ADMIN_USERS match by userId or account username (owner included). */
+  /**
+   * Admin = ADMIN_USERS match by userId/username OR ADMIN_EMAILS match by
+   * account email (owner included). Email match survives username changes,
+   * so the operator never locks himself out of Club invites by renaming.
+   */
+  const isAdminAccount = (account: { username?: string | null; email?: string | null } | null | undefined): boolean =>
+    Boolean(
+      account &&
+        ((account.username && config.adminUsers.has(account.username)) ||
+          (account.email && config.adminEmails?.has(account.email.trim().toLowerCase()))),
+    );
   const isAdminIdentity = (identity: ResolvedIdentity | null): boolean => {
     if (!identity) return false;
     if (identity.userId === "owner" || config.adminUsers.has(identity.userId)) return true;
-    const username = identity.user?.username ?? store.getUserById(identity.userId)?.username;
-    return Boolean(username && config.adminUsers.has(username));
+    return isAdminAccount(identity.user ?? store.getUserById(identity.userId));
   };
 
   // History backfill single-flight: many devices scrolling back over the
@@ -456,7 +466,13 @@ export function createHubServer(deps: HubServerDeps) {
   };
 
   const resolveUserTier = (userId: string): PlanTier => {
-    const mapped = config.userTiers?.[userId];
+    const account = store.getUserById(userId);
+    // Admin identities (incl. ADMIN_EMAILS) are premium-equivalent, and
+    // USER_TIERS may key by username as documented in fly.toml.
+    if (isAdminAccount(account)) return "premium";
+    const mapped =
+      config.userTiers?.[userId] ??
+      (account?.username ? config.userTiers?.[account.username] : undefined);
     if (mapped) return mapped;
     return config.defaultPlanTier ?? "free";
   };
@@ -472,6 +488,8 @@ export function createHubServer(deps: HubServerDeps) {
         defaultPlanTier: config.defaultPlanTier,
         adminUsers: config.adminUsers,
         username: store.getUserById(userId)?.username ?? null,
+        adminEmails: config.adminEmails,
+        email: store.getUserById(userId)?.email ?? null,
       }),
       config.maxActiveTabsPerUser,
     );
@@ -915,6 +933,8 @@ export function createHubServer(deps: HubServerDeps) {
       pathname.startsWith("/api/admin/allowlist/") ||
       pathname === "/api/admin/access-requests" ||
       pathname.startsWith("/api/admin/access-requests/") ||
+      pathname === "/api/admin/users" ||
+      pathname === "/api/admin/users/rename" ||
       pathname === "/api/admin/stats"
     ) {
       const adminIdentity = resolveIdentity(req, reqUrl);
@@ -1031,6 +1051,28 @@ export function createHubServer(deps: HubServerDeps) {
           }
         } catch (err) {
           sendAccessRequestError(res, err);
+        }
+        return;
+      }
+      if (pathname === "/api/admin/users" && req.method === "GET") {
+        sendJsonTracked(res, 200, {
+          users: store.listRecentUsers(100).map((u) => ({ ...u, isAdmin: isAdminAccount(u) })),
+          adminUsers: [...config.adminUsers],
+          adminEmails: [...(config.adminEmails ?? [])],
+        });
+        return;
+      }
+      if (pathname === "/api/admin/users/rename" && req.method === "POST") {
+        const body = (await readBodyJson<Record<string, unknown>>(req, 16_384).catch(() => null)) ?? {};
+        try {
+          const result = auth.adminRenameUsername({
+            email: body.email,
+            username: body.username,
+            releaseHolder: body.releaseHolder,
+          });
+          sendJsonTracked(res, 200, { ok: true, ...result });
+        } catch (err) {
+          sendAuthError(res, err);
         }
         return;
       }

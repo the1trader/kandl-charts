@@ -372,6 +372,9 @@ export interface AuthServiceOptions {
    * default stays "open" so direct unit construction is unchanged.
    */
   signupMode?: "invite" | "open";
+  /** Preset allowlist emails (env): may register in invite mode without
+   *  an invite code, same as DB allowlist rows. Normalized lowercase. */
+  presetAllowlistEmails?: Set<string>;
   now?: () => number;
 }
 
@@ -416,6 +419,7 @@ export class AuthService {
   private readonly scryptGate: ConcurrencySemaphore;
   private readonly maxSessionsPerUser: number;
   private readonly signupMode: "invite" | "open";
+  private readonly presetAllowlistEmails: Set<string>;
   private readonly now: () => number;
   private dummyHashPromise: Promise<string> | null = null;
   /** Monotonic session-issue clock: pruneExcessUserSessions orders by
@@ -481,6 +485,9 @@ export class AuthService {
     );
     this.maxSessionsPerUser = opts.maxSessionsPerUser ?? 10;
     this.signupMode = opts.signupMode ?? "open";
+    this.presetAllowlistEmails = new Set(
+      [...(opts.presetAllowlistEmails ?? [])].map((e) => e.trim().toLowerCase()).filter(Boolean),
+    );
   }
 
   // ── Persisted rate limiting (SQLite auth_rate_events) ──────
@@ -591,7 +598,7 @@ export class AuthService {
     // The code is only *consumed* atomically with new-user creation
     // below — a re-register of an existing email never burns it.
     let inviteCodeHash: string | null = null;
-    if (this.signupMode === "invite" && !this.store.isAllowlisted(email)) {
+    if (this.signupMode === "invite" && !this.store.isAllowlisted(email) && !this.presetAllowlistEmails.has(email)) {
       const code = typeof input.inviteCode === "string" ? input.inviteCode.trim() : "";
       const invite = code ? this.store.getInviteByCodeHash(hashInviteCode(code)) : null;
       const valid =
@@ -929,6 +936,49 @@ export class AuthService {
       throw new AuthError(409, "USERNAME_TAKEN", "That username is taken. Pick another.");
     }
     return toPublicUser(this.store.getUserById(user.id)!);
+  }
+
+  /**
+   * Admin: rename an account's username by email (operator account
+   * recovery — e.g. claiming @the1trader for the owner's email when the
+   * account was created under another name). If another account holds
+   * the name: a stale unverified squat is released as in profile claims;
+   * a verified/recent holder blocks with 409 unless `releaseHolder` is
+   * explicitly set, in which case the holder's username is nulled (the
+   * account itself, its data and login survive — release, not delete).
+   * Returns the renamed public user plus who was released, if anyone.
+   */
+  adminRenameUsername(input: {
+    email?: unknown;
+    username?: unknown;
+    releaseHolder?: unknown;
+  }): { user: PublicUser; releasedHolderEmail: string | null } {
+    const email = normalizeEmail(input.email);
+    if (!email) throw new AuthError(400, "INVALID_EMAIL", "Enter a valid email address.");
+    const username = normalizeUsername(input.username);
+    const usernameError = validateUsername(username);
+    if (usernameError) throw new AuthError(400, "INVALID_USERNAME", usernameError);
+    const target = this.store.getUserByEmail(email);
+    if (!target) throw new AuthError(404, "USER_NOT_FOUND", "No account with that email.");
+    let releasedHolderEmail: string | null = null;
+    const holder = this.store.getUserByUsername(username);
+    if (holder && holder.id !== target.id) {
+      const staleSquat =
+        holder.emailVerifiedAt == null &&
+        this.now() - holder.createdAt > CONFIRM_TOKEN_TTL_MS;
+      if (staleSquat || input.releaseHolder === true) {
+        this.store.updateUserProfile(holder.id, { username: null });
+        releasedHolderEmail = holder.email;
+      } else {
+        throw new AuthError(409, "USERNAME_TAKEN", "That username is taken. Pick another.");
+      }
+    }
+    try {
+      this.store.updateUserProfile(target.id, { username });
+    } catch {
+      throw new AuthError(409, "USERNAME_TAKEN", "That username is taken. Pick another.");
+    }
+    return { user: toPublicUser(this.store.getUserById(target.id)!), releasedHolderEmail };
   }
 
   async login(input: { email?: unknown; password?: unknown; ip?: string }): Promise<AuthSuccess> {

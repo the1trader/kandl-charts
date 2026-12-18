@@ -114,10 +114,13 @@ export function resolveAlertTier(
     defaultPlanTier?: PlanTier;
     adminUsers?: Set<string>;
     username?: string | null;
+    adminEmails?: Set<string>;
+    email?: string | null;
   } = {},
 ): PlanTier {
   if (userId === "owner" || opts.adminUsers?.has(userId)) return "premium";
   if (opts.username && opts.adminUsers?.has(opts.username)) return "premium";
+  if (opts.email && opts.adminEmails?.has(opts.email.trim().toLowerCase())) return "premium";
   return (
     opts.userTiers?.[userId] ??
     (opts.username ? opts.userTiers?.[opts.username] : undefined) ??
