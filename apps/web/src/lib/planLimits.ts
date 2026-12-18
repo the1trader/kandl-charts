@@ -15,6 +15,14 @@ export interface PlanLimits {
   maxCustomIndicators: number | null;
   maxTotalIndicators: number | null;
   /** Maximum saved chart templates (free 2, pro 5, premium 7). */
+  maxTemplates: number;
+  /** Maximum saved layouts (free 2, pro 5, premium 7). */
+  maxLayouts: number;
+  /**
+   * @deprecated Alias of maxTemplates (the hub's old name for the
+   * template quota). Kept populated for ChartTemplatesMenu until it
+   * migrates to maxTemplates; do not use in new code.
+   */
   maxLayoutSyncs: number;
   replayMaxBars: number;
   unlimitedDrawings: true;
@@ -32,6 +40,8 @@ export const PLAN_LIMITS: Record<PlanTier, PlanLimits> = {
     maxBuiltInIndicators: 2,
     maxCustomIndicators: 1,
     maxTotalIndicators: 3,
+    maxTemplates: 2,
+    maxLayouts: 2,
     maxLayoutSyncs: 2,
     replayMaxBars: 2_000,
     unlimitedDrawings: true,
@@ -47,6 +57,8 @@ export const PLAN_LIMITS: Record<PlanTier, PlanLimits> = {
     maxBuiltInIndicators: 10,
     maxCustomIndicators: 5,
     maxTotalIndicators: 15,
+    maxTemplates: 5,
+    maxLayouts: 5,
     maxLayoutSyncs: 5,
     replayMaxBars: 5_000,
     unlimitedDrawings: true,
@@ -62,6 +74,8 @@ export const PLAN_LIMITS: Record<PlanTier, PlanLimits> = {
     maxBuiltInIndicators: null,
     maxCustomIndicators: null,
     maxTotalIndicators: null,
+    maxTemplates: 7,
+    maxLayouts: 7,
     maxLayoutSyncs: 7,
     replayMaxBars: 10_000,
     unlimitedDrawings: true,
@@ -100,9 +114,21 @@ export async function refreshPlanState(): Promise<PlanState> {
     const res: HubPlanResponse = await kandlPlanApi.get();
     const tier: PlanTier =
       res.tier === "pro" || res.tier === "premium" ? res.tier : "free";
+    // Hub rename: maxLayoutSyncs (old hub) counted templates; new hub
+    // sends maxTemplates + maxLayouts. Accept either, keep the
+    // deprecated alias populated from maxTemplates.
+    const rawLimits = res.limits ?? ({} as HubPlanResponse["limits"]);
+    const limits: PlanLimits = { ...PLAN_LIMITS[tier], ...rawLimits };
+    if (rawLimits.maxTemplates == null && rawLimits.maxLayoutSyncs != null) {
+      limits.maxTemplates = rawLimits.maxLayoutSyncs;
+    }
+    if (rawLimits.maxLayouts == null) {
+      limits.maxLayouts = PLAN_LIMITS[tier].maxLayouts;
+    }
+    limits.maxLayoutSyncs = limits.maxTemplates;
     cachedPlan = {
       tier,
-      limits: { ...PLAN_LIMITS[tier], ...(res.limits ?? {}) },
+      limits,
       alertsToday: Number(res.usage?.alertsToday ?? 0),
       activeAlerts: Number(res.usage?.activeAlerts ?? 0),
       telegramToday: Number(res.usage?.telegramToday ?? 0),

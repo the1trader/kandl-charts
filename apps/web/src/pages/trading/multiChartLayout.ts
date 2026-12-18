@@ -1,5 +1,9 @@
 import { cn } from "../../lib/utils.ts";
-import { markSyncDirty, readScoped, writeScoped } from "../../sync/userSync.ts";
+import {
+  markSyncDirty,
+  readSectionScoped,
+  writeSectionScoped,
+} from "../../sync/userSync.ts";
 import {
   compareIntervals,
   parseInterval,
@@ -352,18 +356,18 @@ export function readStoredLayout(seed: {
   symbol: string;
   timeframe: Timeframe;
 }): MultiChartLayout {
-  return parseLayout(readScoped(LAYOUT_STORAGE_BASE), seed);
+  return parseLayout(readSectionScoped(LAYOUT_STORAGE_BASE), seed);
 }
 
 /** Write-through: scoped cache immediately, account copy debounced. */
 export function persistLayout(layout: MultiChartLayout): void {
-  writeScoped(LAYOUT_STORAGE_BASE, serializeLayout(layout));
+  writeSectionScoped(LAYOUT_STORAGE_BASE, serializeLayout(layout));
   markSyncDirty(LAYOUT_SYNC_KEY);
 }
 
 /** Sync entity `layout:multi` — local value for upload. */
 export function readLayoutSyncValue(): string | null {
-  return readScoped(LAYOUT_STORAGE_BASE);
+  return readSectionScoped(LAYOUT_STORAGE_BASE);
 }
 
 /**
@@ -373,7 +377,7 @@ export function readLayoutSyncValue(): string | null {
 export function applyLayoutSyncValue(value: string): void {
   // Validate before caching so a corrupt server blob can't wedge the UI.
   const layout = parseLayout(value, { symbol: "XAUUSD", timeframe: "15m" });
-  writeScoped(LAYOUT_STORAGE_BASE, serializeLayout(layout));
+  writeSectionScoped(LAYOUT_STORAGE_BASE, serializeLayout(layout));
   if (typeof window !== "undefined") {
     window.dispatchEvent(new Event(LAYOUT_UPDATED_EVENT));
   }

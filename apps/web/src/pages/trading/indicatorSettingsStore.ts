@@ -1,6 +1,10 @@
 import { useSyncExternalStore } from "react";
 import { INDICATOR_REGISTRY, type IndicatorType } from "../../lib/indicators.ts";
-import { markSyncDirty, readScoped, writeScoped } from "../../sync/userSync.ts";
+import {
+  markSyncDirty,
+  readSectionScoped,
+  writeSectionScoped,
+} from "../../sync/userSync.ts";
 import type { LinePatternStyle } from "../../hooks/useChartPreferences.ts";
 
 export interface BuiltInIndicatorOverride {
@@ -17,7 +21,7 @@ let cache: Partial<Record<IndicatorType, BuiltInIndicatorOverride>> | null = nul
 function readOverrides(): Partial<Record<IndicatorType, BuiltInIndicatorOverride>> {
   if (cache !== null) return cache;
   try {
-    const raw = readScoped(STORAGE_KEY);
+    const raw = readSectionScoped(STORAGE_KEY);
     if (raw) {
       const parsed = JSON.parse(raw);
       if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
@@ -35,7 +39,7 @@ function readOverrides(): Partial<Record<IndicatorType, BuiltInIndicatorOverride
 function writeOverrides(next: Partial<Record<IndicatorType, BuiltInIndicatorOverride>>): void {
   cache = next;
   try {
-    writeScoped(STORAGE_KEY, JSON.stringify(next));
+    writeSectionScoped(STORAGE_KEY, JSON.stringify(next));
   } catch {
     // ignore
   }
@@ -49,7 +53,7 @@ function writeOverrides(next: Partial<Record<IndicatorType, BuiltInIndicatorOver
  * device does not overwrite the account copy with an empty set.
  */
 export function readIndicatorSnapshot(): string | null {
-  if (cache === null && readScoped(STORAGE_KEY) === null) return null;
+  if (cache === null && readSectionScoped(STORAGE_KEY) === null) return null;
   return JSON.stringify(readOverrides());
 }
 
@@ -67,7 +71,7 @@ export function applyIndicatorSnapshot(value: string): void {
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
   cache = parsed as Partial<Record<IndicatorType, BuiltInIndicatorOverride>>;
   try {
-    writeScoped(STORAGE_KEY, JSON.stringify(cache));
+    writeSectionScoped(STORAGE_KEY, JSON.stringify(cache));
   } catch {
     // ignore
   }

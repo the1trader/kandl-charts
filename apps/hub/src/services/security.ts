@@ -104,7 +104,12 @@ export type ApiRateBucket = "read" | "write" | "storage-write";
 export function apiRateBucketFor(method: string | undefined, pathname: string): ApiRateBucket {
   const m = (method || "GET").toUpperCase();
   if (m === "GET" || m === "HEAD") return "read";
+  // Layout autosaves are storage-sync-class writes (debounced, frequent);
+  // they share that bucket so they never starve alert/profile writes.
   if (pathname.startsWith("/api/storage/")) return "storage-write";
+  if (pathname === "/api/layouts" || pathname.startsWith("/api/layouts/")) {
+    return "storage-write";
+  }
   return "write";
 }
 
@@ -422,7 +427,7 @@ export interface StorageWriteContext {
 
 /**
  * Authoritative storage-write entitlement: per-value cap, per-tier
- * key/byte quotas, and the synced-layout count cap. Identity scoping
+ * key/byte quotas, and the saved-template count cap. Identity scoping
  * (IDOR) is structural — routes key every read/write by the resolved
  * userId, never a client-supplied owner — this guards plan limits.
  */
@@ -454,16 +459,19 @@ export function checkStorageWriteEntitlement(ctx: StorageWriteContext): Entitlem
     };
   }
   // layout:multi is ONE synced split-screen layout by construction; the
-  // count cap applies to template collections.
+  // count cap applies to template collections (maxTemplates — this quota
+  // always counted templates; saved layouts have their own maxLayouts).
+  // Error code stays LAYOUT_SYNC_LIMIT for one release: shipped web may
+  // match on it; only the copy now says templates.
   if (isLayoutStorageKey(ctx.key) && ctx.key !== "layout:multi") {
     const count = countLayoutEntries(ctx.value);
-    if (count !== null && count > ctx.limits.maxLayoutSyncs) {
+    if (count !== null && count > ctx.limits.maxTemplates) {
       return {
         allowed: false,
         status: 403,
         code: "LAYOUT_SYNC_LIMIT",
-        error: `Layout sync limit reached (${ctx.limits.maxLayoutSyncs} on ${ctx.limits.label}). Upgrade for more synced layouts.`,
-        limit: ctx.limits.maxLayoutSyncs,
+        error: `Template limit reached (${ctx.limits.maxTemplates} on ${ctx.limits.label}). Upgrade for more saved templates.`,
+        limit: ctx.limits.maxTemplates,
         used: count,
       };
     }

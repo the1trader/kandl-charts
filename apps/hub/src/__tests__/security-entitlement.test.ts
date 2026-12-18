@@ -36,7 +36,7 @@ describe("storage entitlement helper", () => {
     ).toBe(true);
   });
 
-  it("enforces layout cap on legacy oc_chart_templates key (old route missed it)", () => {
+  it("enforces template cap on legacy oc_chart_templates key (old route missed it)", () => {
     const two = JSON.stringify([{ id: "a" }, { id: "b" }, { id: "c" }]); // free cap = 2
     const verdict = checkStorageWriteEntitlement({
       ...baseCtx,
@@ -45,7 +45,8 @@ describe("storage entitlement helper", () => {
     });
     expect(verdict.allowed).toBe(false);
     expect(verdict.code).toBe("LAYOUT_SYNC_LIMIT");
-    expect(verdict.limit).toBe(free.maxLayoutSyncs);
+    expect(verdict.limit).toBe(free.maxTemplates);
+    expect(verdict.error).toContain("Template limit");
   });
 
   it("counts wrapped template shapes, not just bare arrays", () => {

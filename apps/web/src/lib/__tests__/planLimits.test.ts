@@ -16,9 +16,20 @@ describe("alert abuse tier limits", () => {
 
 describe("chart template tier limits", () => {
   it("free 2 / pro 5 / premium 7 (mirrors hub entitlements)", () => {
-    expect(PLAN_LIMITS.free.maxLayoutSyncs).toBe(2);
-    expect(PLAN_LIMITS.pro.maxLayoutSyncs).toBe(5);
-    expect(PLAN_LIMITS.premium.maxLayoutSyncs).toBe(7);
+    expect(PLAN_LIMITS.free.maxTemplates).toBe(2);
+    expect(PLAN_LIMITS.pro.maxTemplates).toBe(5);
+    expect(PLAN_LIMITS.premium.maxTemplates).toBe(7);
+    // Deprecated alias stays populated for ChartTemplatesMenu.
+    expect(PLAN_LIMITS.free.maxLayoutSyncs).toBe(PLAN_LIMITS.free.maxTemplates);
+    expect(PLAN_LIMITS.premium.maxLayoutSyncs).toBe(PLAN_LIMITS.premium.maxTemplates);
+  });
+});
+
+describe("layout tier limits", () => {
+  it("free 2 / pro 5 / premium 7 layouts", () => {
+    expect(PLAN_LIMITS.free.maxLayouts).toBe(2);
+    expect(PLAN_LIMITS.pro.maxLayouts).toBe(5);
+    expect(PLAN_LIMITS.premium.maxLayouts).toBe(7);
   });
 });
 

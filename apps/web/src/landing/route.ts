@@ -44,9 +44,35 @@ export const INVITE_TITLE = "Club member invite — Kandl Charts";
 export const INVITE_DESCRIPTION =
   "Kandl Charts is for club members. Use your one-time invite link to create your account.";
 
+/** Layout IDs are 10-char base62, server-generated (see layouts/). */
+export const LAYOUT_ID_PATTERN = /^[0-9A-Za-z]{10}$/;
+
+export function isLayoutId(value: string): boolean {
+  return LAYOUT_ID_PATTERN.test(value);
+}
+
+/**
+ * Layout ID from "/chart/<id>", or null for bare "/chart" and for any
+ * malformed segment (malformed IDs are treated as bare /chart — the
+ * layout store then opens the last-opened layout and corrects the URL).
+ */
+export function parseLayoutId(pathname: string): string | null {
+  const path = pathname.replace(/\/+$/, "") || "/";
+  const match = /^\/chart\/([^/]+)$/.exec(path);
+  const segment = match?.[1];
+  if (segment == null) return null;
+  return isLayoutId(segment) ? segment : null;
+}
+
+/** True for "/chart" and "/chart/<segment>" (valid ID or not). */
+export function isChartPath(pathname: string): boolean {
+  const path = pathname.replace(/\/+$/, "") || "/";
+  return path === "/chart" || /^\/chart\/[^/]+$/.test(path);
+}
+
 export function resolveRoute(pathname: string): AppRoute {
   const path = pathname.replace(/\/+$/, "") || "/";
-  if (path === "/chart") return "chart";
+  if (isChartPath(path)) return "chart";
   if (path === "/invite") return "invite";
   if (path === "/verify-email") return "verify-email";
   if (path === "/forgot-password") return "forgot-password";
@@ -59,7 +85,7 @@ export function isUnknownPath(pathname: string): boolean {
   const path = pathname.replace(/\/+$/, "") || "/";
   return (
     path !== "/" &&
-    path !== "/chart" &&
+    !isChartPath(path) &&
     path !== "/invite" &&
     path !== "/verify-email" &&
     path !== "/forgot-password" &&

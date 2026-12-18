@@ -48,6 +48,7 @@ import {
   stepBarReplay,
   type BarReplayState,
 } from "./trading/barReplay.ts";
+import { useLayouts } from "../layouts/index.ts";
 import { BarReplayBar } from "./trading/BarReplayBar.tsx";
 import { formatTabTitle } from "./trading/tabTitle.ts";
 import { findPrevDayClose } from "./trading/useChartEnhancements.ts";
@@ -457,20 +458,37 @@ export function TradingPage() {
     return () => window.removeEventListener("keydown", onKey);
   }, [alignTerminalToPane, maximizedPaneId]);
 
-  // Browser tab title, TradingView-style: "XAUUSD 3,671.31 ▲ +0.36% Kandl
-  // Charts", live with price (throttled ~1s), pair-driven. Landing keeps
-  // its static title (Root). Restore static chart title on unmount.
-  const tabTitleRef = useRef<{ text: string; at: number }>({ text: "", at: 0 });
+  // Browser tab title, TradingView-style: "XAUUSD 3,671.31 ▲ +0.36% ·
+  // My layout" (brand suffix instead of a layout name in fallback /
+  // anonymous mode), live with price (throttled ~1s), pair-driven.
+  // Landing keeps its static title (Root). Restore static chart title
+  // on unmount.
+  const { status: layoutsStatus, currentName: currentLayoutName } = useLayouts();
+  const tabLayoutName = layoutsStatus === "ready" ? currentLayoutName : null;
+  const tabTitleRef = useRef<{ text: string; at: number; layoutName: string | null }>({
+    text: "",
+    at: 0,
+    layoutName: null,
+  });
   useEffect(() => {
     const price = tick?.bid ?? candles?.[candles.length - 1]?.close;
     const prevDayClose = candles && candles.length > 0 ? findPrevDayClose(candles) : null;
-    const text = formatTabTitle({ symbol: selectedSymbol, price, prevDayClose, pipDigits });
+    const text = formatTabTitle({
+      symbol: selectedSymbol,
+      price,
+      prevDayClose,
+      pipDigits,
+      layoutName: tabLayoutName,
+    });
     const now = Date.now();
-    if (text !== tabTitleRef.current.text && now - tabTitleRef.current.at >= 1000) {
-      tabTitleRef.current = { text, at: now };
+    // Price updates throttle to ~1s; a layout switch/rename shows at once
+    // (and must not wait for the next tick on a closed market).
+    const layoutChanged = tabLayoutName !== tabTitleRef.current.layoutName;
+    if (text !== tabTitleRef.current.text && (layoutChanged || now - tabTitleRef.current.at >= 1000)) {
+      tabTitleRef.current = { text, at: now, layoutName: tabLayoutName };
       document.title = text;
     }
-  }, [selectedSymbol, tick?.bid, candles, pipDigits]);
+  }, [selectedSymbol, tick?.bid, candles, pipDigits, tabLayoutName]);
   useEffect(
     () => () => {
       document.title = "Kandl Charts — Live Chart";

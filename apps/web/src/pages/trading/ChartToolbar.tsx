@@ -85,6 +85,7 @@ import {
 import type { Timeframe } from "./intervals.ts";
 import { TimeframeSelector } from "./TimeframePicker.tsx";
 import { ChartTemplatesMenu } from "./ChartTemplatesMenu.tsx";
+import { LayoutMenu } from "./LayoutMenu.tsx";
 import { LayoutPicker } from "./LayoutPicker.tsx";
 import type {
   LayoutKind,
@@ -710,6 +711,10 @@ export function ChartToolbar({
       {REPLAY_ENABLED && hasTrading && replayAccountId != null && (
         <ReplayHUD accountId={replayAccountId} />
       )}
+
+      {/* Saved layouts (layout IDs): current name + switch menu; renders
+          nothing until layouts are ready, so fallback/anon is unchanged */}
+      <LayoutMenu />
 
       {/* Chart layout templates (save/load/autosave) */}
       {onSetIndicators && onSetPlugins && (

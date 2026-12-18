@@ -2,7 +2,9 @@
  * Browser tab title, TradingView-style (studied 2026-12-17 in Thomas's
  * Chrome): "XAUUSD 3,671.31 ▲ +0.36% 🦅Futures" — symbol, live price,
  * arrow + signed day-change %, layout name. No timeframe, no exchange.
- * Ours ends with the brand instead of a layout name: "… Kandl Charts".
+ * With a layout name (layout IDs Phase 1) ours matches TV exactly:
+ * "… · My layout". Without one (fallback / anonymous) it ends with the
+ * brand instead: "… Kandl Charts".
  * Updates live as price ticks (caller throttles to ~1s).
  */
 
@@ -21,10 +23,15 @@ export function formatTabTitle(args: {
   price: number | null | undefined;
   prevDayClose: number | null | undefined;
   pipDigits: number;
+  /** Current layout name; null/undefined in fallback or anonymous mode. */
+  layoutName?: string | null;
 }): string {
   const { symbol, price, prevDayClose, pipDigits } = args;
+  const layoutName = args.layoutName?.trim() ? args.layoutName.trim() : null;
+  // Layout name replaces the brand suffix, TV-style: "… · My layout".
+  const suffix = layoutName ? ` · ${layoutName}` : " Kandl Charts";
   if (price == null || !Number.isFinite(price) || price <= 0) {
-    return `${symbol} · Kandl Charts`;
+    return layoutName ? `${symbol} · ${layoutName}` : `${symbol} · Kandl Charts`;
   }
   const digits = tabPriceDigits(symbol, pipDigits);
   const priceText = price.toLocaleString("en-US", {
@@ -32,11 +39,11 @@ export function formatTabTitle(args: {
     maximumFractionDigits: digits,
   });
   if (prevDayClose == null || !Number.isFinite(prevDayClose) || prevDayClose <= 0) {
-    return `${symbol} ${priceText} Kandl Charts`;
+    return `${symbol} ${priceText}${suffix}`;
   }
   const pct = ((price - prevDayClose) / prevDayClose) * 100;
   const arrow = pct >= 0 ? "▲" : "▼";
   // TV trims a trailing zero: +2.3% not +2.30%.
   const pctText = `${pct >= 0 ? "+" : "-"}${Math.abs(pct).toFixed(2).replace(/0$/, "")}%`;
-  return `${symbol} ${priceText} ${arrow} ${pctText} Kandl Charts`;
+  return `${symbol} ${priceText} ${arrow} ${pctText}${suffix}`;
 }

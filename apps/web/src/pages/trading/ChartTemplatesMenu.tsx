@@ -293,10 +293,10 @@ export function ChartTemplatesMenu(props: ChartTemplatesMenuProps) {
   };
   const addTemplateInner = (name: string) => {
     const exists = templates.some((t) => t.name === name);
-    if (!exists && templates.length >= plan.limits.maxLayoutSyncs) {
+    if (!exists && templates.length >= plan.limits.maxTemplates) {
       toast.warning(
         "Chart template limit reached",
-        `${plan.limits.label} allows ${plan.limits.maxLayoutSyncs} chart templates (Free: 2, Pro: 5, Premium: 7). Delete one or upgrade to save more.`,
+        `${plan.limits.label} allows ${plan.limits.maxTemplates} chart templates (Free: 2, Pro: 5, Premium: 7). Delete one or upgrade to save more.`,
       );
       return;
     }
@@ -335,7 +335,7 @@ export function ChartTemplatesMenu(props: ChartTemplatesMenuProps) {
               Layout templates
             </div>
             <div className="px-3 pb-1.5 text-[11px] text-muted-foreground">
-              {templates.length} of {plan.limits.maxLayoutSyncs} templates · {plan.limits.label}
+              {templates.length} of {plan.limits.maxTemplates} templates · {plan.limits.label}
               {plan.tier !== "premium" ? " (Free: 2, Pro: 5, Premium: 7)" : ""}
             </div>
             <AutosaveRow

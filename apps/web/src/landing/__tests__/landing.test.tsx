@@ -33,7 +33,7 @@ describe("resolveRoute", () => {
 
   it("falls back to the landing page for unknown paths", () => {
     expect(resolveRoute("/nope")).toBe("landing");
-    expect(resolveRoute("/chart/extra")).toBe("landing");
+    expect(resolveRoute("/chart/extra")).toBe("chart"); // malformed layout ID = bare /chart
     expect(isUnknownPath("/nope")).toBe(true);
     expect(isUnknownPath("/")).toBe(false);
     expect(isUnknownPath("/chart")).toBe(false);
