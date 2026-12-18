@@ -248,6 +248,29 @@ export function cycleActivePane(prev: MultiChartLayout, dir: 1 | -1): MultiChart
   return { ...prev, activePaneId: next.id };
 }
 
+/**
+ * Pan/zoom (visible-range) propagation decision. Time sync OFF means a
+ * pane's canvas is fully independent — scrolling or zooming it must
+ * never move another pane. Crosshair sync is separate and never
+ * propagates range.
+ */
+export function shouldPropagateRange(
+  sync: LayoutSyncPrefs,
+  sourcePaneId: string,
+  targetPaneId: string,
+): boolean {
+  return sync.time && sourcePaneId !== targetPaneId;
+}
+
+/** Crosshair propagation decision (position only, never the view). */
+export function shouldPropagateCrosshair(
+  sync: LayoutSyncPrefs,
+  sourcePaneId: string,
+  targetPaneId: string,
+): boolean {
+  return sync.crosshair && sourcePaneId !== targetPaneId;
+}
+
 export function activePane(layout: MultiChartLayout): ChartPaneState {
   return layout.panes.find((p) => p.id === layout.activePaneId) ?? layout.panes[0]!;
 }

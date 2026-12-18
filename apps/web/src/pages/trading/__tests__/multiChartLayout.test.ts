@@ -2,6 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   activePane,
   cycleActivePane,
+  DEFAULT_LAYOUT_SYNC,
+  shouldPropagateCrosshair,
+  shouldPropagateRange,
   parseLayout,
   serializeLayout,
   singleLayout,
@@ -97,6 +100,46 @@ describe("sync propagation", () => {
     layout = withActivePane(layout, layout.panes[1]!.id);
     layout = withSyncPref(layout, "symbol", true);
     expect(layout.panes.map((p) => p.symbol)).toEqual(["EURUSD", "EURUSD"]);
+  });
+});
+
+describe("scroll & zoom (time) sync", () => {
+  it("defaults OFF for new layouts", () => {
+    expect(DEFAULT_LAYOUT_SYNC.time).toBe(false);
+    expect(singleLayout(seed).sync.time).toBe(false);
+  });
+
+  it("off: pan/zoom on one pane never propagates range to another", () => {
+    const layout = withLayoutKind(singleLayout(seed), "two-cols");
+    const [a, b] = layout.panes;
+    expect(shouldPropagateRange(layout.sync, a!.id, b!.id)).toBe(false);
+    expect(shouldPropagateRange(layout.sync, b!.id, a!.id)).toBe(false);
+  });
+
+  it("on: range propagates to other panes, never back to the source", () => {
+    let layout = withLayoutKind(singleLayout(seed), "two-cols");
+    layout = withSyncPref(layout, "time", true);
+    const [a, b] = layout.panes;
+    expect(shouldPropagateRange(layout.sync, a!.id, b!.id)).toBe(true);
+    expect(shouldPropagateRange(layout.sync, a!.id, a!.id)).toBe(false);
+  });
+
+  it("crosshair on + scroll&zoom off: cursor syncs, range does not", () => {
+    const layout = withLayoutKind(singleLayout(seed), "two-cols");
+    const [a, b] = layout.panes;
+    expect(layout.sync.crosshair).toBe(true);
+    expect(shouldPropagateCrosshair(layout.sync, a!.id, b!.id)).toBe(true);
+    expect(shouldPropagateRange(layout.sync, a!.id, b!.id)).toBe(false);
+    const off = withSyncPref(layout, "crosshair", false);
+    expect(shouldPropagateCrosshair(off.sync, a!.id, b!.id)).toBe(false);
+  });
+
+  it("toggle persists through serialize/parse (reload / account copy)", () => {
+    let layout = withLayoutKind(singleLayout(seed), "two-cols");
+    layout = withSyncPref(layout, "time", true);
+    expect(parseLayout(serializeLayout(layout), seed).sync.time).toBe(true);
+    layout = withSyncPref(layout, "time", false);
+    expect(parseLayout(serializeLayout(layout), seed).sync.time).toBe(false);
   });
 });
 

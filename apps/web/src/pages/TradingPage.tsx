@@ -62,6 +62,8 @@ import {
   paneCellClass,
   persistLayout,
   readStoredLayout,
+  shouldPropagateCrosshair,
+  shouldPropagateRange,
   withActivePane,
   withLayoutKind,
   withPaneSymbol,
@@ -377,7 +379,12 @@ export function TradingPage() {
 
   const handleLayoutSyncChange = useCallback(
     (key: keyof LayoutSyncPrefs, value: boolean) => {
-      setMultiLayout(withSyncPref(layoutRef.current, key, value));
+      const next = withSyncPref(layoutRef.current, key, value);
+      // Update the ref synchronously so pan/zoom + crosshair fan-out
+      // honor the new toggle on the very next mouse move, not after
+      // the layout effect runs.
+      layoutRef.current = next;
+      setMultiLayout(next);
     },
     [],
   );
@@ -401,16 +408,20 @@ export function TradingPage() {
   // Crosshair/time sync fan-out through imperative pane handles — no
   // React state per mouse move.
   const handlePaneCrosshair = useCallback((sourceId: string, timeSec: number | null) => {
-    if (!layoutRef.current.sync.crosshair) return;
     for (const [id, handle] of syncHandlesRef.current) {
-      if (id !== sourceId) handle.setCrosshair(timeSec);
+      if (shouldPropagateCrosshair(layoutRef.current.sync, sourceId, id)) {
+        handle.setCrosshair(timeSec);
+      }
     }
   }, []);
   const handlePaneTimeRange = useCallback(
     (sourceId: string, range: { from: number; to: number }) => {
-      if (!layoutRef.current.sync.time) return;
+      // Scroll & zoom sync ("time" pref): OFF = each pane's canvas is
+      // independent; pan/zoom never moves another pane.
       for (const [id, handle] of syncHandlesRef.current) {
-        if (id !== sourceId) handle.setVisibleTimeRange(range.from, range.to);
+        if (shouldPropagateRange(layoutRef.current.sync, sourceId, id)) {
+          handle.setVisibleTimeRange(range.from, range.to);
+        }
       }
     },
     [],
