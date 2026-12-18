@@ -2480,8 +2480,11 @@ export function ChartPanel({
       timeframe,
       priceText: tick ? tick.bid.toFixed(effectiveDigits) : undefined,
       isDark,
-      // "@username" watermark when signed in; undefined = logo-only stamp.
+      // "@username" creator line when signed in; undefined = kandl.one only.
       username: resolveSnapshotUsername(getAuthState().user),
+      capturedAtMs: Date.now(),
+      isLive: marketStatus === "live",
+      sessionAlignment,
       pixelRatio: window.devicePixelRatio,
     });
     const onSnapshotCopy = () => {
@@ -2530,7 +2533,7 @@ export function ChartPanel({
       window.removeEventListener("kandl:reset-view", onReset);
       window.removeEventListener("kandl:open-object-tree", onOpenObjTree);
     };
-  }, [isActivePane, selectedSymbol, timeframe, tick, effectiveDigits, isDark, handleResetView, openChartSettings]);
+  }, [isActivePane, selectedSymbol, timeframe, tick, effectiveDigits, isDark, marketStatus, sessionAlignment, handleResetView, openChartSettings]);
 
   // ── Replay trade event markers ─────────────────────────────
   useEffect(() => {
