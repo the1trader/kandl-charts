@@ -22,6 +22,10 @@ import {
   type PublicUser,
 } from "./services/auth.ts";
 import { InviteService } from "./services/invites.ts";
+import {
+  AccessRequestError,
+  AccessRequestService,
+} from "./services/accessRequests.ts";
 import { BarAggregator, type Timeframe } from "./services/barAggregator.ts";
 import {
   intervalApproxSeconds,
@@ -57,7 +61,11 @@ import {
   SubscribeBudget,
   WsTicketStore,
 } from "./services/security.ts";
-import { TelegramBotService, type BroadcastTargetTier } from "./services/telegramBot.ts";
+import {
+  escapeHtml,
+  TelegramBotService,
+  type BroadcastTargetTier,
+} from "./services/telegramBot.ts";
 import type { SqliteStore } from "./store/sqliteStore.ts";
 
 const MIME_TYPES: Record<string, string> = {
@@ -211,6 +219,7 @@ export const HUB_RATE_LIMITS = {
 
 export function createHubServer(deps: HubServerDeps) {
   const { config, registry, store, aggregator, bus, alerts, bridge, getFeedSource, onRemoteIngest } = deps;
+  const mailer = deps.mailer ?? createMailer(config);
   // Fail closed in production: empty ALLOWED_ORIGINS would otherwise mean
   // CORS "*" + no WS origin check (cross-site leeching). fly.toml sets
   // ALLOWED_ORIGINS, so this cannot break the current deploy; local dev
@@ -221,25 +230,37 @@ export function createHubServer(deps: HubServerDeps) {
     );
   }
   const auth = new AuthService(store, {
-    mailer: deps.mailer ?? createMailer(config),
+    mailer,
     appBaseUrl: config.appBaseUrl,
     signupMode: config.signupMode,
     emailVerificationRequired: config.emailVerificationRequired ?? true,
   });
   const invites = new InviteService(store, config.appBaseUrl);
   const telegramBot = deps.telegramBot ?? new TelegramBotService(store, config);
+  const accessRequests = new AccessRequestService(store, invites, {
+    mailer,
+    notifyNewRequest: async (rec) => {
+      const lines = [
+        "🙋 <b>New Kandl access request</b>",
+        `Name: ${escapeHtml(rec.name)}`,
+        `Email: ${escapeHtml(rec.email)}`,
+      ];
+      if (rec.telegram) lines.push(`Telegram: @${escapeHtml(rec.telegram)}`);
+      if (rec.note) lines.push(`Note: ${escapeHtml(rec.note)}`);
+      await telegramBot.notifyOwner(lines.join("\n"));
+    },
+  });
   const ipOpts = {
     trustFlyHeaders: config.trustFlyHeaders,
     trustCloudflareHeaders: config.trustCloudflareHeaders,
   };
 
-  // Spike & billing protection: split HTTP/WS rate limiters + daily egress breaker.
-  // Authenticated traffic is bucketed PER USER and split read/write/storage
-  // (see apiRateBucketFor) so chart polling or sync uploads can never lock
-  // out alert/profile writes, and users sharing an IP (NAT, Cloudflare edge)
-  // never share a bucket. Anonymous traffic stays per-IP and tighter; the
-  // strict auth caps (authIpLimiter + AuthService persisted limits) and the
-  // alert daily/active caps are unchanged.
+  // Spike & billing protection: split HTTP/WS rate limiters + daily egress
+  // breaker. Authenticated traffic is bucketed PER USER and split
+  // read/write/storage (see apiRateBucketFor) so chart polling or sync
+  // uploads can never lock out alert/profile writes, and users sharing an
+  // IP (NAT, Cloudflare edge) never share a bucket. Anonymous traffic
+  // stays per-IP and tighter; strict auth caps and alert caps unchanged.
   const userReadLimiter = new BoundedRateLimiter(HUB_RATE_LIMITS.userReadPerMin, 60_000);
   const anonReadLimiter = new BoundedRateLimiter(HUB_RATE_LIMITS.anonReadPerMin, 60_000);
   const userWriteLimiter = new BoundedRateLimiter(HUB_RATE_LIMITS.userWritePerMin, 60_000);
@@ -274,13 +295,26 @@ export function createHubServer(deps: HubServerDeps) {
     // Explicit Content-Length (never chunked): through the
     // Cloudflare -> Fly proxy chain a chunked response whose final
     // 0-chunk is lost to a socket reset reads as a truncated body
-    // even when every payload byte arrived. A known length lets
-    // proxies/clients frame the response exactly.
+    // even when every payload byte arrived.
     res.writeHead(status, {
       "Content-Type": "application/json; charset=utf-8",
       "Content-Length": String(byteLength),
     });
     res.end(serialized);
+  };
+
+  const sendAccessRequestError = (res: http.ServerResponse, err: unknown): void => {
+    if (err instanceof AccessRequestError) {
+      if (err.retryAfterSec) res.setHeader("Retry-After", String(err.retryAfterSec));
+      sendJsonTracked(res, err.status, {
+        error: err.message,
+        code: err.code,
+        ...(err.retryAfterSec ? { retryAfterSec: err.retryAfterSec } : {}),
+      });
+      return;
+    }
+    console.error("[KandlHub] access-request error", err);
+    sendJsonTracked(res, 500, { error: "Something went wrong. Please try again.", code: "INTERNAL" });
   };
 
   // Memoized per request: the rate limiter resolves identity up front to
@@ -444,14 +478,10 @@ export function createHubServer(deps: HubServerDeps) {
 
   const server = http.createServer(async (req, res) => {
     // Never honor `Connection: close` by closing our socket after the
-    // response. On the Cloudflare -> Fly proxy -> hub path, a close
-    // propagated to this origin truncates the tail of the response
-    // before Cloudflare finishes re-chunking it to the client
-    // (measured 2026-12-18: keep-alive clients 0/20 drops, otherwise
-    // identical `Connection: close` clients lost the final bytes on
-    // most larger JSON responses, writes landing server-side while
-    // the client saw IncompleteRead). The proxies own client-side
-    // close; our socket simply idles out at keepAliveTimeout.
+    // response: on the Cloudflare -> Fly -> hub path a propagated close
+    // truncates the tail of larger JSON responses (measured 2026-12-18).
+    // The proxies own client-side close; our socket idles out at
+    // keepAliveTimeout.
     res.shouldKeepAlive = true;
     const reqUrl = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
     const pathname = reqUrl.pathname;
@@ -462,6 +492,7 @@ export function createHubServer(deps: HubServerDeps) {
       pathname.startsWith("/api/alerts") ||
       pathname.startsWith("/api/telegram/") ||
       pathname.startsWith("/api/admin/") ||
+      pathname === "/api/access-requests" ||
       pathname === "/api/plan";
     applyHubSecurityHeaders(res, isPrivateApi);
 
@@ -604,6 +635,27 @@ export function createHubServer(deps: HubServerDeps) {
         });
         return;
       }
+    }
+
+    // Public request-access submission (invite-only club gate). Sits
+    // before the authenticated /api gate below; the split limiter above
+    // already bucketed it as an anonymous write (per IP), and the
+    // service adds persisted per-IP/per-email caps. The success body is
+    // identical for new / duplicate-pending / already-member / honeypot
+    // submissions — no membership enumeration.
+    if (pathname === "/api/access-requests" && req.method === "POST") {
+      const body = await readBodyJson<Record<string, unknown>>(req, 16_384);
+      if (!body) {
+        sendJsonTracked(res, 400, { error: "Invalid JSON payload", code: "INVALID_JSON" });
+        return;
+      }
+      try {
+        accessRequests.submit(body, ip);
+        sendJsonTracked(res, 200, { ok: true, message: "Request received." });
+      } catch (err) {
+        sendAccessRequestError(res, err);
+      }
+      return;
     }
 
     // Account auth (sign-up gating). Register/login are public — a visitor
@@ -849,18 +901,29 @@ export function createHubServer(deps: HubServerDeps) {
       return;
     }
 
-    // ── Admin invites + allowlist (club-members sign-up gate) ──
+    // ── Admin invites + allowlist + access requests + stats ──
     // Auth: admin account session (ADMIN_USERS by userId/username) OR
     // `x-admin-token` == INVITE_ADMIN_TOKEN (agent generation while
-    // Thomas is away). Codes/tokens are never logged.
+    // Thomas is away). Codes/tokens are never logged. Stats is internal
+    // only — there is no public stats endpoint.
     if (
       pathname === "/api/admin/invites" ||
       pathname.startsWith("/api/admin/invites/") ||
       pathname === "/api/admin/allowlist" ||
-      pathname.startsWith("/api/admin/allowlist/")
+      pathname.startsWith("/api/admin/allowlist/") ||
+      pathname === "/api/admin/access-requests" ||
+      pathname.startsWith("/api/admin/access-requests/") ||
+      pathname === "/api/admin/stats"
     ) {
       const adminIdentity = resolveIdentity(req, reqUrl);
-      const adminLimit = adminLimiter.consume(adminIdentity ? `admin:user:${adminIdentity.userId}` : `admin:${ip}`);
+      // The stats dashboard polls every 5s (12/min); exempting that one
+      // read-only GET from adminLimiter keeps list/approve/reject from
+      // self-locking against the poll. Authz below still applies, and
+      // the split /api limiter above still bounds it per user/IP.
+      const isStatsPoll = pathname === "/api/admin/stats" && req.method === "GET";
+      const adminLimit = isStatsPoll
+        ? { allowed: true, retryAfterSec: 0 }
+        : adminLimiter.consume(adminIdentity ? `admin:user:${adminIdentity.userId}` : `admin:${ip}`);
       if (!adminLimit.allowed) {
         res.setHeader("Retry-After", String(adminLimit.retryAfterSec));
         sendJsonTracked(res, 429, {
@@ -945,6 +1008,43 @@ export function createHubServer(deps: HubServerDeps) {
           email,
           ...(removed ? {} : { error: "Email not on allowlist.", code: "NOT_FOUND" }),
         });
+        return;
+      }
+      if (pathname === "/api/admin/access-requests" && req.method === "GET") {
+        sendJsonTracked(res, 200, { requests: accessRequests.list() });
+        return;
+      }
+      const accessRequestAction = pathname.match(
+        /^\/api\/admin\/access-requests\/([^/]+)\/(approve|reject)$/,
+      );
+      if (accessRequestAction && req.method === "POST") {
+        const id = decodeURIComponent(accessRequestAction[1]!);
+        try {
+          if (accessRequestAction[2] === "approve") {
+            const result = await accessRequests.approve(id, actor);
+            sendJsonTracked(res, 200, { ok: true, ...result });
+          } else {
+            accessRequests.reject(id);
+            sendJsonTracked(res, 200, { ok: true });
+          }
+        } catch (err) {
+          sendAccessRequestError(res, err);
+        }
+        return;
+      }
+      if (pathname === "/api/admin/stats" && req.method === "GET") {
+        sendJsonTracked(
+          res,
+          200,
+          accessRequests.stats({
+            online: { connections: bus.count(), users: bus.countOnlineUsers() },
+            hub: {
+              uptimeSec: Math.round(process.uptime()),
+              memoryRssBytes: process.memoryUsage().rss,
+              bridgeConnected: bridge.getStatus().connected,
+            },
+          }),
+        );
         return;
       }
       sendJsonTracked(res, 404, { error: "Not found" });
@@ -1572,7 +1672,9 @@ export function createHubServer(deps: HubServerDeps) {
 
   // Proxy-safe HTTP timeouts (see HUB_HTTP_TIMEOUTS): ordered
   // keepAlive < headers < request so pooled Cloudflare/Fly origin
-  // connections are never reaped mid-reuse or mid-response.
+  // connections are never reaped mid-reuse or mid-response. (The
+  // security batch's 10s/15s/30s values reintroduce the truncation
+  // bug fixed 2026-12-18; requestTimeout still bounds slow bodies.)
   server.keepAliveTimeout = HUB_HTTP_TIMEOUTS.keepAliveTimeoutMs;
   server.headersTimeout = HUB_HTTP_TIMEOUTS.headersTimeoutMs;
   server.requestTimeout = HUB_HTTP_TIMEOUTS.requestTimeoutMs;
@@ -1905,8 +2007,7 @@ function serveStatic(distDir: string, reqPath: string, res: http.ServerResponse)
   }
   const ext = path.extname(filePath);
   // Content-Length from stat (never chunked) — same proxy-framing
-  // reason as sendJsonTracked; a lost final chunk otherwise reads
-  // as a truncated page/asset through Cloudflare -> Fly.
+  // reason as sendJsonTracked.
   let size: number | null = null;
   try {
     size = fs.statSync(filePath).size;

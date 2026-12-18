@@ -68,3 +68,34 @@ export function validateAuthForm(mode: AuthMode, values: AuthFormValues): AuthFo
 export function hasAuthFormErrors(errors: AuthFormErrors): boolean {
   return Object.keys(errors).length > 0;
 }
+
+export interface AccessRequestFormValues {
+  name: string;
+  email: string;
+  telegram: string;
+  note: string;
+}
+
+export type AccessRequestFormErrors = Partial<Record<"name" | "email", string>>;
+
+/** Landing request-access form: name + valid email required, telegram and
+ *  note optional. Mirrors the hub's POST /api/access-requests rules; the
+ *  hub remains the authority and its error text is shown verbatim. */
+export function validateAccessRequestForm(
+  values: AccessRequestFormValues,
+): AccessRequestFormErrors {
+  const errors: AccessRequestFormErrors = {};
+  const name = values.name.trim();
+  if (!name) {
+    errors.name = "Enter your name.";
+  } else if (name.length > NAME_MAX_LENGTH) {
+    errors.name = `Name must be at most ${NAME_MAX_LENGTH} characters.`;
+  }
+  const email = values.email.trim();
+  if (!email) {
+    errors.email = "Enter your email address.";
+  } else if (email.length > EMAIL_MAX_LENGTH || !EMAIL_RE.test(email)) {
+    errors.email = "Enter a valid email address.";
+  }
+  return errors;
+}

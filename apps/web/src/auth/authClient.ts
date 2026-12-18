@@ -100,11 +100,84 @@ export interface AllowlistEntry {
   createdAt: number;
 }
 
+/** Public access request (landing form). `website` is a honeypot: real
+ *  visitors never see or fill it, bots that do are dropped by the hub. */
+export interface AccessRequestInput {
+  name: string;
+  email: string;
+  telegram?: string;
+  note?: string;
+  website?: string;
+}
+
+export interface AccessRequestResult {
+  ok: boolean;
+  message: string;
+}
+
+/** Timestamps on the access-request / stats endpoints may arrive as ISO
+ *  strings or epoch numbers; the UI formatter accepts both. */
+export type HubTimestamp = string | number;
+
+export interface AccessRequest {
+  id: string;
+  name: string;
+  email: string;
+  telegram: string | null;
+  note: string | null;
+  status: string;
+  createdAt: HubTimestamp;
+  decidedAt: HubTimestamp | null;
+}
+
+export interface ApproveAccessRequestResult {
+  ok: boolean;
+  invite: {
+    id: string;
+    url: string;
+    email: string;
+    expiresAt: HubTimestamp;
+  };
+  emailSent: boolean;
+}
+
+export interface AdminStats {
+  generatedAt: HubTimestamp;
+  users: { total: number; verified: number; signupsToday: number };
+  requests: {
+    pending: number;
+    today: number;
+    total: number;
+    approved: number;
+    rejected: number;
+  };
+  invites: { issued: number; used: number; unused: number; expired: number };
+  online: { connections: number; users: number };
+  alerts: { active: number };
+  hub: { uptimeSec: number; memoryRssBytes: number; bridgeConnected?: boolean };
+  recentSignups: Array<{
+    username: string | null;
+    email: string;
+    createdAt: HubTimestamp;
+    verified: boolean;
+  }>;
+  recentRequests: Array<{
+    id: string;
+    name: string;
+    email: string;
+    status: string;
+    createdAt: HubTimestamp;
+  }>;
+}
+
 export const HUB_UNAVAILABLE_MESSAGE =
   "Accounts need a connection to the Kandl hub, which isn't reachable right now. " +
   "You can keep watching the chart for free — sign-up will work once the hub is connected.";
 
 export class AuthApiError extends Error {
+  /** Set on 429 responses that carry a retry hint (access requests). */
+  retryAfterSec?: number;
+
   constructor(
     public status: number,
     public code: string,
@@ -154,17 +227,27 @@ async function authFetch<T>(path: string, init?: RequestInit, retried = false): 
         );
       }
     }
-    const err = (body ?? {}) as { error?: string; code?: string };
+    const err = (body ?? {}) as { error?: string; code?: string; retryAfterSec?: number };
     // Static hosting (Vercel preview) answers /api/auth/* with an HTML
-    // 404/405 — that is "no hub here", not a credentials problem.
-    if (!err.code && (res.status === 404 || res.status === 405 || res.status === 501)) {
+    // 404/405 — that is "no hub here", not a credentials problem. A JSON
+    // {error} body is a real hub answer (e.g. approve-request 404), so it
+    // keeps its own message.
+    if (
+      !err.code &&
+      !err.error &&
+      (res.status === 404 || res.status === 405 || res.status === 501)
+    ) {
       throw new AuthApiError(res.status, "HUB_UNAVAILABLE", HUB_UNAVAILABLE_MESSAGE, true);
     }
-    throw new AuthApiError(
+    const apiError = new AuthApiError(
       res.status,
       err.code || "AUTH_FAILED",
       err.error || "Something went wrong. Please try again.",
     );
+    if (typeof err.retryAfterSec === "number" && err.retryAfterSec > 0) {
+      apiError.retryAfterSec = err.retryAfterSec;
+    }
+    throw apiError;
   }
   if (body == null || typeof body !== "object") {
     throw new AuthApiError(res.status, "HUB_UNAVAILABLE", HUB_UNAVAILABLE_MESSAGE, true);
@@ -264,6 +347,17 @@ export const authClient = {
     });
   },
 
+  refresh(refreshToken: string): Promise<AuthSession> {
+    return authFetch<AuthSession>("/api/auth/refresh", jsonPost({ refreshToken }));
+  },
+
+  async logout(token: string, refreshToken?: string): Promise<void> {
+    await authFetch<{ ok: boolean }>(
+      "/api/auth/logout",
+      jsonPost(refreshToken ? { refreshToken } : {}, token),
+    );
+  },
+
   // ── Admin invites (session must be an ADMIN_USERS account) ──
 
   createInvite(
@@ -309,14 +403,40 @@ export const authClient = {
     });
   },
 
-  refresh(refreshToken: string): Promise<AuthSession> {
-    return authFetch<AuthSession>("/api/auth/refresh", jsonPost({ refreshToken }));
+  // ── Access requests (public form + admin review) ──
+
+  /** Public: no session. 429s carry `retryAfterSec` on the AuthApiError. */
+  requestAccess(input: AccessRequestInput): Promise<AccessRequestResult> {
+    return authFetch<AccessRequestResult>("/api/access-requests", jsonPost(input));
   },
 
-  async logout(token: string, refreshToken?: string): Promise<void> {
-    await authFetch<{ ok: boolean }>(
-      "/api/auth/logout",
-      jsonPost(refreshToken ? { refreshToken } : {}, token),
+  listAccessRequests(token: string): Promise<{ requests: AccessRequest[] }> {
+    return authFetch<{ requests: AccessRequest[] }>("/api/admin/access-requests", {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+  },
+
+  approveAccessRequest(
+    token: string,
+    id: string,
+  ): Promise<ApproveAccessRequestResult> {
+    return authFetch<ApproveAccessRequestResult>(
+      `/api/admin/access-requests/${encodeURIComponent(id)}/approve`,
+      jsonPost({}, token),
     );
   },
+
+  rejectAccessRequest(token: string, id: string): Promise<OkResult> {
+    return authFetch<OkResult>(
+      `/api/admin/access-requests/${encodeURIComponent(id)}/reject`,
+      jsonPost({}, token),
+    );
+  },
+
+  getAdminStats(token: string): Promise<AdminStats> {
+    return authFetch<AdminStats>("/api/admin/stats", {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+  },
+
 };

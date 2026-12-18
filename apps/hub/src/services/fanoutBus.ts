@@ -301,7 +301,7 @@ export class FanoutBus {
       const tf = raw.slice(idx + 1).trim();
       if (sym && tf) normalized.add(`${sym}:${tf}`);
     }
-    client.candleTopics = normalized;
+    client.candleTopics = new Set([...normalized].slice(0, MAX_PENDING_KEYS));
     for (const key of [...client.pending.keys()]) {
       if (!key.startsWith("candle:")) continue;
       const topic = key.slice("candle:".length);
@@ -358,8 +358,7 @@ export class FanoutBus {
           if (oldest !== undefined) client.pending.delete(oldest);
         }
         client.pending.set(key, raw);
-      }
-      else this.sendRaw(client, raw);
+      } else this.sendRaw(client, raw);
     }
     if (key && matched) this.scheduleFlush();
   }
@@ -430,5 +429,14 @@ export class FanoutBus {
 
   count(): number {
     return this.clients.size;
+  }
+
+  /** Unique signed-in userIds with a live socket (anonymous excluded). */
+  countOnlineUsers(): number {
+    const users = new Set<string>();
+    for (const c of this.clients) {
+      if (!c.isAnonymous) users.add(c.userId);
+    }
+    return users.size;
   }
 }

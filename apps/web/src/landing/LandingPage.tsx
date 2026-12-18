@@ -1,4 +1,4 @@
-import type { MouseEvent, ReactNode } from "react";
+import { useEffect, type MouseEvent, type ReactNode } from "react";
 import {
   ArrowRight,
   Bell,
@@ -13,6 +13,7 @@ import {
   UserPlus,
 } from "lucide-react";
 import { KandlMark } from "../components/KandlLogo.tsx";
+import { RequestAccessForm } from "./RequestAccessForm.tsx";
 import { KANDL_DESKTOP_SCREENSHOT, KANDL_PHONE_SCREENSHOT } from "./screenshots.ts";
 
 /**
@@ -180,6 +181,24 @@ export function LandingPage({
   onNavigate,
 }: LandingPageProps) {
   const year = new Date().getFullYear();
+
+  // Arriving with a hash (e.g. /#request-access from the sign-up dialog on
+  // /chart) must land on that section: the browser's own anchor jump runs
+  // before React renders, and the scroll container is this page's div, so
+  // scroll explicitly on mount and on hash change.
+  useEffect(() => {
+    const scrollToHash = () => {
+      const id = window.location.hash.slice(1);
+      if (!id) return;
+      document.getElementById(id)?.scrollIntoView?.();
+    };
+    const raf = requestAnimationFrame(scrollToHash);
+    window.addEventListener("hashchange", scrollToHash);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener("hashchange", scrollToHash);
+    };
+  }, []);
   return (
     <div className="h-full w-full overflow-x-hidden overflow-y-auto bg-[#f6f7f4] font-sans text-slate-900">
       {/* Header — primary CTA lives here and in the hero, never a third copy. */}
@@ -201,6 +220,9 @@ export function LandingPage({
             </a>
             <a href="#access" className="text-slate-600 hover:text-slate-900">
               How it works
+            </a>
+            <a href="#request-access" className="text-slate-600 hover:text-slate-900">
+              Request access
             </a>
           </nav>
           <div className="flex items-center gap-2 sm:gap-4">
@@ -385,8 +407,22 @@ export function LandingPage({
           </div>
         </section>
 
+        {/* Club access request */}
+        <section id="request-access" className="scroll-mt-20 bg-white py-14 sm:py-20">
+          <div className="mx-auto w-full max-w-6xl px-4 sm:px-6">
+            <SectionHeading
+              eyebrow="Club access"
+              title="Request access"
+              body="Kandl Charts is for club members — watching is free for everyone, but drawing, favorites and customization need an invite. Send a request and Thomas reviews it personally. If approved, your invite arrives by email. Reviews happen as time allows, so there's no promised timeline."
+            />
+            <div className="mt-10">
+              <RequestAccessForm />
+            </div>
+          </div>
+        </section>
+
         {/* Final CTA */}
-        <section className="mx-auto w-full max-w-6xl px-4 pb-16 sm:px-6 sm:pb-20">
+        <section className="mx-auto w-full max-w-6xl px-4 pb-16 pt-14 sm:px-6 sm:pb-20 sm:pt-20">
           <div
             className="rounded-3xl px-6 py-12 text-center text-white sm:px-12 sm:py-16"
             style={{ backgroundColor: INK }}
@@ -443,6 +479,12 @@ export function LandingPage({
               className="inline-flex min-h-[44px] items-center text-slate-600 hover:text-slate-900"
             >
               Create free account
+            </a>
+            <a
+              href="#request-access"
+              className="inline-flex min-h-[44px] items-center text-slate-600 hover:text-slate-900"
+            >
+              Request access
             </a>
           </nav>
         </div>

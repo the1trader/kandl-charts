@@ -6,14 +6,15 @@ import {
   type CreatedInvite,
   type InviteMetadata,
 } from "./authClient.ts";
+import { AdminStatsSection } from "./AdminStatsSection.tsx";
 import { getSessionToken } from "./authStore.ts";
 import { Field, Notice, authInputClass, errorMessage } from "./fields.tsx";
 
 /**
  * Admin-only club invite management (rendered inside ProfileDialog when
- * /api/auth/me reports isAdmin): generate one-time links, revoke, and
- * manage the preset-email allowlist. Quiet chrome, same tokens as the
- * rest of the account dialog.
+ * /api/auth/me reports isAdmin): live stats + access-request review on top,
+ * then generate one-time links, revoke, and manage the preset-email
+ * allowlist. Quiet chrome, same tokens as the rest of the account dialog.
  */
 export function InvitesSection() {
   const [invites, setInvites] = useState<InviteMetadata[]>([]);
@@ -122,6 +123,10 @@ export function InvitesSection() {
 
   return (
     <div className="space-y-4">
+      <AdminStatsSection />
+
+      <div className="border-t border-border" aria-hidden="true" />
+
       {msg && <Notice tone={msg.tone}>{msg.text}</Notice>}
 
       <div className="space-y-2">

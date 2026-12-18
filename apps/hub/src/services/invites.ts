@@ -65,6 +65,22 @@ export class InviteService {
     expiresDays?: number;
     createdBy: string;
   }): CreatedInvite {
+    const { invite, created } = this.buildInvite(input);
+    this.store.createInvite(invite);
+    return created;
+  }
+
+  /**
+   * Build an invite record + one-time plaintext WITHOUT persisting, so a
+   * caller can insert it inside its own transaction (access-request
+   * approval). The caller owns persistence; an unpersisted code is inert.
+   */
+  buildInvite(input: {
+    email?: string | null;
+    note?: string;
+    expiresDays?: number;
+    createdBy: string;
+  }): { invite: StoredInvite; created: CreatedInvite } {
     const code = crypto.randomBytes(32).toString("base64url");
     const days = Math.max(
       1,
@@ -83,15 +99,17 @@ export class InviteService {
       usedBy: null,
       revokedAt: null,
     };
-    this.store.createInvite(invite);
     const base = this.appBaseUrl.replace(/\/+$/, "");
     return {
-      id: invite.id,
-      code,
-      link: `${base}/invite?code=${encodeURIComponent(code)}`,
-      email: invite.email,
-      note: invite.note,
-      expiresAt: invite.expiresAt,
+      invite,
+      created: {
+        id: invite.id,
+        code,
+        link: `${base}/invite?code=${encodeURIComponent(code)}`,
+        email: invite.email,
+        note: invite.note,
+        expiresAt: invite.expiresAt,
+      },
     };
   }
 
