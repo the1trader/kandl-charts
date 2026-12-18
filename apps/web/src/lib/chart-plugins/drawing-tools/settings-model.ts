@@ -139,3 +139,15 @@ export function axisDateLabels(d: DrawingLine): number[] {
 export function textColorOf(d: Pick<DrawingLine, "color" | "textColor">): string {
   return d.textColor ?? d.color;
 }
+
+/**
+ * Settings-dialog open state after a selection change. The dialog stays
+ * open while exactly one drawing is selected (double-click select-then-
+ * request ordering can never close it in the same gesture, and clicking
+ * another single drawing retargets the panel); it closes on deselect
+ * (empty-chart click) or multi-select.
+ */
+export function settingsOpenAfterSelection(wasOpen: boolean, ids: string[]): boolean {
+  return wasOpen && ids.length === 1;
+}
+

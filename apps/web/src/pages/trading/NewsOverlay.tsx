@@ -27,7 +27,7 @@ export function NewsOverlay({
   isDark,
   containerRef,
 }: NewsOverlayProps) {
-  const configDrag = useDragOffset();
+  const configDrag = useDragOffset(undefined, "[data-drag-panel='news-config']");
 
   // Clamp the popup inside the chart pane. Reading containerRef during render
   // gave a null ref on the first paint, so the popup was positioned against a
@@ -172,6 +172,7 @@ export function NewsOverlay({
       {showNewsConfigDialog && (
         <div
           className="absolute bottom-10 right-2 sm:right-24 z-30 w-[calc(100vw-1rem)] sm:w-[260px]"
+          data-drag-panel="news-config"
           style={configDrag.style}
           onClick={(e) => e.stopPropagation()}
         >
