@@ -81,9 +81,9 @@ import {
   type DrawingTool,
   type MagnetMode,
   REPLAY_ENABLED,
-  TIMEFRAMES,
-  type Timeframe,
 } from "./constants.ts";
+import type { Timeframe } from "./intervals.ts";
+import { TimeframeSelector } from "./TimeframePicker.tsx";
 import { ChartTemplatesMenu } from "./ChartTemplatesMenu.tsx";
 import { LayoutPicker } from "./LayoutPicker.tsx";
 import type {
@@ -666,27 +666,12 @@ export function ChartToolbar({
         </span>
       )}
 
-      {/* Timeframe Selector — locked to 1m while a replay session is active */}
-      <div className="flex items-center gap-0.5 ml-0.5 shrink-0">
-        {TIMEFRAMES.map((tf) => (
-          <button
-            key={tf}
-            type="button"
-            onClick={() => onTimeframeChange(tf)}
-            disabled={isReplaying}
-            title={isReplaying ? "Timeframe is fixed to 1m during replay" : `Switch to ${tf}`}
-            className={cn(
-              "min-h-9 px-1.5 sm:px-2 py-1 rounded-md text-[13px] transition-colors",
-              tf === timeframe
-                ? "bg-secondary text-foreground font-medium"
-                : "hover:bg-secondary/60 text-muted-foreground hover:text-foreground",
-              isReplaying && "opacity-40 cursor-default",
-            )}
-          >
-            {tf}
-          </button>
-        ))}
-      </div>
+      {/* Interval selector: favorites + full picker (locked in replay) */}
+      <TimeframeSelector
+        timeframe={timeframe}
+        onTimeframeChange={onTimeframeChange}
+        disabled={isReplaying}
+      />
 
       <div className="h-4 border-l border-border mx-0.5 hidden sm:block" />
 

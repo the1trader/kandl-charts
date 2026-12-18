@@ -72,7 +72,12 @@ import {
   type MultiChartLayout,
 } from "./trading/multiChartLayout.ts";
 import { ChartToolbar } from "./trading/ChartToolbar.tsx";
-import { REPLAY_ENABLED, type Timeframe } from "./trading/constants.ts";
+import { REPLAY_ENABLED } from "./trading/constants.ts";
+import {
+  intervalLongLabel,
+  resolveQuickInterval,
+  type Timeframe,
+} from "./trading/intervals.ts";
 import { CreateAlertModal } from "./trading/CreateAlertModal.tsx";
 import { DOMPanel } from "./trading/DOMPanel.tsx";
 import { MarketClosedBanner } from "./trading/MarketClosedBanner.tsx";
@@ -90,27 +95,6 @@ import {
 
 type RightPanelId = "order" | "dom" | "watchlist" | "alerts" | "news" | "tv-analysis";
 
-const QUICK_TF_MAP: Record<string, Timeframe> = {
-  "1": "1m",
-  "1m": "1m",
-  "5": "5m",
-  "5m": "5m",
-  "15": "15m",
-  "15m": "15m",
-  "30": "30m",
-  "30m": "30m",
-  "60": "1h",
-  "1h": "1h",
-  "4": "4h",
-  "240": "4h",
-  "4h": "4h",
-  "1440": "1d",
-  d: "1d",
-  "1d": "1d",
-  w: "1w",
-  "1w": "1w",
-};
-
 const ALT_CHART_STYLE_MAP: Record<string, ChartStyle> = {
   Digit1: "bars",
   Digit2: "candles",
@@ -120,17 +104,6 @@ const ALT_CHART_STYLE_MAP: Record<string, ChartStyle> = {
   Digit6: "baseline",
   Digit7: "heikin-ashi",
   Digit8: "step-line",
-};
-
-const QUICK_TF_LABELS: Record<Timeframe, string> = {
-  "1m": "1 minute",
-  "5m": "5 minutes",
-  "15m": "15 minutes",
-  "30m": "30 minutes",
-  "1h": "1 hour",
-  "4h": "4 hours",
-  "1d": "1 day",
-  "1w": "1 week",
 };
 
 function getVisibleWatchlistSymbols(feedSymbolNames: readonly string[]): string[] {
@@ -597,6 +570,11 @@ export function TradingPage() {
   const quickTfInputRef = useRef<HTMLInputElement>(null);
   const quickTfHadInputKeyRef = useRef(false);
   const quickTfOpen = quickTfInput.length > 0;
+  const quickTfMatched = resolveQuickInterval(quickTfInput);
+  const commitQuickTf = useCallback(() => {
+    if (quickTfMatched && !isReplaying) handleTimeframeChange(quickTfMatched);
+    setQuickTfInput("");
+  }, [quickTfMatched, isReplaying, handleTimeframeChange]);
 
   // ── Bar Replay (TradingView-style, client-side, account-free) ──
   // Armed: next chart click picks the start bar. Active: candles slice to
@@ -837,7 +815,7 @@ export function TradingPage() {
         }
         if (e.key === "Enter") {
           e.preventDefault();
-          const matched = QUICK_TF_MAP[quickTfInput.trim().toLowerCase()];
+          const matched = resolveQuickInterval(quickTfInput);
           if (matched && !isReplaying) handleTimeframeChange(matched);
           setQuickTfInput("");
           return;
@@ -1231,14 +1209,7 @@ export function TradingPage() {
             />
 
             {/* TradingView-style Change Interval quick-typing modal */}
-            {quickTfInput && (() => {
-              const matched = QUICK_TF_MAP[quickTfInput.trim().toLowerCase()];
-              const commitTf = (tf?: Timeframe) => {
-                const target = tf ?? matched;
-                if (target && !isReplaying) handleTimeframeChange(target);
-                setQuickTfInput("");
-              };
-              return (
+            {quickTfInput && (
                 <div
                   className="fixed inset-0 z-50 flex items-center justify-center bg-black/35 backdrop-blur-[1px]"
                   onMouseDown={() => setQuickTfInput("")}
@@ -1275,29 +1246,28 @@ export function TradingPage() {
                           setQuickTfInput("");
                         } else if (e.key === "Enter") {
                           e.preventDefault();
-                          commitTf();
+                          commitQuickTf();
                         } else if (e.key === "Backspace" && quickTfInput.length <= 1) {
                           e.preventDefault();
                           setQuickTfInput("");
                         }
                       }}
-                      className="w-full rounded-lg border border-primary/60 bg-background/80 px-3 py-2 text-center font-mono text-2xl font-bold uppercase tracking-wide text-foreground outline-none focus:border-primary"
+                      className="w-full rounded-lg border border-primary/60 bg-background/80 px-3 py-2 text-center font-mono text-2xl font-bold tracking-wide text-foreground outline-none focus:border-primary"
                     />
                     <div className="min-h-[18px] text-xs">
-                      {matched ? (
+                      {quickTfMatched ? (
                         <span className="font-medium text-primary">
-                          {QUICK_TF_LABELS[matched]} · Press Enter
+                          {intervalLongLabel(quickTfMatched)} · Press Enter
                         </span>
                       ) : (
                         <span className="text-muted-foreground">
-                          Try 1, 5, 15, 30, 60, 4h, 1d, 1w
+                          Try 1, 5, 15, 60, 2h, 4h, 1d, 1w, 1M
                         </span>
                       )}
                     </div>
                   </div>
                 </div>
-              );
-            })()}
+            )}
           </div>
 
           {/* Replay timeline scrubber */}

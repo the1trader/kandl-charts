@@ -19,6 +19,11 @@ import {
   LAYOUT_SYNC_KEY,
   readLayoutSyncValue,
 } from "../pages/trading/multiChartLayout.ts";
+import {
+  applyTimeframeFavoritesSyncValue,
+  readTimeframeFavoritesSyncValue,
+  TF_FAVORITES_SYNC_KEY,
+} from "../pages/trading/timeframeFavorites.ts";
 import { registerSyncEntity } from "./userSync.ts";
 
 /**
@@ -30,6 +35,7 @@ import { registerSyncEntity } from "./userSync.ts";
  * - `watchlist:main` — watchlist items/removed/custom/flags/columns.
  * - `indicators:active` — built-in indicator settings overrides.
  * - `layout:multi` — split-screen layout, panes, sync prefs.
+ * - `prefs:timeframes` — favorite toolbar intervals.
  */
 let registered = false;
 
@@ -59,6 +65,12 @@ export function registerAllSyncEntities(): void {
     serverKey: LAYOUT_SYNC_KEY,
     readLocal: readLayoutSyncValue,
     applyRemote: applyLayoutSyncValue,
+  });
+
+  registerSyncEntity({
+    serverKey: TF_FAVORITES_SYNC_KEY,
+    readLocal: readTimeframeFavoritesSyncValue,
+    applyRemote: applyTimeframeFavoritesSyncValue,
   });
 
   registerSyncEntity({

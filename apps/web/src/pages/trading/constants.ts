@@ -1,7 +1,31 @@
 // ── Trading Page Constants ────────────────────────────────────────────────────
 
-export const TIMEFRAMES = ["1m", "5m", "15m", "30m", "1h", "4h", "1d", "1w"] as const;
-export type Timeframe = (typeof TIMEFRAMES)[number];
+import { CATALOGUE_INTERVALS, intervalMs } from "./intervals.ts";
+
+export {
+  CATALOGUE_INTERVALS,
+  DEFAULT_FAVORITE_INTERVALS,
+  INTERVAL_CATALOGUE,
+  TIMEFRAMES,
+  compareIntervals,
+  customInterval,
+  customIntervalError,
+  intervalLabel,
+  intervalLongLabel,
+  intervalMs,
+  isDailyOrHigher,
+  isTimeframe,
+  normalizeFavorites,
+  parseInterval,
+  resolveQuickInterval,
+  sortIntervals,
+  toggleFavorite,
+  toolbarIntervals,
+  type IntervalGroup,
+  type IntervalUnit,
+  type ParsedInterval,
+  type Timeframe,
+} from "./intervals.ts";
 
 /**
  * Master switch for session replay (HUD + scrubber). Backed by the demo replay
@@ -252,17 +276,13 @@ export const DRAWING_COLORS = [
 
 export const DRAWING_WIDTHS = [1, 2, 3, 4] as const;
 
-/** Timeframe interval in milliseconds */
-export const TF_INTERVAL_MS: Record<Timeframe, number> = {
-  "1m": 60_000,
-  "5m": 5 * 60_000,
-  "15m": 15 * 60_000,
-  "30m": 30 * 60_000,
-  "1h": 60 * 60_000,
-  "4h": 4 * 60 * 60_000,
-  "1d": 24 * 60 * 60_000,
-  "1w": 7 * 24 * 60 * 60_000,
-};
+/**
+ * Legacy lookup kept for compatibility: catalogue intervals only.
+ * Prefer intervalMs(tf), which covers custom intervals too.
+ */
+export const TF_INTERVAL_MS: Record<string, number> = Object.fromEntries(
+  CATALOGUE_INTERVALS.map((tf) => [tf, intervalMs(tf)]),
+);
 
 export const KNOWN_CURRENCIES = [
   "EUR",

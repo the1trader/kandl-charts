@@ -1,6 +1,7 @@
 import { rankSymbolSearch } from "../instruments.ts";
 import type { FeedStatusProvider } from "../server.ts";
 import type { Timeframe } from "../services/barAggregator.ts";
+import { upstreamTimeframeFor } from "../services/intervals.ts";
 import type { CatalogSymbolItem, SubscribedSymbolMeta } from "./ctraderBridge.ts";
 import type { BinanceBridgeSource } from "./binanceBridge.ts";
 
@@ -38,6 +39,10 @@ export class CompositeBridge implements FeedStatusProvider {
   }
 
   requestHistory(symbol: string, tf: Timeframe, count = 500, toSec = 0): boolean {
+    // Custom intervals derive locally; upstream only receives base TFs.
+    const upstreamTf = upstreamTimeframeFor(tf);
+    if (!upstreamTf) return false;
+    tf = upstreamTf;
     if (this.crypto?.hasActiveSymbol(symbol)) {
       return this.crypto.requestHistory(symbol, tf, count, toSec);
     }
@@ -78,6 +83,7 @@ export class CompositeBridge implements FeedStatusProvider {
     symbol: string,
     priorityTf: Timeframe = "15m",
   ): Promise<SubscribedSymbolMeta | null> {
+    priorityTf = upstreamTimeframeFor(priorityTf) ?? "15m";
     if (this.crypto && this.crypto.ownsSymbol(symbol)) {
       const canonical = this.crypto.resolveCanonical(symbol);
       if (canonical) {

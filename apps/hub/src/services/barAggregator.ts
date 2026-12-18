@@ -1,25 +1,30 @@
 import type { SqliteStore, StoredCandle } from "../store/sqliteStore.ts";
+import {
+  BASE_TIMEFRAMES,
+  bucketTimeSec,
+  intervalApproxSeconds,
+  isBaseTimeframe,
+  parseInterval,
+  resampleBars,
+  sourceCandidatesFor,
+  type BaseTimeframe,
+  type SessionAlignment,
+} from "./intervals.ts";
 
-export const TIMEFRAMES = ["1m", "5m", "15m", "30m", "1h", "4h", "1d", "1w"] as const;
-export type Timeframe = (typeof TIMEFRAMES)[number];
+export { bucketTimeSec, getNyCloseShiftSec, resampleBars } from "./intervals.ts";
+export type { SessionAlignment } from "./intervals.ts";
+
+/** Base timeframes: fetched upstream, persisted, always live-aggregated. */
+export const TIMEFRAMES = BASE_TIMEFRAMES;
+export type Timeframe = BaseTimeframe;
+
 /**
- * Candle session alignment:
- * - `ny_close`: 17:00 America/New_York (4H/1D/1W, Sunday 17:00 NY week start) — Forex/Metals/Indices.
- * - `utc`: 00:00 UTC (4H/1D) with Sunday 00:00 UTC week start (MT5/Exness legacy).
- * - `crypto_utc`: 00:00 UTC (4H/1D) with Monday 00:00 UTC week start (Binance / TradingView Crypto 24/7).
+ * Cap on simultaneously live-aggregated timeframes (8 base + derived).
+ * Derived intervals register on demand (see `registerTimeframe`); when
+ * the cap is hit the least-recently-registered derived timeframe is
+ * evicted — base timeframes are never evicted.
  */
-export type SessionAlignment = "ny_close" | "utc" | "crypto_utc";
-
-const TF_SECONDS: Record<Timeframe, number> = {
-  "1m": 60,
-  "5m": 300,
-  "15m": 900,
-  "30m": 1800,
-  "1h": 3600,
-  "4h": 14400,
-  "1d": 86400,
-  "1w": 604800,
-};
+export const MAX_LIVE_TIMEFRAMES = 64;
 
 export interface TickData {
   symbol: string;
@@ -31,7 +36,8 @@ export interface TickData {
 export interface CandleUpdateEvent {
   type: "candle";
   symbol: string;
-  timeframe: Timeframe;
+  /** Base timeframe or registered derived interval id (e.g. "2h", "1M"). */
+  timeframe: string;
   open: number;
   high: number;
   low: number;
@@ -40,112 +46,17 @@ export interface CandleUpdateEvent {
   timestamp: number; // epoch seconds (matching Lightweight Charts / OpenCharts)
 }
 
-const nyOffsetFormatter = new Intl.DateTimeFormat("en-US", {
-  timeZone: "America/New_York",
-  timeZoneName: "shortOffset",
-});
-
-// Cache NY-close shift (in seconds) per UTC hour bucket so tick processing stays O(1)
-const nyShiftHourCache = new Map<number, number>();
-
-/**
- * Returns the shift in seconds that maps 17:00 America/New_York to 00:00
- * (+7200 / GMT+2 during US EST winter; +10800 / GMT+3 during US EDT summer).
- * This matches OANDA, TradingView FX/Gold, and NY-close broker 4H/1D candles.
- */
-export function getNyCloseShiftSec(utcSec: number): number {
-  const hourBucket = Math.floor(utcSec / 3600);
-  const cached = nyShiftHourCache.get(hourBucket);
-  if (cached !== undefined) return cached;
-
-  const parts = nyOffsetFormatter.formatToParts(new Date(hourBucket * 3600 * 1000));
-  const tzPart = parts.find((p) => p.type === "timeZoneName")?.value ?? "GMT-5";
-  const match = /GMT([+-])(\d+)(?::(\d+))?/i.exec(tzPart);
-  let nyUtcOffsetSec = -5 * 3600;
-  if (match) {
-    const sign = match[1] === "-" ? -1 : 1;
-    const hours = Number(match[2] || 0);
-    const mins = Number(match[3] || 0);
-    nyUtcOffsetSec = sign * (hours * 3600 + mins * 60);
-  }
-  // 17:00 NY -> 00:00 shifted time means +7h relative to NY local time:
-  // EST (-5h) -> +2h (+7200s); EDT (-4h) -> +3h (+10800s)
-  const shiftSec = 7 * 3600 + nyUtcOffsetSec;
-
-  if (nyShiftHourCache.size > 4096) {
-    nyShiftHourCache.clear();
-  }
-  nyShiftHourCache.set(hourBucket, shiftSec);
-  return shiftSec;
-}
-
-export function bucketTimeSec(
-  tsMs: number,
-  tf: Timeframe,
-  alignment: SessionAlignment = "utc",
-): number {
-  const sec = Math.floor(tsMs / 1000);
-  if (alignment === "ny_close" && (tf === "4h" || tf === "1d" || tf === "1w")) {
-    const shift = getNyCloseShiftSec(sec);
-    if (tf === "1w") {
-      // Forex week opens Sunday 17:00 NY (Monday 00:00 in NY+7h shifted time).
-      // 1970-01-05 (Monday) is offset by 4 days from epoch Thursday (1970-01-01).
-      const offset = 4 * 86400;
-      const shiftedStart = Math.floor((sec + shift - offset) / 604800) * 604800 + offset;
-      const startShift = getNyCloseShiftSec(shiftedStart - shift);
-      return shiftedStart - startShift;
-    }
-    const step = TF_SECONDS[tf];
-    const shiftedStart = Math.floor((sec + shift) / step) * step;
-    const startShift = getNyCloseShiftSec(shiftedStart - shift);
-    return shiftedStart - startShift;
-  }
-
-  if (tf === "1w") {
-    // `crypto_utc` (Binance / TradingView Crypto) opens weekly candles on MONDAY 00:00 UTC
-    // (1970-01-05 = offset 4 days from Thursday epoch).
-    // Legacy MT5/Exness `utc` publishes PERIOD_W1 bars aligned to SUNDAY 00:00 UTC (offset 3 days).
-    const offset = alignment === "crypto_utc" ? 4 * 86400 : 3 * 86400;
-    return Math.floor((sec - offset) / 604800) * 604800 + offset;
-  }
-  const step = TF_SECONDS[tf];
-  return Math.floor(sec / step) * step;
-}
-
 /**
  * Resample sorted 1h candles into higher timeframe candles (4h, 1d, 1w)
  * using the requested session alignment (e.g. NY 5pm close / OANDA alignment).
+ * Kept for compatibility; new code should use `resampleBars` (any interval).
  */
 export function resampleHourlyBars(
   hourlyBars: readonly StoredCandle[],
   targetTf: "4h" | "1d" | "1w",
   alignment: SessionAlignment,
 ): StoredCandle[] {
-  if (hourlyBars.length === 0) return [];
-  const sorted = [...hourlyBars].sort((a, b) => a.time - b.time);
-  const buckets = new Map<number, StoredCandle>();
-
-  for (const bar of sorted) {
-    const t = bucketTimeSec(bar.time * 1000, targetTf, alignment);
-    const cur = buckets.get(t);
-    if (!cur) {
-      buckets.set(t, {
-        time: t,
-        open: bar.open,
-        high: bar.high,
-        low: bar.low,
-        close: bar.close,
-        volume: bar.volume,
-      });
-    } else {
-      if (bar.high > cur.high) cur.high = bar.high;
-      if (bar.low < cur.low) cur.low = bar.low;
-      cur.close = bar.close;
-      cur.volume += bar.volume;
-    }
-  }
-
-  return Array.from(buckets.values()).sort((a, b) => a.time - b.time);
+  return resampleBars(hourlyBars, targetTf, alignment);
 }
 
 /**
@@ -169,6 +80,18 @@ export class BarAggregator {
   private readonly latestQuotes = new Map<string, TickData>();
   private readonly symbolAlignments = new Map<string, SessionAlignment>();
   private readonly exchangeCandleSymbols = new Set<string>();
+  /**
+   * Derived (non-base) intervals registered for live aggregation, in
+   * least-to-most-recently-used order. Derived bars are NEVER persisted:
+   * they are re-derived from stored base bars on demand, so a restart
+   * loses nothing but the registration itself (the next /api/candles
+   * request for the interval re-registers and re-seeds it). This keeps
+   * the candles table free of derived rows that could drift from their
+   * source bars.
+   */
+  private readonly derivedTimeframes: string[] = [];
+  private liveTimeframesCache: string[] | null = null;
+  private readonly knownSymbols = new Set<string>();
   private dirtyBars = new Map<string, { symbol: string; tf: Timeframe; bar: StoredCandle }>();
   private readonly flushTimer: NodeJS.Timeout;
 
@@ -205,9 +128,152 @@ export class BarAggregator {
     else this.exchangeCandleSymbols.delete(sym);
   }
 
+  /** All live-aggregated timeframes: the 8 base TFs + registered derived intervals. */
+  getLiveTimeframes(): string[] {
+    return [...this.liveTfs()];
+  }
+
+  private liveTfs(): readonly string[] {
+    if (!this.liveTimeframesCache) {
+      this.liveTimeframesCache = [...TIMEFRAMES, ...this.derivedTimeframes];
+    }
+    return this.liveTimeframesCache;
+  }
+
+  isLiveTimeframe(tf: string): boolean {
+    return isBaseTimeframe(tf) || this.derivedTimeframes.includes(tf);
+  }
+
+  /**
+   * Register a derived interval for live tick/exchange aggregation.
+   * Called from /api/candles (and symbol subscribe) so the forming bar
+   * streams over WS like a base timeframe. Seeds the active bar for
+   * every known symbol from resampled stored bars so the first live
+   * update continues the real bucket instead of starting mid-bucket.
+   * Total live timeframes are capped at MAX_LIVE_TIMEFRAMES; the
+   * least-recently-registered derived interval is evicted (base TFs
+   * never are). Returns false only for an invalid interval id.
+   */
+  registerTimeframe(rawTf: string): boolean {
+    const parsed = parseInterval(rawTf);
+    if (!parsed) return false;
+    if (parsed.isBase) return true;
+    const tf = parsed.id;
+    const existing = this.derivedTimeframes.indexOf(tf);
+    if (existing >= 0) {
+      // Touch: most-recently-used, so actively viewed intervals survive eviction.
+      this.derivedTimeframes.splice(existing, 1);
+      this.derivedTimeframes.push(tf);
+      return true;
+    }
+    while (TIMEFRAMES.length + this.derivedTimeframes.length >= MAX_LIVE_TIMEFRAMES) {
+      const evicted = this.derivedTimeframes.shift();
+      if (!evicted) break;
+      for (const key of Array.from(this.active.keys())) {
+        if (key.endsWith(`:${evicted}`)) this.active.delete(key);
+      }
+    }
+    this.derivedTimeframes.push(tf);
+    this.liveTimeframesCache = null;
+    for (const sym of this.knownSymbols) {
+      this.seedDerivedActive(sym, tf);
+    }
+    return true;
+  }
+
+  /**
+   * Derive candles for a non-base interval by resampling stored base
+   * bars. Sources are tried in `sourceCandidatesFor` order: the first
+   * source yielding at least `limit` bars wins; otherwise the source
+   * yielding the most bars (deepest history) wins, so a shallow 1m
+   * store falls back to e.g. 15m for 45m instead of truncating.
+   * The active (forming) source bar is merged in before resampling so
+   * the latest bucket is healed/current. `fromMs`/`toMs` mirror the
+   * base /api/candles semantics (from inclusive, to exclusive, applied
+   * to bucket start times).
+   */
+  getDerivedCandles(
+    symbol: string,
+    tf: string,
+    opts: { limit: number; fromMs?: number; toMs?: number },
+  ): StoredCandle[] {
+    const sym = symbol.toUpperCase();
+    const parsed = parseInterval(tf);
+    if (!parsed || parsed.isBase) return [];
+    const alignment = this.getSymbolAlignment(sym);
+    const { limit, fromMs, toMs } = opts;
+    // Fetch source bars from the start of the bucket containing fromMs
+    // so the first returned bucket is computed from its full span, then
+    // filter bucket starts to the requested window below.
+    const fetchFromMs =
+      fromMs != null ? bucketTimeSec(fromMs, parsed.id, alignment) * 1000 : undefined;
+    const fromSec = fromMs != null ? Math.floor(fromMs / 1000) : null;
+    const toSec = toMs != null ? Math.ceil(toMs / 1000) : null;
+
+    let best: StoredCandle[] = [];
+    for (const sourceTf of sourceCandidatesFor(parsed.id)) {
+      const ratio = Math.max(
+        1,
+        Math.ceil(parsed.approxSeconds / intervalApproxSeconds(sourceTf)),
+      );
+      // Enough source bars for `limit` target buckets plus two buckets
+      // of edge buffer; the store caps a single fetch at 10,000 rows.
+      const sourceLimit = Math.min(10_000, limit * ratio + ratio * 2);
+      const bars = this.store.getCandles(sym, sourceTf, {
+        limit: sourceLimit,
+        fromMs: fetchFromMs,
+        toMs,
+      });
+      // Merge the forming source bar (it may be newer than the last
+      // flushed row, or carry fresher OHLC for the same bucket).
+      const activeSource = this.active.get(`${sym}:${sourceTf}`);
+      if (activeSource) {
+        const inWindow =
+          (fetchFromMs == null || activeSource.time >= Math.floor(fetchFromMs / 1000)) &&
+          (toSec == null || activeSource.time < toSec);
+        if (inWindow) {
+          const last = bars[bars.length - 1];
+          if (last && last.time === activeSource.time) {
+            bars[bars.length - 1] = { ...activeSource };
+          } else if (!last || activeSource.time > last.time) {
+            bars.push({ ...activeSource });
+          }
+        }
+      }
+      if (bars.length === 0) continue;
+      const derived = resampleBars(bars, parsed.id, alignment).filter(
+        (b) =>
+          (fromSec == null || b.time >= fromSec) && (toSec == null || b.time < toSec),
+      );
+      if (derived.length >= limit) return derived.slice(-limit);
+      if (derived.length > best.length) best = derived;
+    }
+    return best.slice(-limit);
+  }
+
+  /** Seed/refresh the active bar of a derived interval from stored bars. */
+  private seedDerivedActive(sym: string, tf: string): void {
+    const derived = this.getDerivedCandles(sym, tf, { limit: 1 });
+    const latest = derived[derived.length - 1];
+    if (!latest) return;
+    const key = `${sym}:${tf}`;
+    const cur = this.active.get(key);
+    if (!cur || latest.time > cur.time) {
+      this.active.set(key, { ...latest });
+    } else if (latest.time === cur.time) {
+      // Heal open/high/low/volume from source bars; keep the live close
+      // if ticks have already moved it past the resampled value.
+      cur.open = latest.open;
+      cur.high = Math.max(cur.high, latest.high);
+      cur.low = Math.min(cur.low, latest.low);
+      cur.volume = Math.max(cur.volume, latest.volume);
+    }
+  }
+
   seedFromStore(symbols: readonly string[]): void {
     for (const rawSym of symbols) {
       const sym = rawSym.toUpperCase();
+      this.knownSymbols.add(sym);
       const symAlignment = this.getSymbolAlignment(sym);
       if (symAlignment === "ny_close") {
         // Ensure 4h/1d bars are seeded from 1h bars if 4h/1d were cleared on alignment switch
@@ -233,12 +299,18 @@ export class BarAggregator {
           this.active.set(`${sym}:${tf}`, { ...latest });
         }
       }
+      // Registered derived intervals re-derive their forming bar from
+      // stored base bars (they are never persisted themselves).
+      for (const tf of this.derivedTimeframes) {
+        this.seedDerivedActive(sym, tf);
+      }
     }
   }
 
   ingestHistory(symbol: string, tf: Timeframe, bars: readonly StoredCandle[]): CandleUpdateEvent | null {
     if (bars.length === 0) return null;
     const sym = symbol.toUpperCase();
+    this.knownSymbols.add(sym);
     const symAlignment = this.getSymbolAlignment(sym);
 
     // In ny_close mode, ignore UTC-aligned broker 4h/1d history (e.g. Exness MT5)
@@ -279,6 +351,15 @@ export class BarAggregator {
       // Keep the forming weekly bar in sync with authoritative daily bars even if
       // the upstream broker omits the still-forming W1 candle from history responses.
       this.syncLatestWeeklyFromDaily(sym);
+    }
+
+    // Heal registered derived intervals whose preferred source just
+    // received history (e.g. a 1h backfill completing the forming 2h
+    // bucket's open/high/low after registration seeded it partially).
+    for (const derivedTf of this.derivedTimeframes) {
+      if (sourceCandidatesFor(derivedTf)[0] === tf) {
+        this.seedDerivedActive(sym, derivedTf);
+      }
     }
 
     return result;
@@ -401,6 +482,7 @@ export class BarAggregator {
    */
   onExchange1mBar(symbol: string, incoming: StoredCandle, isClosed = false): CandleUpdateEvent[] {
     const sym = symbol.toUpperCase();
+    this.knownSymbols.add(sym);
     const symAlignment = this.getSymbolAlignment(sym);
     const updates: CandleUpdateEvent[] = [];
 
@@ -438,15 +520,16 @@ export class BarAggregator {
       timestamp: nextM1.time,
     });
 
-    // 2. Roll exact exchange OHLCV into higher timeframes (5m..1w)
-    for (const tf of TIMEFRAMES) {
+    // 2. Roll exact exchange OHLCV into higher timeframes (5m..1w + registered derived)
+    for (const tf of this.liveTfs()) {
       if (tf === "1m") continue;
       const barTime = bucketTimeSec(incoming.time * 1000, tf, symAlignment);
       const key = `${sym}:${tf}`;
       let bar = this.active.get(key);
 
       if (!bar || bar.time < barTime) {
-        if (bar) {
+        // Derived bars are never persisted (re-derived from base bars).
+        if (bar && isBaseTimeframe(tf)) {
           this.store.upsertCandles(sym, tf, [bar]);
         }
         bar = {
@@ -467,7 +550,9 @@ export class BarAggregator {
         continue;
       }
 
-      this.dirtyBars.set(key, { symbol: sym, tf, bar: { ...bar } });
+      if (isBaseTimeframe(tf)) {
+        this.dirtyBars.set(key, { symbol: sym, tf, bar: { ...bar } });
+      }
       updates.push({
         type: "candle",
         symbol: sym,
@@ -486,6 +571,7 @@ export class BarAggregator {
 
   onTick(tick: TickData): CandleUpdateEvent[] {
     const sym = tick.symbol.toUpperCase();
+    this.knownSymbols.add(sym);
     this.latestQuotes.set(sym, { ...tick, symbol: sym });
 
     // For exchange-kline-driven symbols (Binance), `@kline_1m` is the single
@@ -500,14 +586,15 @@ export class BarAggregator {
     const price = tick.bid;
     const updates: CandleUpdateEvent[] = [];
 
-    for (const tf of TIMEFRAMES) {
+    for (const tf of this.liveTfs()) {
       const barTime = bucketTimeSec(tick.timestamp, tf, symAlignment);
       const key = `${sym}:${tf}`;
       let bar = this.active.get(key);
 
       if (!bar || bar.time < barTime) {
-        // Persist completed previous bar immediately
-        if (bar) {
+        // Persist completed previous bar immediately (base TFs only;
+        // derived bars are re-derived from base bars, never stored).
+        if (bar && isBaseTimeframe(tf)) {
           this.store.upsertCandles(sym, tf, [bar]);
         }
         bar = {
@@ -529,7 +616,9 @@ export class BarAggregator {
         continue;
       }
 
-      this.dirtyBars.set(key, { symbol: sym, tf, bar: { ...bar } });
+      if (isBaseTimeframe(tf)) {
+        this.dirtyBars.set(key, { symbol: sym, tf, bar: { ...bar } });
+      }
       updates.push({
         type: "candle",
         symbol: sym,
@@ -546,7 +635,7 @@ export class BarAggregator {
     return updates;
   }
 
-  getActiveCandle(symbol: string, tf: Timeframe): StoredCandle | null {
+  getActiveCandle(symbol: string, tf: string): StoredCandle | null {
     const bar = this.active.get(`${symbol.toUpperCase()}:${tf}`);
     return bar ? { ...bar } : null;
   }

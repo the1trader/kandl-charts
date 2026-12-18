@@ -1,7 +1,7 @@
 import type { CandlestickData, Time } from "lightweight-charts";
 import type { CandleData } from "../../lib/indicators.ts";
 import { KNOWN_CURRENCIES } from "./constants.ts";
-import type { Timeframe } from "./constants.ts";
+import { intervalMs, parseInterval, type Timeframe } from "./intervals.ts";
 
 /** Derive authoritative decimal precision from broker/exchange digits, tickSize, or symbol name */
 export function getPipDigits(
@@ -181,16 +181,53 @@ export function getNyCloseShiftSec(utcSec: number): number {
   return shiftSec;
 }
 
-const TF_SECONDS: Record<Timeframe, number> = {
-  "1m": 60,
-  "5m": 300,
-  "15m": 900,
-  "30m": 1800,
-  "1h": 3600,
-  "4h": 14400,
-  "1d": 86400,
-  "1w": 604800,
-};
+/**
+ * Bucket math, generalized to any valid interval and consistent with
+ * the hub aggregator:
+ * - minutes: epoch-aligned (UTC) floor;
+ * - hours/days/weeks under `ny_close`: anchored to 17:00 New York
+ *   (the +7h-shifted clock where the NY close reads 00:00), so 2H/4H
+ *   bars open on NY-close session boundaries, 1D is the forex day and
+ *   1W opens Sunday 17:00 NY;
+ * - weeks under `utc` open Sunday 00:00 UTC (legacy MT5/Exness),
+ *   under `crypto_utc` Monday 00:00 UTC (Binance / TV Crypto);
+ * - months are calendar months in alignment-shifted time (under
+ *   ny_close a month starts 17:00 NY on the last day of the previous
+ *   month; under utc/crypto_utc at 00:00 UTC on the 1st), n-month
+ *   buckets anchored to January (3M = quarters, 12M = years).
+ *   Mirrors the hub's bucketTimeSec exactly.
+ */
+
+function monthBucketStartSec(
+  sec: number,
+  count: number,
+  alignment: SessionAlignment,
+): number {
+  const shift = alignment === "ny_close" ? getNyCloseShiftSec(sec) : 0;
+  const shifted = new Date((sec + shift) * 1000);
+  const totalMonths = shifted.getUTCFullYear() * 12 + shifted.getUTCMonth();
+  const startMonths = Math.floor(totalMonths / count) * count;
+  const year = Math.floor(startMonths / 12);
+  const month = startMonths - year * 12;
+  const shiftedStart = Date.UTC(year, month, 1) / 1000;
+  if (alignment !== "ny_close") return shiftedStart;
+  const startShift = getNyCloseShiftSec(shiftedStart - shift);
+  return shiftedStart - startShift;
+}
+
+function addMonthsSec(
+  bucketStartSec: number,
+  count: number,
+  alignment: SessionAlignment,
+): number {
+  const shift = alignment === "ny_close" ? getNyCloseShiftSec(bucketStartSec) : 0;
+  const shifted = new Date((bucketStartSec + shift) * 1000);
+  const nextShifted =
+    Date.UTC(shifted.getUTCFullYear(), shifted.getUTCMonth() + count, 1) / 1000;
+  if (alignment !== "ny_close") return nextShifted;
+  const nextShift = getNyCloseShiftSec(nextShifted - shift);
+  return nextShifted - nextShift;
+}
 
 /** Return the candle-bucket start (unix seconds) for a given timestamp */
 export function getCandleBucketTime(
@@ -199,28 +236,23 @@ export function getCandleBucketTime(
   alignment: SessionAlignment = "utc",
 ): number {
   const sec = Math.floor(timestampMs / 1000);
-  if (alignment === "ny_close" && (tf === "4h" || tf === "1d" || tf === "1w")) {
+  const parsed = parseInterval(tf) ?? { id: "15m", count: 15, unit: "m" as const };
+  if (parsed.unit === "M") return monthBucketStartSec(sec, parsed.count, alignment);
+  const step = intervalMs(tf) / 1000;
+
+  if (alignment === "ny_close" && parsed.unit !== "m") {
     const shift = getNyCloseShiftSec(sec);
-    if (tf === "1w") {
-      // Forex week opens Sunday 17:00 NY (Monday 00:00 in NY+7h shifted time).
-      const offset = 4 * 86400;
-      const shiftedStart = Math.floor((sec + shift - offset) / 604800) * 604800 + offset;
-      const startShift = getNyCloseShiftSec(shiftedStart - shift);
-      return shiftedStart - startShift;
-    }
-    const step = TF_SECONDS[tf];
-    const shiftedStart = Math.floor((sec + shift) / step) * step;
+    // Forex week opens Sunday 17:00 NY (Monday 00:00 in shifted time).
+    const offset = parsed.unit === "w" ? 4 * 86400 : 0;
+    const shiftedStart = Math.floor((sec + shift - offset) / step) * step + offset;
     const startShift = getNyCloseShiftSec(shiftedStart - shift);
     return shiftedStart - startShift;
   }
 
-  if (tf === "1w") {
-    // `crypto_utc` (Binance / TradingView Crypto) opens weekly bars on MONDAY 00:00 UTC (offset 4 days).
-    // Legacy MT5/Exness `utc` publishes PERIOD_W1 bars aligned to SUNDAY 00:00 UTC (offset 3 days).
+  if (parsed.unit === "w") {
     const offset = alignment === "crypto_utc" ? 4 * 86400 : 3 * 86400;
-    return Math.floor((sec - offset) / 604800) * 604800 + offset;
+    return Math.floor((sec - offset) / step) * step + offset;
   }
-  const step = TF_SECONDS[tf];
   return Math.floor(sec / step) * step;
 }
 
@@ -230,8 +262,10 @@ export function getCandleCloseTimeMs(
   tf: Timeframe,
   alignment: SessionAlignment = "utc",
 ): number {
-  const step = TF_SECONDS[tf];
-  if (alignment === "ny_close" && (tf === "4h" || tf === "1d" || tf === "1w")) {
+  const parsed = parseInterval(tf) ?? { id: "15m", count: 15, unit: "m" as const };
+  if (parsed.unit === "M") return addMonthsSec(bucketStartSec, parsed.count, alignment) * 1000;
+  const step = intervalMs(tf) / 1000;
+  if (alignment === "ny_close" && parsed.unit !== "m") {
     const startShift = getNyCloseShiftSec(bucketStartSec);
     const nextShifted = bucketStartSec + startShift + step;
     const nextShift = getNyCloseShiftSec(nextShifted - startShift);
@@ -241,16 +275,19 @@ export function getCandleCloseTimeMs(
 }
 
 /**
- * Infer whether a loaded candle series uses NY-close (5pm NY) or UTC alignment
- * for higher timeframes (4h / 1d / 1w) so live ticks and countdowns always match
- * the actual bars on screen regardless of data source (Hub, Demo, Hyperliquid).
+ * Infer whether a loaded candle series uses NY-close (5pm NY) or UTC
+ * alignment for hour/day/week intervals so live ticks and countdowns
+ * always match the actual bars on screen regardless of data source
+ * (Hub, Demo, Hyperliquid). Minutes have a single alignment, so the
+ * fallback is returned untouched.
  */
 export function detectSeriesAlignment(
   bars: ReadonlyArray<{ time: unknown }>,
   tf: Timeframe,
   fallback: SessionAlignment = "utc",
 ): SessionAlignment {
-  if (tf !== "4h" && tf !== "1d" && tf !== "1w") return fallback;
+  const parsed = parseInterval(tf);
+  if (!parsed || parsed.unit === "m") return fallback;
   if (bars.length === 0) return fallback;
 
   const sample = bars.slice(-Math.min(bars.length, 20));
@@ -267,7 +304,7 @@ export function detectSeriesAlignment(
   }
   if (numericCount === 0) return fallback;
   const threshold = Math.ceil(numericCount * 0.6);
-  if (tf === "1w" && cryptoMatches > utcMatches && cryptoMatches > nyMatches && cryptoMatches >= threshold) {
+  if (parsed.unit === "w" && cryptoMatches > utcMatches && cryptoMatches > nyMatches && cryptoMatches >= threshold) {
     return "crypto_utc";
   }
   if (nyMatches > utcMatches && nyMatches >= threshold) return "ny_close";

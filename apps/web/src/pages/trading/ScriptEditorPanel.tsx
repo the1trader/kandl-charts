@@ -41,7 +41,7 @@ import { uid } from "../../lib/uid.ts";
 import { cn } from "../../lib/utils.ts";
 import type { Candle } from "../../services/schemas.ts";
 import { toast } from "../../services/toast.ts";
-import type { Timeframe } from "./constants.ts";
+import { intervalLabel, type Timeframe } from "./intervals.ts";
 import { Switch } from "./settings/SettingsControls.tsx";
 import { toUnixSeconds } from "./utils.ts";
 
@@ -651,7 +651,7 @@ function CodeEditorPane({
             </span>
           </div>
           <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
-            {barCount} bars · {symbol} {timeframe}
+            {barCount} bars · {symbol} {intervalLabel(timeframe)}
           </span>
         </div>
       ) : (

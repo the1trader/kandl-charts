@@ -12,7 +12,12 @@ import {
 } from "./instruments.ts";
 import type { AlertEngine } from "./services/alertEngine.ts";
 import { AuthError, AuthService, isSessionToken, type PublicUser } from "./services/auth.ts";
-import { BarAggregator, TIMEFRAMES, type Timeframe } from "./services/barAggregator.ts";
+import { BarAggregator, type Timeframe } from "./services/barAggregator.ts";
+import {
+  intervalApproxSeconds,
+  parseInterval,
+  upstreamTimeframeFor,
+} from "./services/intervals.ts";
 import {
   getPlanLimits,
   startOfUtcDayMs,
@@ -43,8 +48,6 @@ import {
 } from "./services/security.ts";
 import { TelegramBotService, type BroadcastTargetTier } from "./services/telegramBot.ts";
 import type { SqliteStore } from "./store/sqliteStore.ts";
-
-const TF_SET = new Set<string>(TIMEFRAMES);
 
 const MIME_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -265,20 +268,23 @@ export function createHubServer(deps: HubServerDeps) {
   let cachedSnapshotJson = "";
   let cachedSnapshotAt = 0;
   let cachedSnapshotSymbolCount = 0;
+  let cachedSnapshotTfCount = 0;
   const getCachedSnapshotJson = (): string => {
     const now = Date.now();
     const symbolNames = registry.list().map((entry) => entry.name);
+    const liveTimeframes = aggregator.getLiveTimeframes();
     if (
       cachedSnapshotJson &&
       now - cachedSnapshotAt < 1_000 &&
-      cachedSnapshotSymbolCount === symbolNames.length
+      cachedSnapshotSymbolCount === symbolNames.length &&
+      cachedSnapshotTfCount === liveTimeframes.length
     ) {
       return cachedSnapshotJson;
     }
     const bridgeStatus = bridge.getStatus();
     const activeCandles = [];
     for (const sym of symbolNames) {
-      for (const tf of TIMEFRAMES) {
+      for (const tf of liveTimeframes) {
         const active = aggregator.getActiveCandle(sym, tf);
         if (active) activeCandles.push({ symbol: sym, timeframe: tf, ...active });
       }
@@ -294,6 +300,7 @@ export function createHubServer(deps: HubServerDeps) {
     });
     cachedSnapshotAt = now;
     cachedSnapshotSymbolCount = symbolNames.length;
+    cachedSnapshotTfCount = liveTimeframes.length;
     return cachedSnapshotJson;
   };
 
@@ -715,15 +722,18 @@ export function createHubServer(deps: HubServerDeps) {
           return;
         }
         const sym = (reqUrl.searchParams.get("symbol") || "").toUpperCase();
-        const tf = reqUrl.searchParams.get("timeframe") || "15m";
+        // Any valid interval id (base TF or custom, e.g. 2h/45m/1M);
+        // derived intervals are resampled locally from stored base bars.
+        const parsedTf = parseInterval(reqUrl.searchParams.get("timeframe") || "15m");
         if (!sym || !registry.has(sym)) {
           sendJsonTracked(res, 404, { error: "Unknown symbol" });
           return;
         }
-        if (!TF_SET.has(tf)) {
+        if (!parsedTf) {
           sendJsonTracked(res, 400, { error: "Invalid timeframe" });
           return;
         }
+        const tf = parsedTf.id;
         const limitRaw = reqUrl.searchParams.get("limit");
         const fromRaw = reqUrl.searchParams.get("fromMs");
         const toRaw = reqUrl.searchParams.get("toMs");
@@ -743,26 +753,51 @@ export function createHubServer(deps: HubServerDeps) {
         const maxAllowedBars = userId ? 1000 : (config.anonMaxCandleBars ?? 300);
         const limit = Math.min(maxAllowedBars, Math.max(1, Math.floor(Number(limitRaw)) || Math.min(500, maxAllowedBars)));
 
-        const candles = store.getCandles(sym, tf, { limit, fromMs, toMs });
-        const active = aggregator.getActiveCandle(sym, tf as Timeframe);
+        // Derived intervals register for live aggregation (seeded from
+        // stored bars) so the forming bar streams over WS immediately.
+        if (!parsedTf.isBase) {
+          aggregator.registerTimeframe(tf);
+        }
+        const candles = parsedTf.isBase
+          ? store.getCandles(sym, tf, { limit, fromMs, toMs })
+          : aggregator.getDerivedCandles(sym, tf, { limit, fromMs, toMs });
+        const active = aggregator.getActiveCandle(sym, tf);
         if (active) {
           const inFrom = fromMs == null || active.time >= Math.floor(fromMs / 1000);
           const inTo = toMs == null || active.time < Math.ceil(toMs / 1000);
           if (inFrom && inTo) {
             const last = candles[candles.length - 1];
             if (last && last.time === active.time) {
-              candles[candles.length - 1] = active;
+              // Derived: the resampled bar carries the healed open and
+              // full-bucket high/low/volume; the live active bar carries
+              // the freshest close. Merge instead of replacing.
+              candles[candles.length - 1] = parsedTf.isBase
+                ? active
+                : {
+                    ...last,
+                    high: Math.max(last.high, active.high),
+                    low: Math.min(last.low, active.low),
+                    close: active.close,
+                    volume: Math.max(last.volume, active.volume),
+                  };
             } else if (!last || active.time > last.time) {
               candles.push(active);
             }
           }
         }
-        // Only authenticated users can trigger upstream history backfills
+        // Only authenticated users can trigger upstream history backfills.
+        // Derived intervals backfill their preferred source timeframe
+        // (bridges only ever receive base TFs), scaled by bucket ratio.
         if (userId) {
+          const sourceTf = upstreamTimeframeFor(tf) ?? "15m";
+          const ratio = Math.max(
+            1,
+            Math.ceil(parsedTf.approxSeconds / intervalApproxSeconds(sourceTf)),
+          );
           if (candles.length < Math.min(limit, 50) && toMs != null) {
-            requestHistoryOnce(sym, tf as Timeframe, Math.min(1000, limit), Math.floor(toMs / 1000));
+            requestHistoryOnce(sym, sourceTf, Math.min(1000, limit * ratio), Math.floor(toMs / 1000));
           } else if (candles.length === 0) {
-            requestHistoryOnce(sym, tf as Timeframe, 500, 0);
+            requestHistoryOnce(sym, sourceTf, Math.min(1000, 500 * ratio), 0);
           }
         }
 
@@ -810,12 +845,18 @@ export function createHubServer(deps: HubServerDeps) {
           sendJsonTracked(res, 400, { error: "Invalid symbol" });
           return;
         }
+        // Custom intervals register for live aggregation; upstream
+        // bridges only ever receive the base source timeframe.
+        const parsedTf = parseInterval(body?.timeframe ?? "");
+        if (parsedTf && !parsedTf.isBase) {
+          aggregator.registerTimeframe(parsedTf.id);
+        }
         const existing = registry.get(rawSym);
         if (existing) {
           sendJsonTracked(res, 200, existing);
           return;
         }
-        const rawTf = body?.timeframe && TF_SET.has(body.timeframe) ? (body.timeframe as Timeframe) : "15m";
+        const rawTf: Timeframe = (parsedTf && upstreamTimeframeFor(parsedTf.id)) || "15m";
         if (!bridge.subscribeSymbol) {
           sendJsonTracked(res, 404, { error: `Symbol ${rawSym} is not available on this feed` });
           return;

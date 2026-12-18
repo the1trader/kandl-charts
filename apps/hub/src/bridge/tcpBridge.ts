@@ -3,6 +3,7 @@ import net from "node:net";
 import type { HubConfig } from "../config.ts";
 import type { InstrumentRegistry } from "../instruments.ts";
 import { TIMEFRAMES, type Timeframe } from "../services/barAggregator.ts";
+import { upstreamTimeframeFor } from "../services/intervals.ts";
 import type { StoredCandle } from "../store/sqliteStore.ts";
 
 export interface BridgeStatus {
@@ -73,6 +74,10 @@ export class TcpBridgeServer {
   }
 
   requestHistory(symbol: string, tf: Timeframe, count = 500, toSec = 0): boolean {
+    // Custom intervals derive locally; the MT5 EA only receives base TFs.
+    const upstreamTf = upstreamTimeframeFor(tf);
+    if (!upstreamTf) return false;
+    tf = upstreamTf;
     if (!this.activeSocket || !this.status.connected) return false;
     const key = `${symbol}:${tf}:${toSec}`;
     const now = Date.now();

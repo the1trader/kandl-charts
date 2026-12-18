@@ -112,6 +112,8 @@ function generateHistory(
 /**
  * Optional offline simulator (`SIM_FALLBACK=1`) for UI verification when MT5
  * is not running. Never masquerades as live Exness data.
+ * Seeds only the 8 base timeframes; custom intervals derive from those
+ * bars + live sim ticks through the aggregator like any other feed.
  */
 export class SimProvider {
   private timer: NodeJS.Timeout | null = null;
