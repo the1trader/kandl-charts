@@ -5,6 +5,7 @@ import {
   rankSymbolSearch,
 } from "../instruments.ts";
 import type { Timeframe } from "../services/barAggregator.ts";
+import { upstreamTimeframeFor } from "../services/intervals.ts";
 import type { StoredCandle } from "../store/sqliteStore.ts";
 import type { CatalogSymbolItem, SubscribedSymbolMeta } from "./ctraderBridge.ts";
 import type { FileBridgeStatus, FileBridgeSymbolMeta } from "./fileBridge.ts";
@@ -18,17 +19,6 @@ const DEFAULT_WS_BASES = [
   "wss://data-stream.binance.vision/stream",
   "wss://stream.binance.com:9443/stream",
 ] as const;
-
-const VALID_TFS: ReadonlySet<Timeframe> = new Set([
-  "1m",
-  "5m",
-  "15m",
-  "30m",
-  "1h",
-  "4h",
-  "1d",
-  "1w",
-]);
 
 const HISTORY_PACE_MS = 180; // Well within Binance public REST weight limit (6,000 weight/min; klines = 2 weight)
 const MAX_ACTIVE_CRYPTO_SYMBOLS = 25; // Memory-safe cap for 256MB Fly VM
@@ -269,14 +259,17 @@ export class BinanceBridgeSource {
   }
 
   requestHistory(symbol: string, tf: Timeframe, count = 500, toSec = 0): boolean {
-    if (!VALID_TFS.has(tf)) return false;
+    // Custom intervals derive locally; upstream only receives base TFs.
+    const upstreamTf = upstreamTimeframeFor(tf);
+    if (!upstreamTf) return false;
+    tf = upstreamTf;
     const sym = normalizeCryptoSymbol(symbol);
     if (!this.activeSymbols.has(sym)) return false;
 
     const alreadyQueued = this.historyQueue.some(
       (j) => j.symbol === sym && j.tf === tf && j.toSec === toSec,
     );
-    if (!alreadyQueued) {
+    if (!alreadyQueued && this.historyQueue.length < 64) {
       this.historyQueue.push({
         symbol: sym,
         tf,
@@ -380,7 +373,7 @@ export class BinanceBridgeSource {
     }
 
     // Fetch priority timeframe synchronously so the chart paints immediately on switch
-    const firstTf: Timeframe = VALID_TFS.has(priorityTf) ? priorityTf : "15m";
+    const firstTf: Timeframe = upstreamTimeframeFor(priorityTf) ?? "15m";
     await this.fetchKlines(canonical, firstTf, firstTf === "1m" || firstTf === "1h" ? 1000 : 500, 0);
 
     // Queue all remaining timeframes in background

@@ -5,6 +5,7 @@ import {
   rankSymbolSearch,
 } from "../instruments.ts";
 import type { Timeframe } from "../services/barAggregator.ts";
+import { upstreamTimeframeFor } from "../services/intervals.ts";
 import type { StoredCandle } from "../store/sqliteStore.ts";
 import type { FileBridgeStatus, FileBridgeSymbolMeta } from "./fileBridge.ts";
 
@@ -283,6 +284,10 @@ export class CTraderBridgeSource {
   }
 
   requestHistory(symbol: string, tf: Timeframe, count = 500, toSec = 0): boolean {
+    // Custom intervals derive locally; upstream only receives base TFs.
+    const upstreamTf = upstreamTimeframeFor(tf);
+    if (!upstreamTf) return false;
+    tf = upstreamTf;
     if (!this.status.connected || !this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
     const sym = symbol.toUpperCase();
     if (!this.byCanonical.has(sym)) return false;
@@ -290,7 +295,7 @@ export class CTraderBridgeSource {
     const alreadyQueued = this.historyQueue.some(
       (j) => j.symbol === sym && j.tf === tf && j.toSec === toSec,
     );
-    if (!alreadyQueued) {
+    if (!alreadyQueued && this.historyQueue.length < 64) {
       this.historyQueue.push({ symbol: sym, tf, count: Math.min(2000, Math.max(10, count)), toSec });
       this.scheduleHistoryPump();
     }
@@ -426,10 +431,12 @@ export class CTraderBridgeSource {
       subscribeToSpotTimestamp: true,
     });
 
-    // Prioritize requested timeframe + 1h (for NY-close 4h/1d resampling) at front of queue
+    // Prioritize requested timeframe + 1h (for NY-close 4h/1d resampling) at front of queue.
+    // Custom intervals map to their base source timeframe (derived locally).
     const allTfs: Timeframe[] = ["1h", "15m", "5m", "1m", "30m", "4h", "1d", "1w"];
     const priorityOrder: Timeframe[] = [];
-    if (priorityTf && allTfs.includes(priorityTf)) priorityOrder.push(priorityTf);
+    const upstreamPriority = upstreamTimeframeFor(priorityTf);
+    if (upstreamPriority && allTfs.includes(upstreamPriority)) priorityOrder.push(upstreamPriority);
     if (!priorityOrder.includes("1h")) priorityOrder.push("1h");
     const restTfs = allTfs.filter((tf) => !priorityOrder.includes(tf));
 

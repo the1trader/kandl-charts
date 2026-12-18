@@ -1,3 +1,5 @@
+import { intervalLabel } from "../pages/trading/intervals.ts";
+
 /**
  * Captures the active chart canvas, composites a crisp Kandl header bar
  * (brand + symbol + timeframe + price + UTC timestamp), and either copies
@@ -48,7 +50,7 @@ function buildCompositeCanvas(
   ctx.font = "700 13px -apple-system, BlinkMacSystemFont, 'Inter', sans-serif";
   ctx.fillStyle = fg;
   ctx.textBaseline = "middle";
-  const title = `KANDL  ·  ${meta.symbol}  ·  ${meta.timeframe.toUpperCase()}${meta.priceText ? `  ·  ${meta.priceText}` : ""}`;
+  const title = `KANDL  ·  ${meta.symbol}  ·  ${intervalLabel(meta.timeframe)}${meta.priceText ? `  ·  ${meta.priceText}` : ""}`;
   ctx.fillText(title, 38, headerH / 2);
 
   // Right-aligned timestamp

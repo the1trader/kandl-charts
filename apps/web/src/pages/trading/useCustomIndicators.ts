@@ -23,7 +23,7 @@ import {
   type ScenePlotPoint,
   type ScriptDefinition,
 } from "../../lib/custom-indicators/index.ts";
-import { TF_INTERVAL_MS, type Timeframe } from "./constants.ts";
+import { intervalMs, type Timeframe } from "./intervals.ts";
 
 export interface UseCustomIndicatorsOptions {
   chartRef: React.RefObject<IChartApi | null>;
@@ -147,7 +147,7 @@ export function useCustomIndicators(opts: UseCustomIndicatorsOptions): {
     return bars;
   }, [chartData, volumeData]);
 
-  const intervalSec = Math.max(60, Math.round((TF_INTERVAL_MS[timeframe] ?? 900_000) / 1000));
+  const intervalSec = Math.max(60, Math.round(intervalMs(timeframe) / 1000));
 
   const { resultsByScriptId, activeCustomSubPanes, enabledScenes, enabledPlotItems } =
     useMemo(() => {

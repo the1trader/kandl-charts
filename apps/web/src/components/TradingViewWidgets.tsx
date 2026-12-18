@@ -108,13 +108,29 @@ const TV_SYMBOL_MAP: Record<string, string> = {
 // not the numeric ones used by the Advanced Chart widget (60, 240, D…).
 const TV_TECHNICAL_INTERVAL_MAP: Record<string, string> = {
   "1m": "1m",
+  "2m": "2m",
+  "3m": "3m",
   "5m": "5m",
+  "10m": "10m",
   "15m": "15m",
   "30m": "30m",
+  "45m": "45m",
   "1h": "1h",
+  "2h": "2h",
+  "3h": "3h",
   "4h": "4h",
+  "6h": "6h",
+  "8h": "8h",
+  "12h": "12h",
   "1d": "1D",
+  "2d": "2D",
+  "3d": "3D",
   "1w": "1W",
+  "2w": "2W",
+  "1M": "1M",
+  "3M": "3M",
+  "6M": "6M",
+  "12M": "12M",
 };
 
 function mapSymbol(symbol: string): string {

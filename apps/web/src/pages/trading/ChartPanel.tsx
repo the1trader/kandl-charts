@@ -62,9 +62,13 @@ import {
   type DrawingTool,
   type MagnetMode,
   mergeChartColors,
-  TF_INTERVAL_MS,
   type Timeframe,
 } from "./constants.ts";
+import {
+  intervalLabel,
+  intervalMs as timeframeMs,
+  isDailyOrHigher as isDailyOrHigherTf,
+} from "./intervals.ts";
 import { ChartContextMenu, PriceScaleContextMenu } from "./ChartContextMenu.tsx";
 import { ChartSettingsDialog, type SettingsTabId } from "./ChartSettingsDialog.tsx";
 import { ChartStatusLine, type StatusIndicatorItem } from "./ChartStatusLine.tsx";
@@ -196,7 +200,7 @@ function fetchOlderRange(
   state: LoadMoreState,
   onLoaded: (bars: Candle[]) => void,
 ): void {
-  const windowMs = LOAD_MORE_WINDOW * (TF_INTERVAL_MS[timeframe as Timeframe] ?? 60_000);
+  const windowMs = LOAD_MORE_WINDOW * timeframeMs(timeframe);
   api
     .getCandles(symbol, timeframe, undefined, { fromMs: toMs - windowMs, toMs })
     .then((bars) => {
@@ -385,7 +389,7 @@ const EQUITY_CATEGORY = /stock|equit|share|etf|index|indices/i;
 // full session. Equities/indices reset at 09:30 New York (RTH open); forex,
 // crypto and everything else reset at 00:00 UTC.
 function buildSessionBreaks(ctx: PluginBuildCtx): ISeriesPrimitive<Time> | null {
-  const intervalMs = TF_INTERVAL_MS[ctx.timeframe] ?? 60_000;
+  const intervalMs = timeframeMs(ctx.timeframe);
   if (intervalMs >= 86_400_000) return null;
   return new SessionBreaks({
     color: ctx.isDark ? "rgba(130, 150, 190, 0.5)" : "rgba(90, 110, 150, 0.45)",
@@ -468,7 +472,7 @@ interface RtCtx {
 }
 
 function intervalSecOf(tf: Timeframe): number {
-  return (TF_INTERVAL_MS[tf] ?? 60_000) / 1000;
+  return (timeframeMs(tf)) / 1000;
 }
 
 // Compute the display candle for a live update (Heikin-Ashi + hollow / opacity /
@@ -1541,7 +1545,7 @@ export function ChartPanel({
   // Candle countdown state. `countdownText` blanks it for weekly bars (>24h)
   // while showing accurate session-aligned close countdowns on 1m..1d.
   const [countdown, setCountdown] = useState("");
-  const countdownIntervalMs = TF_INTERVAL_MS[timeframe];
+  const countdownIntervalMs = timeframeMs(timeframe);
   const countdownText =
     countdownIntervalMs && countdownIntervalMs <= 86_400_000 ? countdown : "";
   // True once the legend has been restored to the latest bar after the crosshair
@@ -1731,7 +1735,7 @@ export function ChartPanel({
   // Clone all selected drawings, offset 5 bars right so copies are visible.
   const handleCloneDrawing = useCallback(() => {
     if (selectedDrawings.length === 0) return;
-    const offsetSec = ((TF_INTERVAL_MS[timeframe] ?? 60_000) / 1000) * 5;
+    const offsetSec = ((timeframeMs(timeframe)) / 1000) * 5;
     for (const d of selectedDrawings) {
       onAddDrawing({
         ...d,
@@ -2284,7 +2288,7 @@ export function ChartPanel({
       try {
         const canvas = chart.takeScreenshot();
         void downloadChartSnapshot(canvas, captureMeta())
-          .then(() => toast.success("Snapshot downloaded", `${selectedSymbol} ${timeframe} PNG`))
+          .then(() => toast.success("Snapshot downloaded", `${selectedSymbol} ${intervalLabel(timeframe)} PNG`))
           .catch(() => toast.error("Download failed", "Could not export PNG"));
       } catch {
         toast.error("Download failed", "Chart canvas unavailable");
@@ -2343,7 +2347,7 @@ export function ChartPanel({
   // Aligns 4H and 1D countdowns to the active series session alignment (NY 5pm
   // close vs UTC midnight) so the timer matches actual bar close boundaries.
   useEffect(() => {
-    const intervalMs = TF_INTERVAL_MS[timeframe];
+    const intervalMs = timeframeMs(timeframe);
     if (!intervalMs || intervalMs > 86_400_000) return;
     const tick = () => {
       const now = Date.now();
@@ -2426,7 +2430,7 @@ export function ChartPanel({
       },
       timeScale: {
         borderColor: initColors.grid,
-        timeVisible: timeframeRef.current !== "1d" && timeframeRef.current !== "1w",
+        timeVisible: !isDailyOrHigherTf(timeframeRef.current),
         secondsVisible: timeframeRef.current === "1m",
         barSpacing: 8,
         rightOffset:
@@ -2551,7 +2555,7 @@ export function ChartPanel({
       chart,
       series: candleSeries,
       container: containerRef.current,
-      intervalSec: (TF_INTERVAL_MS[timeframeRef.current] ?? 60_000) / 1000,
+      intervalSec: (timeframeMs(timeframeRef.current)) / 1000,
       timeframe: timeframeRef.current,
       accountEquity: accountEquityRef.current,
       callbacks: {
@@ -2798,7 +2802,7 @@ export function ChartPanel({
         : { type: ColorType.Solid as const, color: colors.background };
     const scaleBorder = chartPrefs.colorScaleLines || colors.grid;
     const isLeftScale = chartPrefs.scalesPlacement === "left";
-    const isDailyOrHigher = timeframe === "1d" || timeframe === "1w";
+    const isDailyOrHigher = isDailyOrHigherTf(timeframe);
     const { timeFormatter, tickMarkFormatter } = buildTimeFormatters(
       chartPrefs.timezone,
       chartPrefs.timeFormat,
@@ -2912,7 +2916,7 @@ export function ChartPanel({
     timeframeRef.current = timeframe;
     drawingManagerRef.current?.updateTimeframe(
       timeframe,
-      (TF_INTERVAL_MS[timeframe] ?? 60_000) / 1000,
+      (timeframeMs(timeframe)) / 1000,
     );
   }, [timeframe]);
 
@@ -3077,7 +3081,7 @@ export function ChartPanel({
     // Replay shows a historical slice — its last bar is hours or days old by
     // design, so the staleness check would fire a refetch loop. Skip it.
     if (isReplaying) return;
-    const intervalSec = (TF_INTERVAL_MS[timeframe] ?? 60_000) / 1000;
+    const intervalSec = (timeframeMs(timeframe)) / 1000;
     const id = setInterval(() => {
       if (!lastCandleRef.current) return;
       const staleSec = Date.now() / 1000 - (lastCandleRef.current.time as number);

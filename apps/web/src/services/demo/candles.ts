@@ -1,3 +1,9 @@
+import {
+  compareIntervals,
+  intervalMs,
+  isTimeframe,
+} from "../../pages/trading/intervals.ts";
+import { getCandleBucketTime } from "../../pages/trading/utils.ts";
 import type { Candle } from "../schemas.ts";
 
 /**
@@ -74,22 +80,54 @@ export function loadSeries(symbol: string, timeframe: string): Promise<Candle[]>
   return promise;
 }
 
-const TF_SECONDS: Record<string, number> = {
-  "1m": 60,
-  "5m": 300,
-  "15m": 900,
-  "30m": 1800,
-  "1h": 3600,
-  "4h": 14400,
-  "1d": 86400,
-  "1w": 604800,
-};
-
 /** Start of the current period (seconds) for a timeframe. */
 function currentBucketSec(timeframe: string): number {
-  const interval = TF_SECONDS[timeframe] ?? 60;
-  const nowSec = Math.floor(Date.now() / 1000);
-  return nowSec - (nowSec % interval);
+  return getCandleBucketTime(Date.now(), timeframe, "utc");
+}
+
+/**
+ * Aggregate base bars up to a coarser interval (UTC buckets, calendar
+ * months) — how demo serves intervals with no bundled series of their
+ * own (2h, 45m, 1M, custom): derived from the finest bundled base
+ * (1m when present) instead of returning a dead empty chart.
+ */
+export function aggregateCandles(bars: readonly Candle[], timeframe: string): Candle[] {
+  const out: Candle[] = [];
+  for (const bar of bars) {
+    const bucket = getCandleBucketTime(bar.time * 1000, timeframe, "utc");
+    const last = out[out.length - 1];
+    if (last && last.time === bucket) {
+      last.high = Math.max(last.high, bar.high);
+      last.low = Math.min(last.low, bar.low);
+      last.close = bar.close;
+      last.volume = (last.volume ?? 0) + (bar.volume ?? 0);
+    } else {
+      out.push({ ...bar, time: bucket, volume: bar.volume ?? 0 });
+    }
+  }
+  return out;
+}
+
+/** Bundled base series, finest first, usable for aggregation. */
+const BASE_TIMEFRAMES = ["1m", "5m", "15m", "30m", "1h", "4h", "1d", "1w"] as const;
+
+async function loadAggregated(symbol: string, timeframe: string): Promise<Candle[]> {
+  if (!isTimeframe(timeframe)) return [];
+  for (const base of BASE_TIMEFRAMES) {
+    if (compareIntervals(base, timeframe) >= 0) continue;
+    // Only aggregate when the target is a whole multiple of the base
+    // (months excepted: calendar buckets absorb any finer base).
+    const multiple = intervalMs(timeframe) / intervalMs(base);
+    if (!timeframe.endsWith("M") && Math.abs(multiple - Math.round(multiple)) > 1e-9) {
+      continue;
+    }
+    const baseBars = await loadSeries(symbol, base);
+    if (baseBars.length === 0) continue;
+    const delta = shiftDelta(baseBars, base);
+    const shifted = baseBars.map((c) => ({ ...c, time: c.time + delta }));
+    return aggregateCandles(shifted, timeframe);
+  }
+  return [];
 }
 
 /** Per-(symbol,timeframe) time delta that maps the last real bar onto "now". */
@@ -118,10 +156,16 @@ export async function getHistory(
   range?: HistoryRange,
 ): Promise<Candle[]> {
   const raw = await loadSeries(symbol, timeframe);
-  if (raw.length === 0) return [];
-
-  const delta = shiftDelta(raw, timeframe);
-  let bars = raw.map((c) => ({ ...c, time: c.time + delta }));
+  let bars: Candle[];
+  if (raw.length > 0) {
+    const delta = shiftDelta(raw, timeframe);
+    bars = raw.map((c) => ({ ...c, time: c.time + delta }));
+  } else {
+    // No bundled series for this interval (2h / 1M / custom): derive
+    // it from the finest bundled base so the picker has no dead rows.
+    bars = await loadAggregated(symbol, timeframe);
+    if (bars.length === 0) return [];
+  }
 
   if (range) {
     const fromSec = range.fromMs != null ? Math.floor(range.fromMs / 1000) : null;

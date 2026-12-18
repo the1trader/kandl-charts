@@ -1,6 +1,10 @@
 import { cn } from "../../lib/utils.ts";
 import { markSyncDirty, readScoped, writeScoped } from "../../sync/userSync.ts";
-import { TIMEFRAMES, type Timeframe } from "./constants.ts";
+import {
+  compareIntervals,
+  parseInterval,
+  type Timeframe,
+} from "./intervals.ts";
 
 /**
  * Split-screen multi-chart layout state (TradingView-style).
@@ -91,8 +95,11 @@ function nextPaneId(): string {
  * Timeframe ladder for newly created panes: start at the seed timeframe
  * and step up (15m -> 1h -> 4h -> 1d), wrapping to smaller frames only
  * when the seed is already near the top (1d -> 1w -> 4h -> 1h).
+ * Legacy seeds keep their exact historical ladders; any other valid
+ * interval (2h, 45m, 1M, custom) steps up through the rungs above it,
+ * then back down the rungs below.
  */
-const LADDER: Record<Timeframe, Timeframe[]> = {
+const LADDER: Record<string, Timeframe[]> = {
   "1m": ["1m", "5m", "15m", "1h"],
   "5m": ["5m", "15m", "1h", "4h"],
   "15m": ["15m", "1h", "4h", "1d"],
@@ -103,8 +110,17 @@ const LADDER: Record<Timeframe, Timeframe[]> = {
   "1w": ["1w", "1d", "4h", "1h"],
 };
 
+const LADDER_RUNGS: Timeframe[] = [
+  "1m", "5m", "15m", "30m", "1h", "2h", "4h", "12h", "1d", "1w", "1M",
+];
+
 export function timeframeLadder(seed: Timeframe, count: number): Timeframe[] {
-  return LADDER[seed].slice(0, count);
+  const legacy = LADDER[seed];
+  if (legacy) return legacy.slice(0, count);
+  const validSeed = parseInterval(seed)?.id ?? "15m";
+  const above = LADDER_RUNGS.filter((r) => compareIntervals(r, validSeed) > 0);
+  const below = LADDER_RUNGS.filter((r) => compareIntervals(r, validSeed) < 0).reverse();
+  return [validSeed, ...above, ...below].slice(0, count);
 }
 
 export function singleLayout(seed: { symbol: string; timeframe: Timeframe }): MultiChartLayout {
@@ -240,9 +256,8 @@ export function parseLayout(
       const symbol =
         rp && typeof rp.symbol === "string" && rp.symbol.trim() !== "" ? rp.symbol : seed.symbol;
       const timeframe =
-        rp && TIMEFRAMES.includes(rp.timeframe as Timeframe)
-          ? (rp.timeframe as Timeframe)
-          : timeframeLadder(seed.timeframe, count)[i]!;
+        (rp ? parseInterval(rp.timeframe)?.id : undefined) ??
+        timeframeLadder(seed.timeframe, count)[i]!;
       panes.push({
         id: rp && typeof rp.id === "string" && rp.id !== "" ? rp.id : nextPaneId(),
         symbol,

@@ -45,12 +45,15 @@ import {
 } from "../services/store.tsx";
 import { readScoped } from "../sync/userSync.ts";
 import { toast } from "../services/toast.ts";
-import {
-  type DrawingTool,
-  type MagnetMode,
-  TIMEFRAMES,
-  type Timeframe,
+import type {
+  DrawingTool,
+  MagnetMode,
 } from "../pages/trading/constants.ts";
+import {
+  intervalMs,
+  parseInterval,
+  type Timeframe,
+} from "../pages/trading/intervals.ts";
 import { useReplayChartData } from "../pages/trading/useReplayChartData.ts";
 import { useReplayPlayback } from "../pages/trading/useReplayPlayback.ts";
 import { getPipDigits } from "../pages/trading/utils.ts";
@@ -71,7 +74,7 @@ import { getPipDigits } from "../pages/trading/utils.ts";
 /** Stored timeframe for a symbol, or the 15m default. */
 function readStoredTimeframe(symbol: string): Timeframe {
   const saved = readScoped(`tf_${symbol}`) ?? readWorkspaceMemory().timeframeBySymbol?.[symbol];
-  return saved && TIMEFRAMES.includes(saved as Timeframe) ? (saved as Timeframe) : "15m";
+  return parseInterval(saved)?.id ?? "15m";
 }
 
 function getErrorMessage(err: unknown): string {
@@ -84,26 +87,15 @@ function getErrorMessage(err: unknown): string {
 
 /** How many bars to request once the first paint has landed. */
 function deepLimitFor(timeframe: Timeframe): number {
-  switch (timeframe) {
-    case "1m":
-      return 3_000;
-    case "5m":
-      return 5_000;
-    case "15m":
-      return 12_000;
-    case "30m":
-      return 8_000;
-    case "1h":
-      return 8_000;
-    case "4h":
-      return 4_000;
-    case "1d":
-      return 2_000;
-    case "1w":
-      return 520;
-    default:
-      return 5_000;
-  }
+  const ms = intervalMs(timeframe);
+  if (ms <= 60_000) return 3_000; // 1m
+  if (ms <= 5 * 60_000) return 5_000; // <=5m
+  if (ms <= 15 * 60_000) return 12_000; // <=15m
+  if (ms <= 3_600_000) return 8_000; // <=1h (30m/45m/1h)
+  if (ms <= 4 * 3_600_000) return 4_000; // <=4h (2h/3h/4h)
+  if (ms <= 86_400_000) return 2_000; // <=1d
+  if (ms <= 7 * 86_400_000) return 520; // <=1w
+  return 240; // weeks/months: ~20y of monthly bars
 }
 
 export function TerminalProvider({ children }: { children: ReactNode }) {
@@ -142,7 +134,10 @@ export function TerminalProvider({ children }: { children: ReactNode }) {
     const refresh = () => {
       const map = readWorkspaceMemory().timeframeBySymbol ?? {};
       const valid = Object.fromEntries(
-        Object.entries(map).filter(([, tf]) => TIMEFRAMES.includes(tf as Timeframe)),
+        Object.entries(map).flatMap(([symbol, tf]) => {
+          const id = parseInterval(tf)?.id;
+          return id ? [[symbol, id] as const] : [];
+        }),
       ) as Partial<Record<string, Timeframe>>;
       setTimeframeBySymbol(valid);
     };

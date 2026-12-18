@@ -31,15 +31,26 @@ import type { HlSocket } from "./ws.ts";
  * accepts s or ms); tick `timestamp` is epoch MS.
  */
 
+/**
+ * Intervals Hyperliquid serves natively. Other valid Kandl intervals
+ * (45m, 3h, 6h, 2d, 2w, 3M, custom) are rejected with a clear error
+ * by getCandles rather than silently charting the wrong bars.
+ */
 export const TIMEFRAME_MS: Readonly<Record<string, number>> = {
   "1m": 60_000,
+  "3m": 3 * 60_000,
   "5m": 5 * 60_000,
   "15m": 15 * 60_000,
   "30m": 30 * 60_000,
   "1h": 3_600_000,
+  "2h": 2 * 3_600_000,
   "4h": 4 * 3_600_000,
+  "8h": 8 * 3_600_000,
+  "12h": 12 * 3_600_000,
   "1d": 86_400_000,
+  "3d": 3 * 86_400_000,
   "1w": 7 * 86_400_000,
+  "1M": 30 * 86_400_000,
 };
 
 /** HL serves at most this many candles per interval. */

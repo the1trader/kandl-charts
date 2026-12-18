@@ -12,22 +12,42 @@ import {
 } from "./instruments.ts";
 import type { AlertEngine } from "./services/alertEngine.ts";
 import { AuthError, AuthService, isSessionToken, type PublicUser } from "./services/auth.ts";
-import { BarAggregator, TIMEFRAMES, type Timeframe } from "./services/barAggregator.ts";
+import { BarAggregator, type Timeframe } from "./services/barAggregator.ts";
+import {
+  intervalApproxSeconds,
+  parseInterval,
+  upstreamTimeframeFor,
+} from "./services/intervals.ts";
 import {
   getPlanLimits,
   startOfUtcDayMs,
   type PlanTier,
 } from "./services/entitlements.ts";
 import {
+  CAPACITY_CLOSE_CODE,
+  CAPACITY_CLOSE_REASON,
   toPublicFeedStatus,
   type FanoutBus,
   type FeedSource,
 } from "./services/fanoutBus.ts";
 import { createMailer, type Mailer } from "./services/mailer.ts";
+import {
+  applyHubSecurityHeaders,
+  BoundedRateLimiter,
+  DailyEgressTracker,
+  extractClientIp,
+  hasForwardingHeaders,
+  isLoopbackAddress,
+  isValidStorageKey,
+  MAX_STORAGE_BYTES_FREE,
+  MAX_STORAGE_BYTES_PAID,
+  MAX_STORAGE_KEYS_FREE,
+  MAX_STORAGE_KEYS_PAID,
+  MAX_STORAGE_VALUE_BYTES,
+  WsTicketStore,
+} from "./services/security.ts";
 import { TelegramBotService, type BroadcastTargetTier } from "./services/telegramBot.ts";
 import type { SqliteStore } from "./store/sqliteStore.ts";
-
-const TF_SET = new Set<string>(TIMEFRAMES);
 
 const MIME_TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
@@ -136,6 +156,37 @@ export function createHubServer(deps: HubServerDeps) {
     appBaseUrl: config.appBaseUrl,
   });
   const telegramBot = deps.telegramBot ?? new TelegramBotService(store, config);
+  const ipOpts = {
+    trustFlyHeaders: config.trustFlyHeaders,
+    trustCloudflareHeaders: config.trustCloudflareHeaders,
+  };
+
+  // Spike & billing protection: per-IP HTTP/WS rate limiters + daily egress breaker
+  const apiLimiter = new BoundedRateLimiter(180, 60_000);
+  const candlesLimiter = new BoundedRateLimiter(45, 60_000);
+  const authIpLimiter = new BoundedRateLimiter(30, 15 * 60_000);
+  const subscribeLimiter = new BoundedRateLimiter(12, 60_000);
+  const telegramActionLimiter = new BoundedRateLimiter(5, 60_000);
+  const wsUpgradeLimiter = new BoundedRateLimiter(25, 60_000);
+  const wsTickets = new WsTicketStore(30_000);
+  const egress = new DailyEgressTracker(
+    config.maxDailyEgressMb && config.maxDailyEgressMb > 0
+      ? config.maxDailyEgressMb * 1024 * 1024
+      : 0,
+  );
+  bus.setBytesSentObserver((bytes) => {
+    egress.record(bytes);
+    if (egress.isOverBudget()) {
+      bus.shedAnonymous();
+    }
+  });
+
+  const sendJsonTracked = (res: http.ServerResponse, status: number, body: unknown): void => {
+    const serialized = JSON.stringify(body);
+    egress.record(Buffer.byteLength(serialized, "utf8"));
+    res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
+    res.end(serialized);
+  };
 
   const resolveIdentity = (req: http.IncomingMessage, url: URL): ResolvedIdentity | null => {
     const authHeader = req.headers.authorization;
@@ -143,13 +194,17 @@ export function createHubServer(deps: HubServerDeps) {
     const queryToken = url.searchParams.get("token")?.trim() || "";
     const token = bearer || queryToken;
 
-    // Named access tokens (owner / fan-out hardening) resolve first, so the
-    // existing owner path can never be shadowed by an account session.
-    if (token && config.accessTokens.has(token)) {
-      const named = config.accessTokens.get(token);
-      const userId =
-        named || `tok_${crypto.createHash("sha256").update(token).digest("hex").slice(0, 12)}`;
-      return { userId, via: "access-token" };
+    // Named access tokens (owner / fan-out hardening) resolve first using
+    // constant-time comparison so the owner path can never be shadowed.
+    if (token && config.accessTokens.size > 0) {
+      for (const [expectedToken, named] of config.accessTokens) {
+        if (safeTokenEqual(token, expectedToken)) {
+          const userId =
+            named || `tok_${crypto.createHash("sha256").update(token).digest("hex").slice(0, 12)}`;
+          if (userId === "__system__") return null;
+          return { userId, via: "access-token" };
+        }
+      }
     }
 
     // Signed-up account session token. A session-shaped token that does
@@ -157,7 +212,7 @@ export function createHubServer(deps: HubServerDeps) {
     // fall through to the loopback-owner trust below.
     if (token && isSessionToken(token)) {
       const session = auth.resolveSession(token);
-      if (!session) return null;
+      if (!session || session.user.id === "__system__") return null;
       return {
         userId: session.user.id,
         via: "session",
@@ -170,42 +225,35 @@ export function createHubServer(deps: HubServerDeps) {
     // No tokens configured: fail closed. Only a direct loopback request
     // (no proxy/tunnel forwarding headers) is trusted as the owner, unless
     // open access was explicitly opted into for local development.
-    const remote = req.socket.remoteAddress || "";
-    const isLoopback = remote === "127.0.0.1" || remote === "::1" || remote === "::ffff:127.0.0.1";
-    const forwarded = req.headers["x-forwarded-for"] || req.headers["cf-connecting-ip"];
+    const isLoopback = isLoopbackAddress(req.socket.remoteAddress);
+    const forwarded = hasForwardingHeaders(req);
     if (config.allowOpenAccess || (isLoopback && !forwarded)) {
       const reqUser = req.headers["x-kandl-user"];
       if (config.allowOpenAccess && typeof reqUser === "string" && reqUser.trim()) {
-        return { userId: reqUser.trim().slice(0, 64), via: "open-access" };
+        const cleaned = reqUser.trim().slice(0, 64);
+        if (cleaned !== "__system__") {
+          return { userId: cleaned, via: "open-access" };
+        }
       }
       return { userId: "owner", via: config.allowOpenAccess ? "open-access" : "loopback" };
     }
     return null;
   };
 
-  const resolveUserId = (req: http.IncomingMessage, url: URL): string | null =>
-    resolveIdentity(req, url)?.userId ?? null;
-
-  const clientIp = (req: http.IncomingMessage): string => {
-    const forwarded = req.headers["x-forwarded-for"];
-    if (typeof forwarded === "string" && forwarded.trim()) {
-      return forwarded.split(",")[0]!.trim().slice(0, 64);
-    }
-    const cf = req.headers["cf-connecting-ip"];
-    if (typeof cf === "string" && cf.trim()) return cf.trim().slice(0, 64);
-    return req.socket.remoteAddress || "unknown";
-  };
+  const clientIp = (req: http.IncomingMessage): string => extractClientIp(req, ipOpts);
 
   // History backfill single-flight: many devices scrolling back over the
-  // same range must collapse into ONE upstream request, with a cooldown,
-  // so the provider never sees a burst of identical history calls.
+  // same range collapse into ONE upstream request, with a day-bucketed
+  // cooldown + per-symbol rate cap so callers cannot flood the upstream queue.
   const HISTORY_COOLDOWN_MS = 30_000;
   const historyRequestedAt = new Map<string, number>();
+  const historySymbolLimiter = new BoundedRateLimiter(4, 60_000);
   const requestHistoryOnce = (sym: string, tf: Timeframe, count: number, toSec: number): void => {
-    const key = `${sym}:${tf}:${toSec > 0 ? Math.floor(toSec / 3600) : 0}`;
+    const key = `${sym}:${tf}:${toSec > 0 ? Math.floor(toSec / 86_400) : 0}`;
     const now = Date.now();
     const last = historyRequestedAt.get(key) || 0;
     if (now - last < HISTORY_COOLDOWN_MS) return;
+    if (!historySymbolLimiter.consume(`${sym}:${tf}`).allowed) return;
     historyRequestedAt.set(key, now);
     if (historyRequestedAt.size > 512) {
       for (const [k, at] of historyRequestedAt) {
@@ -213,6 +261,47 @@ export function createHubServer(deps: HubServerDeps) {
       }
     }
     bridge.requestHistory(sym, tf, count, toSec);
+  };
+
+  // Cached connect snapshot JSON (rebuilt at most once per 1s) so reconnect
+  // bursts / news spikes share one serialized payload instead of re-encoding per socket.
+  let cachedSnapshotJson = "";
+  let cachedSnapshotAt = 0;
+  let cachedSnapshotSymbolCount = 0;
+  let cachedSnapshotTfCount = 0;
+  const getCachedSnapshotJson = (): string => {
+    const now = Date.now();
+    const symbolNames = registry.list().map((entry) => entry.name);
+    const liveTimeframes = aggregator.getLiveTimeframes();
+    if (
+      cachedSnapshotJson &&
+      now - cachedSnapshotAt < 1_000 &&
+      cachedSnapshotSymbolCount === symbolNames.length &&
+      cachedSnapshotTfCount === liveTimeframes.length
+    ) {
+      return cachedSnapshotJson;
+    }
+    const bridgeStatus = bridge.getStatus();
+    const activeCandles = [];
+    for (const sym of symbolNames) {
+      for (const tf of liveTimeframes) {
+        const active = aggregator.getActiveCandle(sym, tf);
+        if (active) activeCandles.push({ symbol: sym, timeframe: tf, ...active });
+      }
+    }
+    cachedSnapshotJson = JSON.stringify({
+      type: "snapshot",
+      seq: bus.currentSeq(),
+      bridgeConnected: bridgeStatus.connected,
+      feedSource: toPublicFeedStatus(getFeedSource()),
+      sessionAlignment: aggregator.getAlignment(),
+      quotes: aggregator.getAllQuotes(),
+      candles: activeCandles,
+    });
+    cachedSnapshotAt = now;
+    cachedSnapshotSymbolCount = symbolNames.length;
+    cachedSnapshotTfCount = liveTimeframes.length;
+    return cachedSnapshotJson;
   };
 
   const resolveUserTier = (userId: string): PlanTier => {
@@ -227,6 +316,15 @@ export function createHubServer(deps: HubServerDeps) {
   const server = http.createServer(async (req, res) => {
     const reqUrl = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
     const pathname = reqUrl.pathname;
+    const ip = clientIp(req);
+    const isPrivateApi =
+      pathname.startsWith("/api/auth/") ||
+      pathname.startsWith("/api/storage/") ||
+      pathname.startsWith("/api/alerts") ||
+      pathname.startsWith("/api/telegram/") ||
+      pathname.startsWith("/api/admin/") ||
+      pathname === "/api/plan";
+    applyHubSecurityHeaders(res, isPrivateApi);
 
     const originHeader = req.headers.origin;
     if (config.allowedOrigins.length > 0) {
@@ -253,7 +351,9 @@ export function createHubServer(deps: HubServerDeps) {
       const symbolNames = registry.list().map((s) => s.name);
       const tickHealth = aggregator.getTickHealth(symbolNames);
       const adapterStatus = publicFeedSource !== "disconnected" ? "ok" : "unavailable";
-      sendJson(res, 200, {
+      const maxTotalWs = config.maxTotalWs ?? 120;
+      const maxAnonWs = config.maxAnonWs ?? 80;
+      sendJsonTracked(res, 200, {
         ok: true,
         brand: config.brandName,
         feedSource: publicFeedSource,
@@ -261,7 +361,9 @@ export function createHubServer(deps: HubServerDeps) {
         bridgeConnected: bridgeStatus.connected,
         lastTickAt: bridgeStatus.lastTickAt,
         lastHeartbeatAt: bridgeStatus.lastHeartbeatAt,
-        subscribers: bus.count(),
+        publicWatchEnabled: Boolean(config.publicWatchEnabled),
+        atCapacity: bus.count() >= maxTotalWs || bus.countAnonymous() >= maxAnonWs,
+        egressProtected: egress.isOverBudget(),
         symbols: symbolNames,
         telegramConfigured: Boolean(config.telegramBotToken),
         mailerConfigured: auth.mailerConfigured,
@@ -282,35 +384,56 @@ export function createHubServer(deps: HubServerDeps) {
       const headerToken =
         (typeof req.headers["x-bridge-token"] === "string" ? req.headers["x-bridge-token"].trim() : "") ||
         (req.headers.authorization?.startsWith("Bearer ") ? req.headers.authorization.slice(7).trim() : "");
-      if (!safeTokenEqual(headerToken, config.bridgeToken)) {
-        sendJson(res, 401, { error: "Invalid bridge token" });
+      if (!config.bridgeToken || !safeTokenEqual(headerToken, config.bridgeToken)) {
+        sendJsonTracked(res, 401, { error: "Invalid bridge token" });
         return;
       }
-      const body = await readBodyJson<RemoteIngestPayload>(req);
+      const body = await readBodyJson<RemoteIngestPayload>(req, 2_000_000);
       if (!body) {
-        sendJson(res, 400, { error: "Invalid JSON payload" });
+        sendJsonTracked(res, 400, { error: "Invalid JSON payload" });
         return;
       }
       onRemoteIngest?.(body);
-      sendJson(res, 200, { ok: true });
+      sendJsonTracked(res, 200, { ok: true });
       return;
     }
 
+    // Global per-IP HTTP rate limit on all /api/* routes (protects 256MB VM & billing)
+    if (pathname.startsWith("/api/")) {
+      const globalCheck = apiLimiter.consume(ip);
+      if (!globalCheck.allowed) {
+        res.setHeader("Retry-After", String(globalCheck.retryAfterSec));
+        sendJsonTracked(res, 429, {
+          error: "Too many requests. Please slow down.",
+          code: "RATE_LIMITED",
+          retryAfterSec: globalCheck.retryAfterSec,
+        });
+        return;
+      }
+    }
+
     // Account auth (sign-up gating). Register/login are public — a visitor
-    // must be able to create an account without an ACCESS_TOKEN — while
-    // every other /api/* route below keeps its existing gating. Watching
-    // is free at the product level; market-data fan-out still requires an
-    // access token, a session, or loopback-owner trust exactly as before.
+    // must be able to create an account without an ACCESS_TOKEN.
     if (pathname === "/api/auth/register" && req.method === "POST") {
-      const body = await readBodyJson<Record<string, unknown>>(req);
+      const authLimit = authIpLimiter.consume(`auth:${ip}`);
+      if (!authLimit.allowed) {
+        res.setHeader("Retry-After", String(authLimit.retryAfterSec));
+        sendJsonTracked(res, 429, {
+          error: "Too many authentication requests. Please try again later.",
+          code: "RATE_LIMITED",
+          retryAfterSec: authLimit.retryAfterSec,
+        });
+        return;
+      }
+      const body = await readBodyJson<Record<string, unknown>>(req, 16_384);
       if (!body) {
-        sendJson(res, 400, { error: "Invalid JSON payload", code: "INVALID_JSON" });
+        sendJsonTracked(res, 400, { error: "Invalid JSON payload", code: "INVALID_JSON" });
         return;
       }
       try {
         // Generic, enumeration-safe: no session until email confirmed.
-        const result = await auth.register({ ...body, ip: clientIp(req) });
-        sendJson(res, 201, result);
+        const result = await auth.register({ ...body, ip });
+        sendJsonTracked(res, 201, result);
       } catch (err) {
         sendAuthError(res, err);
       }
@@ -318,14 +441,24 @@ export function createHubServer(deps: HubServerDeps) {
     }
 
     if (pathname === "/api/auth/login" && req.method === "POST") {
-      const body = await readBodyJson<Record<string, unknown>>(req);
+      const authLimit = authIpLimiter.consume(`auth:${ip}`);
+      if (!authLimit.allowed) {
+        res.setHeader("Retry-After", String(authLimit.retryAfterSec));
+        sendJsonTracked(res, 429, {
+          error: "Too many authentication requests. Please try again later.",
+          code: "RATE_LIMITED",
+          retryAfterSec: authLimit.retryAfterSec,
+        });
+        return;
+      }
+      const body = await readBodyJson<Record<string, unknown>>(req, 16_384);
       if (!body) {
-        sendJson(res, 400, { error: "Invalid JSON payload", code: "INVALID_JSON" });
+        sendJsonTracked(res, 400, { error: "Invalid JSON payload", code: "INVALID_JSON" });
         return;
       }
       try {
-        const result = await auth.login({ ...body, ip: clientIp(req) });
-        sendJson(res, 200, authSuccessBody(result));
+        const result = await auth.login({ ...body, ip });
+        sendJsonTracked(res, 200, authSuccessBody(result));
       } catch (err) {
         sendAuthError(res, err);
       }
@@ -335,10 +468,10 @@ export function createHubServer(deps: HubServerDeps) {
     if (pathname === "/api/auth/me" && req.method === "GET") {
       const identity = resolveIdentity(req, reqUrl);
       if (!identity) {
-        sendJson(res, 401, { error: "Unauthorized", code: "UNAUTHORIZED" });
+        sendJsonTracked(res, 401, { error: "Unauthorized", code: "UNAUTHORIZED" });
         return;
       }
-      sendJson(res, 200, {
+      sendJsonTracked(res, 200, {
         user: identity.user ?? null,
         identity: identity.userId,
         via: identity.via,
@@ -347,13 +480,15 @@ export function createHubServer(deps: HubServerDeps) {
       return;
     }
 
-    if (pathname === "/api/auth/logout" && req.method === "POST") {
-      const authHeader = req.headers.authorization;
-      const bearer = authHeader?.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
-      const body = await readBodyJson<{ token?: unknown }>(req).catch(() => null);
-      const token = bearer || (typeof body?.token === "string" ? body.token : "");
-      auth.logout(token);
-      sendJson(res, 200, { ok: true });
+    // Issue single-use 30s WebSocket upgrade ticket so bearer tokens never sit in WS URLs/logs
+    if (pathname === "/api/auth/ws-ticket" && req.method === "POST") {
+      const identity = resolveIdentity(req, reqUrl);
+      if (!identity) {
+        sendJsonTracked(res, 401, { error: "Unauthorized", code: "UNAUTHORIZED" });
+        return;
+      }
+      const issued = wsTickets.issue(identity.userId, identity.via, ip);
+      sendJsonTracked(res, 200, issued);
       return;
     }
 
@@ -375,9 +510,9 @@ export function createHubServer(deps: HubServerDeps) {
       run: (body: Record<string, unknown>) => Promise<unknown>,
       status = 200,
     ): Promise<void> => {
-      const body = (await readBodyJson<Record<string, unknown>>(req).catch(() => null)) ?? {};
+      const body = (await readBodyJson<Record<string, unknown>>(req, 16_384).catch(() => null)) ?? {};
       try {
-        sendJson(res, status, await run(body));
+        sendJsonTracked(res, status, await run(body));
       } catch (err) {
         sendAuthError(res, err);
       }
@@ -385,25 +520,25 @@ export function createHubServer(deps: HubServerDeps) {
 
     if (pathname === "/api/auth/verify-email" && req.method === "POST") {
       await authJsonRoute(async (body) => {
-        const { user } = await auth.verifyEmail({ token: body.token, ip: clientIp(req) });
+        const { user } = await auth.verifyEmail({ token: body.token, ip: ip });
         return { ok: true, emailVerified: true, user };
       });
       return;
     }
 
     if (pathname === "/api/auth/resend-confirmation" && req.method === "POST") {
-      await authJsonRoute((body) => auth.resendConfirmation({ email: body.email, ip: clientIp(req) }));
+      await authJsonRoute((body) => auth.resendConfirmation({ email: body.email, ip: ip }));
       return;
     }
 
     if (pathname === "/api/auth/forgot-password" && req.method === "POST") {
-      await authJsonRoute((body) => auth.forgotPassword({ email: body.email, ip: clientIp(req) }));
+      await authJsonRoute((body) => auth.forgotPassword({ email: body.email, ip: ip }));
       return;
     }
 
     if (pathname === "/api/auth/reset-password" && req.method === "POST") {
       await authJsonRoute((body) =>
-        auth.resetPassword({ token: body.token, newPassword: body.newPassword, ip: clientIp(req) }),
+        auth.resetPassword({ token: body.token, newPassword: body.newPassword, ip: ip }),
       );
       return;
     }
@@ -411,7 +546,7 @@ export function createHubServer(deps: HubServerDeps) {
     if (pathname === "/api/auth/change-password" && req.method === "POST") {
       const session = requireSessionUser();
       if (!session) {
-        sendJson(res, 401, { error: "Unauthorized", code: "UNAUTHORIZED" });
+        sendJsonTracked(res, 401, { error: "Unauthorized", code: "UNAUTHORIZED" });
         return;
       }
       await authJsonRoute((body) =>
@@ -428,7 +563,7 @@ export function createHubServer(deps: HubServerDeps) {
     if (pathname === "/api/auth/change-email" && req.method === "POST") {
       const session = requireSessionUser();
       if (!session) {
-        sendJson(res, 401, { error: "Unauthorized", code: "UNAUTHORIZED" });
+        sendJsonTracked(res, 401, { error: "Unauthorized", code: "UNAUTHORIZED" });
         return;
       }
       await authJsonRoute((body) =>
@@ -440,11 +575,11 @@ export function createHubServer(deps: HubServerDeps) {
     if (pathname === "/api/auth/profile" && req.method === "GET") {
       const session = requireSessionUser();
       if (!session) {
-        sendJson(res, 401, { error: "Unauthorized", code: "UNAUTHORIZED" });
+        sendJsonTracked(res, 401, { error: "Unauthorized", code: "UNAUTHORIZED" });
         return;
       }
       try {
-        sendJson(res, 200, { user: auth.getProfile(session.userId) });
+        sendJsonTracked(res, 200, { user: auth.getProfile(session.userId) });
       } catch (err) {
         sendAuthError(res, err);
       }
@@ -454,7 +589,7 @@ export function createHubServer(deps: HubServerDeps) {
     if (pathname === "/api/auth/profile" && req.method === "PATCH") {
       const session = requireSessionUser();
       if (!session) {
-        sendJson(res, 401, { error: "Unauthorized", code: "UNAUTHORIZED" });
+        sendJsonTracked(res, 401, { error: "Unauthorized", code: "UNAUTHORIZED" });
         return;
       }
       await authJsonRoute(async (body) => ({
@@ -463,33 +598,46 @@ export function createHubServer(deps: HubServerDeps) {
       return;
     }
 
-    // Auth check for API routes when ACCESS_TOKENS is enabled
+    if (pathname === "/api/auth/logout" && req.method === "POST") {
+      const authHeader = req.headers.authorization;
+      const bearer = authHeader?.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+      const body = await readBodyJson<{ token?: unknown }>(req, 16_384).catch(() => null);
+      const token = bearer || (typeof body?.token === "string" ? body.token : "");
+      auth.logout(token);
+      sendJsonTracked(res, 200, { ok: true });
+      return;
+    }
+
+    // API routes: public read-only market routes allowed when PUBLIC_WATCH_ENABLED=1;
+    // all personal/mutating/deep-history routes are strictly 401 hard-gated server-side.
     if (pathname.startsWith("/api/")) {
-      const userId = resolveUserId(req, reqUrl);
-      if (!userId) {
-        sendJson(res, 401, { error: "Unauthorized" });
+      const identity = resolveIdentity(req, reqUrl);
+      const userId = identity?.userId ?? null;
+      const isPublicReadRoute =
+        Boolean(config.publicWatchEnabled) &&
+        req.method === "GET" &&
+        (pathname === "/api/symbols" ||
+          pathname === "/api/symbols/search" ||
+          pathname === "/api/quote" ||
+          pathname === "/api/candles");
+
+      if (!userId && !isPublicReadRoute) {
+        sendJsonTracked(res, 401, { error: "Sign up required", code: "AUTH_REQUIRED" });
         return;
       }
 
-      if (pathname === "/api/plan" && req.method === "GET") {
-        const tier = resolveUserTier(userId);
-        const limits = getLimitsForUser(userId);
-        const alertsToday = store.countAlertsCreatedSince(userId, startOfUtcDayMs());
-        const activeTabs = bus.getUserConnectionCount(userId);
-        sendJson(res, 200, {
-          userId,
-          tier,
-          limits,
-          usage: {
-            alertsToday,
-            activeTabs,
-          },
+      // Daily egress circuit breaker: shed anonymous traffic first to cap Fly.io bandwidth charges
+      if (!userId && egress.isOverBudget()) {
+        res.setHeader("Retry-After", "300");
+        sendJsonTracked(res, 503, {
+          error: "High traffic protection is active. Sign in for priority access or try again shortly.",
+          code: "EGRESS_BUDGET_REACHED",
         });
         return;
       }
 
       if (pathname === "/api/symbols" && req.method === "GET") {
-        sendJson(res, 200, registry.list());
+        sendJsonTracked(res, 200, registry.list());
         return;
       }
 
@@ -520,18 +668,21 @@ export function createHubServer(deps: HubServerDeps) {
           });
         }
 
-        const catalogMatches = bridge.searchCatalog?.(q, limit * 2) ?? [];
-        for (const item of catalogMatches) {
-          const key = item.name.toUpperCase();
-          if (merged.has(key)) continue;
-          merged.set(key, {
-            id: key,
-            name: key,
-            displayName: item.displayName,
-            category: item.category,
-            description: item.description || undefined,
-            subscribed: item.subscribed,
-          });
+        // Only authenticated users search the full unsubscribed broker catalog
+        if (userId) {
+          const catalogMatches = bridge.searchCatalog?.(q, limit * 2) ?? [];
+          for (const item of catalogMatches) {
+            const key = item.name.toUpperCase();
+            if (merged.has(key)) continue;
+            merged.set(key, {
+              id: key,
+              name: key,
+              displayName: item.displayName,
+              category: item.category,
+              description: item.description || undefined,
+              subscribed: item.subscribed,
+            });
+          }
         }
 
         const results = Array.from(merged.values())
@@ -544,114 +695,227 @@ export function createHubServer(deps: HubServerDeps) {
           })
           .slice(0, limit);
 
-        sendJson(res, 200, results);
-        return;
-      }
-
-      if (pathname === "/api/symbols/subscribe" && req.method === "POST") {
-        const body = await readBodyJson<{ symbol?: string; timeframe?: string }>(req);
-        const rawSym = (body?.symbol || "").trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
-        if (!rawSym || rawSym.length > 24) {
-          sendJson(res, 400, { error: "Invalid symbol" });
-          return;
-        }
-        const existing = registry.get(rawSym);
-        if (existing) {
-          sendJson(res, 200, existing);
-          return;
-        }
-        const rawTf = body?.timeframe && TF_SET.has(body.timeframe) ? (body.timeframe as Timeframe) : "15m";
-        if (!bridge.subscribeSymbol) {
-          sendJson(res, 404, { error: `Symbol ${rawSym} is not available on this feed` });
-          return;
-        }
-        const meta = await bridge.subscribeSymbol(rawSym, rawTf);
-        if (!meta) {
-          sendJson(res, 404, { error: `Symbol ${rawSym} not found on live market feed` });
-          return;
-        }
-        const spec = registry.addOrUpdate(meta);
-        aggregator.seedFromStore([spec.name]);
-        sendJson(res, 200, spec);
+        sendJsonTracked(res, 200, results);
         return;
       }
 
       if (pathname === "/api/quote" && req.method === "GET") {
         const sym = (reqUrl.searchParams.get("symbol") || "").toUpperCase();
         if (!sym || !registry.has(sym)) {
-          sendJson(res, 404, { error: "Unknown symbol" });
+          sendJsonTracked(res, 404, { error: "Unknown symbol" });
           return;
         }
         const quote = aggregator.getQuote(sym);
-        sendJson(res, 200, quote);
+        sendJsonTracked(res, 200, quote);
         return;
       }
 
       if (pathname === "/api/candles" && req.method === "GET") {
+        const candleRate = candlesLimiter.consume(`candles:${ip}`);
+        if (!candleRate.allowed) {
+          res.setHeader("Retry-After", String(candleRate.retryAfterSec));
+          sendJsonTracked(res, 429, {
+            error: "Too many candle requests. Please slow down.",
+            code: "RATE_LIMITED",
+            retryAfterSec: candleRate.retryAfterSec,
+          });
+          return;
+        }
         const sym = (reqUrl.searchParams.get("symbol") || "").toUpperCase();
-        const tf = reqUrl.searchParams.get("timeframe") || "15m";
+        // Any valid interval id (base TF or custom, e.g. 2h/45m/1M);
+        // derived intervals are resampled locally from stored base bars.
+        const parsedTf = parseInterval(reqUrl.searchParams.get("timeframe") || "15m");
         if (!sym || !registry.has(sym)) {
-          sendJson(res, 404, { error: "Unknown symbol" });
+          sendJsonTracked(res, 404, { error: "Unknown symbol" });
           return;
         }
-        if (!TF_SET.has(tf)) {
-          sendJson(res, 400, { error: "Invalid timeframe" });
+        if (!parsedTf) {
+          sendJsonTracked(res, 400, { error: "Invalid timeframe" });
           return;
         }
+        const tf = parsedTf.id;
         const limitRaw = reqUrl.searchParams.get("limit");
         const fromRaw = reqUrl.searchParams.get("fromMs");
         const toRaw = reqUrl.searchParams.get("toMs");
 
-        const limit = Math.min(1000, Math.max(1, Math.floor(Number(limitRaw)) || 500));
         const fromMs = fromRaw != null && fromRaw !== "" ? Number(fromRaw) : undefined;
         const toMs = toRaw != null && toRaw !== "" ? Number(toRaw) : undefined;
 
-        const candles = store.getCandles(sym, tf, { limit, fromMs, toMs });
-        const active = aggregator.getActiveCandle(sym, tf as Timeframe);
+        // Hard server gate: deep historical scrollback & bar replay require an account
+        if (!userId && (fromMs != null || toMs != null)) {
+          sendJsonTracked(res, 401, {
+            error: "Sign up free to explore deep history and Bar Replay.",
+            code: "AUTH_REQUIRED",
+          });
+          return;
+        }
+
+        const maxAllowedBars = userId ? 1000 : (config.anonMaxCandleBars ?? 300);
+        const limit = Math.min(maxAllowedBars, Math.max(1, Math.floor(Number(limitRaw)) || Math.min(500, maxAllowedBars)));
+
+        // Derived intervals register for live aggregation (seeded from
+        // stored bars) so the forming bar streams over WS immediately.
+        if (!parsedTf.isBase) {
+          aggregator.registerTimeframe(tf);
+        }
+        const candles = parsedTf.isBase
+          ? store.getCandles(sym, tf, { limit, fromMs, toMs })
+          : aggregator.getDerivedCandles(sym, tf, { limit, fromMs, toMs });
+        const active = aggregator.getActiveCandle(sym, tf);
         if (active) {
           const inFrom = fromMs == null || active.time >= Math.floor(fromMs / 1000);
           const inTo = toMs == null || active.time < Math.ceil(toMs / 1000);
           if (inFrom && inTo) {
             const last = candles[candles.length - 1];
             if (last && last.time === active.time) {
-              candles[candles.length - 1] = active;
+              // Derived: the resampled bar carries the healed open and
+              // full-bucket high/low/volume; the live active bar carries
+              // the freshest close. Merge instead of replacing.
+              candles[candles.length - 1] = parsedTf.isBase
+                ? active
+                : {
+                    ...last,
+                    high: Math.max(last.high, active.high),
+                    low: Math.min(last.low, active.low),
+                    close: active.close,
+                    volume: Math.max(last.volume, active.volume),
+                  };
             } else if (!last || active.time > last.time) {
               candles.push(active);
             }
           }
         }
-        // Trigger background backfill if client scrolls past stored bars
-        if (candles.length < Math.min(limit, 50) && toMs != null) {
-          requestHistoryOnce(sym, tf as Timeframe, Math.min(1000, limit), Math.floor(toMs / 1000));
-        } else if (candles.length === 0) {
-          requestHistoryOnce(sym, tf as Timeframe, 500, 0);
+        // Only authenticated users can trigger upstream history backfills.
+        // Derived intervals backfill their preferred source timeframe
+        // (bridges only ever receive base TFs), scaled by bucket ratio.
+        if (userId) {
+          const sourceTf = upstreamTimeframeFor(tf) ?? "15m";
+          const ratio = Math.max(
+            1,
+            Math.ceil(parsedTf.approxSeconds / intervalApproxSeconds(sourceTf)),
+          );
+          if (candles.length < Math.min(limit, 50) && toMs != null) {
+            requestHistoryOnce(sym, sourceTf, Math.min(1000, limit * ratio), Math.floor(toMs / 1000));
+          } else if (candles.length === 0) {
+            requestHistoryOnce(sym, sourceTf, Math.min(1000, 500 * ratio), 0);
+          }
         }
 
-        sendJson(res, 200, candles);
+        sendJsonTracked(res, 200, candles);
+        return;
+      }
+
+      // Everything below strictly requires an authenticated userId
+      if (!userId) {
+        sendJsonTracked(res, 401, { error: "Sign up required", code: "AUTH_REQUIRED" });
+        return;
+      }
+
+      if (pathname === "/api/plan" && req.method === "GET") {
+        const tier = resolveUserTier(userId);
+        const limits = getLimitsForUser(userId);
+        const alertsToday = store.countAlertsCreatedSince(userId, startOfUtcDayMs());
+        const activeTabs = bus.getUserConnectionCount(userId);
+        sendJsonTracked(res, 200, {
+          userId,
+          tier,
+          limits,
+          usage: {
+            alertsToday,
+            activeTabs,
+          },
+        });
+        return;
+      }
+
+      if (pathname === "/api/symbols/subscribe" && req.method === "POST") {
+        const subLimit = subscribeLimiter.consume(`sub:${ip}`);
+        if (!subLimit.allowed) {
+          res.setHeader("Retry-After", String(subLimit.retryAfterSec));
+          sendJsonTracked(res, 429, {
+            error: "Too many symbol subscription requests. Please wait a moment.",
+            code: "RATE_LIMITED",
+            retryAfterSec: subLimit.retryAfterSec,
+          });
+          return;
+        }
+        const body = await readBodyJson<{ symbol?: string; timeframe?: string }>(req, 16_384);
+        const rawSym = (body?.symbol || "").trim().toUpperCase().replace(/[^A-Z0-9]/g, "");
+        if (!rawSym || rawSym.length > 24) {
+          sendJsonTracked(res, 400, { error: "Invalid symbol" });
+          return;
+        }
+        // Custom intervals register for live aggregation; upstream
+        // bridges only ever receive the base source timeframe.
+        const parsedTf = parseInterval(body?.timeframe ?? "");
+        if (parsedTf && !parsedTf.isBase) {
+          aggregator.registerTimeframe(parsedTf.id);
+        }
+        const existing = registry.get(rawSym);
+        if (existing) {
+          sendJsonTracked(res, 200, existing);
+          return;
+        }
+        const rawTf: Timeframe = (parsedTf && upstreamTimeframeFor(parsedTf.id)) || "15m";
+        if (!bridge.subscribeSymbol) {
+          sendJsonTracked(res, 404, { error: `Symbol ${rawSym} is not available on this feed` });
+          return;
+        }
+        const meta = await bridge.subscribeSymbol(rawSym, rawTf);
+        if (!meta) {
+          sendJsonTracked(res, 404, { error: `Symbol ${rawSym} not found on live market feed` });
+          return;
+        }
+        const spec = registry.addOrUpdate(meta);
+        aggregator.seedFromStore([spec.name]);
+        sendJsonTracked(res, 200, spec);
         return;
       }
 
       if (pathname.startsWith("/api/storage/")) {
-        const key = decodeURIComponent(pathname.slice("/api/storage/".length));
-        if (!key || key.length > 200 || !/^[A-Za-z0-9:_-]+$/.test(key)) {
-          sendJson(res, 400, { error: "Invalid key" });
+        let key = "";
+        try {
+          key = decodeURIComponent(pathname.slice("/api/storage/".length));
+        } catch {
+          sendJsonTracked(res, 400, { error: "Invalid key encoding" });
+          return;
+        }
+        if (!isValidStorageKey(key)) {
+          sendJsonTracked(res, 400, { error: "Invalid storage key" });
           return;
         }
         if (req.method === "GET") {
           const value = store.getStorage(userId, key);
-          sendJson(res, 200, { key, value });
+          sendJsonTracked(res, 200, { key, value });
           return;
         }
         if (req.method === "PUT") {
-          const body = await readBodyJson<{ value?: unknown }>(req);
+          const body = await readBodyJson<{ value?: unknown }>(req, 150_000);
           if (!body || typeof body.value !== "string") {
-            sendJson(res, 400, { error: "Expected { value: string }" });
+            sendJsonTracked(res, 400, { error: "Expected { value: string }" });
             return;
           }
-          // Per-entity size cap: sync blobs are KBs; 512KB is generous and
-          // stops one account filling the shared volume.
-          if (body.value.length > 512 * 1024) {
-            sendJson(res, 413, { error: "Value too large", code: "VALUE_TOO_LARGE" });
+          const valueBytes = Buffer.byteLength(body.value, "utf8");
+          if (valueBytes > MAX_STORAGE_VALUE_BYTES) {
+            sendJsonTracked(res, 413, {
+              error: `Storage value exceeds ${Math.floor(MAX_STORAGE_VALUE_BYTES / 1024)} KB limit.`,
+              code: "STORAGE_VALUE_TOO_LARGE",
+            });
+            return;
+          }
+          // Enforce per-user key count & total storage quota (protects 1GB SQLite volume)
+          const tier = resolveUserTier(userId);
+          const maxKeys = tier === "free" ? MAX_STORAGE_KEYS_FREE : MAX_STORAGE_KEYS_PAID;
+          const maxBytes = tier === "free" ? MAX_STORAGE_BYTES_FREE : MAX_STORAGE_BYTES_PAID;
+          const usage = store.getUserStorageUsage(userId);
+          const existingBytes = store.getStorageKeyBytes(userId, key);
+          const nextKeyCount = existingBytes === null ? usage.keyCount + 1 : usage.keyCount;
+          const nextTotalBytes = usage.totalBytes - (existingBytes ?? 0) + valueBytes;
+          if (nextKeyCount > maxKeys || nextTotalBytes > maxBytes) {
+            sendJsonTracked(res, 403, {
+              error: "Account storage quota reached. Remove old drawings or upgrade your plan.",
+              code: "STORAGE_QUOTA_EXCEEDED",
+            });
             return;
           }
           // Enforce tiered layout sync quota (free=1, pro=3, premium=7)
@@ -660,7 +924,7 @@ export function createHubServer(deps: HubServerDeps) {
               const parsed = JSON.parse(body.value);
               const limits = getLimitsForUser(userId);
               if (Array.isArray(parsed) && parsed.length > limits.maxLayoutSyncs) {
-                sendJson(res, 403, {
+                sendJsonTracked(res, 403, {
                   error: `Layout sync limit reached (${limits.maxLayoutSyncs} on ${limits.label}). Upgrade for more synced layouts.`,
                   code: "LAYOUT_SYNC_LIMIT",
                   limit: limits.maxLayoutSyncs,
@@ -673,24 +937,24 @@ export function createHubServer(deps: HubServerDeps) {
             }
           }
           store.setStorage(userId, key, body.value);
-          sendJson(res, 200, { ok: true });
+          sendJsonTracked(res, 200, { ok: true });
           return;
         }
         if (req.method === "DELETE") {
           store.removeStorage(userId, key);
-          sendJson(res, 200, { ok: true });
+          sendJsonTracked(res, 200, { ok: true });
           return;
         }
       }
 
       if (pathname === "/api/alerts" && req.method === "GET") {
-        sendJson(res, 200, store.listAlerts(userId));
+        sendJsonTracked(res, 200, store.listAlerts(userId));
         return;
       }
 
       if (pathname === "/api/alerts/history" && req.method === "GET") {
         const limit = Number(reqUrl.searchParams.get("limit") || 100);
-        sendJson(res, 200, store.listAlertLogs(userId, Number.isFinite(limit) ? limit : 100));
+        sendJsonTracked(res, 200, store.listAlertLogs(userId, Number.isFinite(limit) ? limit : 100));
         return;
       }
 
@@ -703,23 +967,23 @@ export function createHubServer(deps: HubServerDeps) {
           oneShot?: boolean;
           sound?: string;
           telegramEnabled?: boolean;
-        }>(req);
+        }>(req, 16_384);
         const sym = body?.symbol?.toUpperCase() || "";
         const condition = body?.condition || "cross";
         const targetPrice = Number(body?.targetPrice);
         if (!registry.has(sym) || !Number.isFinite(targetPrice) || targetPrice <= 0) {
-          sendJson(res, 400, { error: "Invalid alert payload" });
+          sendJsonTracked(res, 400, { error: "Invalid alert payload" });
           return;
         }
         if (!["above", "below", "cross"].includes(condition)) {
-          sendJson(res, 400, { error: "Invalid condition" });
+          sendJsonTracked(res, 400, { error: "Invalid condition" });
           return;
         }
         // Enforce daily alert creation limit per plan (Free: 30, Pro: 100, Premium: 200)
         const limits = getLimitsForUser(userId);
         const alertsToday = store.countAlertsCreatedSince(userId, startOfUtcDayMs());
         if (alertsToday >= limits.alertsPerDay) {
-          sendJson(res, 403, {
+          sendJsonTracked(res, 403, {
             error: `Daily alert limit reached (${alertsToday}/${limits.alertsPerDay} on ${limits.label}). Upgrade your plan for more alerts.`,
             code: "ALERT_DAILY_LIMIT",
             limit: limits.alertsPerDay,
@@ -740,7 +1004,7 @@ export function createHubServer(deps: HubServerDeps) {
           sound: typeof body?.sound === "string" ? body.sound.slice(0, 32) : "chime",
           telegramEnabled: body?.telegramEnabled !== false,
         });
-        sendJson(res, 201, created);
+        sendJsonTracked(res, 201, created);
         return;
       }
 
@@ -754,17 +1018,17 @@ export function createHubServer(deps: HubServerDeps) {
           oneShot?: boolean;
           sound?: string;
           telegramEnabled?: boolean;
-        }>(req);
+        }>(req, 16_384);
         if (!body) {
-          sendJson(res, 400, { error: "Invalid JSON body" });
+          sendJsonTracked(res, 400, { error: "Invalid JSON body" });
           return;
         }
         if (body.condition !== undefined && !["above", "below", "cross"].includes(body.condition)) {
-          sendJson(res, 400, { error: "Invalid condition" });
+          sendJsonTracked(res, 400, { error: "Invalid condition" });
           return;
         }
         if (body.targetPrice !== undefined && (!Number.isFinite(body.targetPrice) || body.targetPrice <= 0)) {
-          sendJson(res, 400, { error: "Invalid targetPrice" });
+          sendJsonTracked(res, 400, { error: "Invalid targetPrice" });
           return;
         }
         const updated = store.updateAlert(id, userId, {
@@ -777,39 +1041,51 @@ export function createHubServer(deps: HubServerDeps) {
           ...(body.telegramEnabled !== undefined ? { telegramEnabled: Boolean(body.telegramEnabled) } : {}),
         });
         if (!updated) {
-          sendJson(res, 404, { error: "Alert not found" });
+          sendJsonTracked(res, 404, { error: "Alert not found" });
           return;
         }
-        sendJson(res, 200, updated);
+        sendJsonTracked(res, 200, updated);
         return;
       }
 
       if (pathname.startsWith("/api/alerts/") && req.method === "DELETE") {
         const id = decodeURIComponent(pathname.slice("/api/alerts/".length));
         const deleted = store.deleteAlert(id, userId);
-        sendJson(res, deleted ? 200 : 404, { ok: deleted });
+        sendJsonTracked(res, deleted ? 200 : 404, { ok: deleted });
         return;
       }
 
       if (pathname === "/api/alerts/test" && req.method === "POST") {
+        const tgRate = telegramActionLimiter.consume(`tgtest:${userId}`);
+        if (!tgRate.allowed) {
+          res.setHeader("Retry-After", String(tgRate.retryAfterSec));
+          sendJsonTracked(res, 429, { error: "Please wait before sending another test alert." });
+          return;
+        }
         const result = await alerts.sendTelegramTest(userId);
-        sendJson(res, result.ok ? 200 : 400, result);
+        sendJsonTracked(res, result.ok ? 200 : 400, result);
         return;
       }
 
       // ── Per-user verified Telegram Bot linking & preferences ──
       if (pathname === "/api/telegram/status" && req.method === "GET") {
-        sendJson(res, 200, telegramBot.getUserStatus(userId));
+        sendJsonTracked(res, 200, telegramBot.getUserStatus(userId));
         return;
       }
 
       if (pathname === "/api/telegram/link" && req.method === "POST") {
-        const body = await readBodyJson<{ handle?: string }>(req);
+        const tgRate = telegramActionLimiter.consume(`tglink:${userId}`);
+        if (!tgRate.allowed) {
+          res.setHeader("Retry-After", String(tgRate.retryAfterSec));
+          sendJsonTracked(res, 429, { error: "Too many link requests. Please wait a minute." });
+          return;
+        }
+        const body = await readBodyJson<{ handle?: string }>(req, 16_384);
         try {
           const challenge = telegramBot.createLinkChallenge(userId, body?.handle);
-          sendJson(res, 200, challenge);
+          sendJsonTracked(res, 200, challenge);
         } catch (err) {
-          sendJson(res, 400, { error: err instanceof Error ? err.message : "Invalid Telegram handle or ID" });
+          sendJsonTracked(res, 400, { error: err instanceof Error ? err.message : "Invalid Telegram handle or ID" });
         }
         return;
       }
@@ -817,20 +1093,20 @@ export function createHubServer(deps: HubServerDeps) {
       if (pathname === "/api/telegram/link" && req.method === "DELETE") {
         store.expireUnusedTelegramLinkCodes(userId);
         const unlinked = store.softUnlinkTelegram(userId);
-        sendJson(res, 200, { ok: true, unlinked });
+        sendJsonTracked(res, 200, { ok: true, unlinked });
         return;
       }
 
       if (pathname === "/api/telegram/link/pending" && req.method === "DELETE") {
         store.expireUnusedTelegramLinkCodes(userId);
-        sendJson(res, 200, telegramBot.getUserStatus(userId));
+        sendJsonTracked(res, 200, telegramBot.getUserStatus(userId));
         return;
       }
 
       if (pathname === "/api/telegram/preferences" && req.method === "PATCH") {
-        const body = await readBodyJson<{ alertsEnabled?: boolean; broadcastOptIn?: boolean }>(req);
+        const body = await readBodyJson<{ alertsEnabled?: boolean; broadcastOptIn?: boolean }>(req, 16_384);
         if (!body) {
-          sendJson(res, 400, { error: "Invalid JSON body" });
+          sendJsonTracked(res, 400, { error: "Invalid JSON body" });
           return;
         }
         const updated = store.updateTelegramLinkPrefs(userId, {
@@ -838,28 +1114,28 @@ export function createHubServer(deps: HubServerDeps) {
           ...(body.broadcastOptIn !== undefined ? { broadcastOptIn: Boolean(body.broadcastOptIn) } : {}),
         });
         if (!updated) {
-          sendJson(res, 404, { error: "No verified Telegram link found for this account." });
+          sendJsonTracked(res, 404, { error: "No verified Telegram link found for this account." });
           return;
         }
-        sendJson(res, 200, telegramBot.getUserStatus(userId));
+        sendJsonTracked(res, 200, telegramBot.getUserStatus(userId));
         return;
       }
 
       // ── Owner/Admin-only Telegram Broadcast endpoints (for promos & announcements) ──
       if (pathname === "/api/admin/telegram/broadcast" && req.method === "POST") {
         if (!telegramBot.isAdminUser(userId)) {
-          sendJson(res, 403, { error: "Admin permission required for broadcasts." });
+          sendJsonTracked(res, 403, { error: "Admin permission required for broadcasts." });
           return;
         }
         const body = await readBodyJson<{
           message?: string;
           targetTier?: BroadcastTargetTier;
           dryRun?: boolean;
-        }>(req);
+        }>(req, 32_768);
         const message = typeof body?.message === "string" ? body.message : "";
         const rawTier = body?.targetTier ?? "all";
         if (!["all", "free", "pro", "premium"].includes(rawTier)) {
-          sendJson(res, 400, { error: "Invalid targetTier (expected all, free, pro, or premium)." });
+          sendJsonTracked(res, 400, { error: "Invalid targetTier (expected all, free, pro, or premium)." });
           return;
         }
         const result = await telegramBot.sendBroadcast({
@@ -868,23 +1144,23 @@ export function createHubServer(deps: HubServerDeps) {
           targetTier: rawTier as BroadcastTargetTier,
           dryRun: Boolean(body?.dryRun),
         });
-        sendJson(res, result.ok ? 200 : 400, result);
+        sendJsonTracked(res, result.ok ? 200 : 400, result);
         return;
       }
 
       if (pathname === "/api/admin/telegram/broadcasts" && req.method === "GET") {
         if (!telegramBot.isAdminUser(userId)) {
-          sendJson(res, 403, { error: "Admin permission required." });
+          sendJsonTracked(res, 403, { error: "Admin permission required." });
           return;
         }
-        sendJson(res, 200, {
+        sendJsonTracked(res, 200, {
           stats: telegramBot.getSubscriberStats(),
           history: store.listTelegramBroadcasts(30),
         });
         return;
       }
 
-      sendJson(res, 404, { error: "Not found" });
+      sendJsonTracked(res, 404, { error: "Not found" });
       return;
     }
 
@@ -892,7 +1168,17 @@ export function createHubServer(deps: HubServerDeps) {
     serveStatic(config.webDistDir, pathname, res);
   });
 
-  const wss = new WebSocketServer({ noServer: true });
+  // Harden Node HTTP timeouts against Slowloris / slow-body attacks
+  server.headersTimeout = 10_000;
+  server.requestTimeout = 15_000;
+  server.keepAliveTimeout = 30_000;
+
+  // Hard cap inbound WS frames to 4 KB (client only sends small ping/subscribe JSON)
+  const wss = new WebSocketServer({
+    noServer: true,
+    maxPayload: 4 * 1024,
+    perMessageDeflate: false,
+  });
 
   // Heartbeat: ping every 30s; reap sockets silent for >70s (dead phone /
   // dropped network never sends a close frame, and a zombie session would
@@ -917,54 +1203,158 @@ export function createHubServer(deps: HubServerDeps) {
       socket.destroy();
       return;
     }
-    const userId = resolveUserId(req, reqUrl);
-    if (!userId) {
-      socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
+
+    const ip = clientIp(req);
+    const upgradeRate = wsUpgradeLimiter.consume(`ws:${ip}`);
+    if (!upgradeRate.allowed) {
+      socket.write(`HTTP/1.1 429 Too Many Requests\r\nRetry-After: ${upgradeRate.retryAfterSec}\r\n\r\n`);
       socket.destroy();
       return;
     }
+
+    // Validate WebSocket Origin against ALLOWED_ORIGINS (blocks cross-site leeching / CSWSH)
+    const originHeader = typeof req.headers.origin === "string" ? req.headers.origin : "";
+    if (config.allowedOrigins.length > 0 && originHeader && !isOriginAllowed(originHeader, config.allowedOrigins)) {
+      socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
+      socket.destroy();
+      return;
+    }
+
+    // Authenticate via single-use ticket (?ticket=wst_...) OR bearer/token fallback
+    const ticketParam = reqUrl.searchParams.get("ticket")?.trim() || "";
+    const ticketRec = ticketParam ? wsTickets.consume(ticketParam, ip) : null;
+    const identity = ticketRec
+      ? { userId: ticketRec.userId, via: ticketRec.via }
+      : resolveIdentity(req, reqUrl);
+
+    const isAnonymous = !identity;
+    if (isAnonymous) {
+      if (!config.publicWatchEnabled) {
+        socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
+        socket.destroy();
+        return;
+      }
+      // Block anonymous non-browser scrapers with missing Origin when ALLOWED_ORIGINS is enforced
+      if (config.allowedOrigins.length > 0 && !originHeader && !isLoopbackAddress(req.socket.remoteAddress)) {
+        socket.write("HTTP/1.1 403 Forbidden\r\n\r\n");
+        socket.destroy();
+        return;
+      }
+    }
+
+    const userId = identity ? identity.userId : `anon:${ip}`;
+    const isAdmin = Boolean(identity && telegramBot.isAdminUser(identity.userId));
     const tabId = reqUrl.searchParams.get("tabId")?.trim().slice(0, 64) || crypto.randomUUID();
     const deviceId = reqUrl.searchParams.get("deviceId")?.trim().slice(0, 64) || "";
+
+    const maxTotalWs = config.maxTotalWs ?? 120;
+    const maxAnonWs = config.maxAnonWs ?? 80;
+    const maxAnonPerIp = config.maxAnonWsPerIp ?? 3;
+
+    // Check if same user+tabId is reconnecting (replacement shouldn't trip capacity cap)
+    const isReplacingExistingTab = bus
+      .getUserClients(userId)
+      .some((c) => Boolean(tabId) && c.tabId === tabId);
+
+    const atCapacityReason = (() => {
+      if (isAdmin || isReplacingExistingTab) return null;
+      if (isAnonymous && egress.isOverBudget()) {
+        return {
+          retryAfterSec: 60,
+          message:
+            "Daily free bandwidth limit reached to protect server stability. Sign in for priority access or retry shortly.",
+        };
+      }
+      if (isAnonymous && bus.countByIp(ip, true) >= maxAnonPerIp) {
+        return {
+          retryAfterSec: 15,
+          message: `Maximum ${maxAnonPerIp} anonymous chart tabs per network. Close an extra tab or sign in free for priority access.`,
+        };
+      }
+      if (isAnonymous && (bus.countAnonymous() >= maxAnonWs || bus.count() >= maxTotalWs)) {
+        return {
+          retryAfterSec: 15,
+          message:
+            "Live viewer queue is currently full. You're in the automatic waiting queue — or sign up free for priority access.",
+        };
+      }
+      if (!isAnonymous && bus.count() >= maxTotalWs) {
+        return {
+          retryAfterSec: 15,
+          message:
+            "Server is at peak capacity right now. Automatically retrying your connection in a few seconds.",
+        };
+      }
+      return null;
+    })();
+
     wss.handleUpgrade(req, socket, head, (ws) => {
-      const client = bus.add(ws, userId, tabId, deviceId);
-      const limits = getLimitsForUser(userId);
-      // Over the session limit: reject only this new connection.
-      if (bus.enforceMaxTabs(userId, limits.maxActiveTabs, client)) {
+      if (atCapacityReason) {
+        try {
+          ws.send(
+            JSON.stringify({
+              type: "server_at_capacity",
+              code: CAPACITY_CLOSE_REASON,
+              retryAfterSec: atCapacityReason.retryAfterSec,
+              activeViewers: bus.count(),
+              maxViewers: maxTotalWs,
+              message: atCapacityReason.message,
+            }),
+          );
+          ws.close(CAPACITY_CLOSE_CODE, CAPACITY_CLOSE_REASON);
+        } catch {
+          try {
+            ws.terminate();
+          } catch {
+            /* already closed */
+          }
+        }
         return;
       }
 
-      // Connect snapshot: current quotes + active candle per symbol/timeframe
-      // + broadcast seq, so a (re)connecting device resyncs in one frame
-      // instead of waiting for the next tick or missing closed bars.
-      const bridgeStatus = bridge.getStatus();
-      const activeCandles = [];
-      for (const sym of registry.list().map((entry) => entry.name)) {
-        for (const tf of TIMEFRAMES) {
-          const active = aggregator.getActiveCandle(sym, tf);
-          if (active) activeCandles.push({ symbol: sym, timeframe: tf, ...active });
+      const client = bus.add(ws, userId, tabId, deviceId, { ip, isAnonymous });
+      if (!isAnonymous) {
+        const limits = getLimitsForUser(userId);
+        // Over the session limit: reject only this new connection.
+        if (bus.enforceMaxTabs(userId, limits.maxActiveTabs, client)) {
+          return;
         }
       }
-      ws.send(
-        JSON.stringify({
-          type: "snapshot",
-          seq: bus.currentSeq(),
-          bridgeConnected: bridgeStatus.connected,
-          feedSource: toPublicFeedStatus(getFeedSource()),
-          sessionAlignment: aggregator.getAlignment(),
-          quotes: aggregator.getAllQuotes(),
-          candles: activeCandles,
-        }),
-      );
 
+      // Connect snapshot: pre-serialized & cached (rebuilt at most 1x/sec)
+      const snapshotJson = getCachedSnapshotJson();
+      try {
+        ws.send(snapshotJson);
+        egress.record(Buffer.byteLength(snapshotJson, "utf8"));
+      } catch {
+        bus.remove(client);
+        return;
+      }
+
+      const msgRateLimiter = new BoundedRateLimiter(15, 10_000, 4);
       ws.on("pong", () => bus.touch(client));
       ws.on("message", (raw) => {
         bus.touch(client);
+        if (!msgRateLimiter.consume("msg").allowed) {
+          bus.remove(client);
+          try {
+            ws.close(1008, "RATE_LIMITED");
+          } catch {
+            ws.terminate();
+          }
+          return;
+        }
         try {
           const msg = JSON.parse(String(raw)) as { type?: string; symbols?: string[] };
           if (msg.type === "subscribe") {
-            bus.setInterest(client, Array.isArray(msg.symbols) ? msg.symbols : null);
+            const capped = Array.isArray(msg.symbols)
+              ? msg.symbols.filter((s): s is string => typeof s === "string").slice(0, 50)
+              : null;
+            bus.setInterest(client, capped);
           } else if (msg.type === "ping") {
-            ws.send(JSON.stringify({ type: "pong", ts: Date.now() }));
+            const pong = JSON.stringify({ type: "pong", ts: Date.now() });
+            ws.send(pong);
+            egress.record(Buffer.byteLength(pong, "utf8"));
           }
         } catch {
           /* ignore invalid frame */
@@ -1036,13 +1426,13 @@ function sendJson(res: http.ServerResponse, status: number, body: unknown): void
   res.end(JSON.stringify(body));
 }
 
-async function readBodyJson<T>(req: http.IncomingMessage): Promise<T | null> {
+async function readBodyJson<T>(req: http.IncomingMessage, maxBytes = 64_000): Promise<T | null> {
   const chunks: Buffer[] = [];
   let total = 0;
   for await (const chunk of req) {
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     total += buf.length;
-    if (total > 2_000_000) return null;
+    if (total > maxBytes) return null;
     chunks.push(buf);
   }
   if (chunks.length === 0) return null;
@@ -1059,10 +1449,15 @@ function serveStatic(distDir: string, reqPath: string, res: http.ServerResponse)
     res.end("Kandl Hub is running. Build apps/web or run Vite dev server on :5173.");
     return;
   }
+  const resolvedDist = path.resolve(distDir);
   const safePath = path.normalize(reqPath === "/" ? "/index.html" : reqPath).replace(/^(\.\.[/\\])+/, "");
-  let filePath = path.join(distDir, safePath);
-  if (!filePath.startsWith(distDir) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
-    filePath = path.join(distDir, "index.html");
+  let filePath = path.resolve(resolvedDist, `.${path.sep}${safePath}`);
+  if (
+    (filePath !== resolvedDist && !filePath.startsWith(resolvedDist + path.sep)) ||
+    !fs.existsSync(filePath) ||
+    fs.statSync(filePath).isDirectory()
+  ) {
+    filePath = path.join(resolvedDist, "index.html");
   }
   const ext = path.extname(filePath);
   res.writeHead(200, { "Content-Type": MIME_TYPES[ext] || "application/octet-stream" });
