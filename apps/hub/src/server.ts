@@ -34,6 +34,7 @@ import {
 } from "./services/intervals.ts";
 import {
   getPlanLimits,
+  resolveAlertTier,
   startOfUtcDayMs,
   type PlanTier,
 } from "./services/entitlements.ts";
@@ -47,6 +48,7 @@ import {
 } from "./services/fanoutBus.ts";
 import { createMailer, type Mailer } from "./services/mailer.ts";
 import {
+  apiRateBucketFor,
   applyHubSecurityHeaders,
   BoundedRateLimiter,
   checkStorageWriteEntitlement,
@@ -203,18 +205,6 @@ export const HUB_RATE_LIMITS = {
   storageWritePerMin: 240,
 } as const;
 
-/** Which rate-limit bucket an /api request draws from. Local copy:
- * services/security.ts on main (security-batch merge) dropped
- * apiRateBucketFor; restore there and delete this when it lands.
- * Reads must never starve writes; storage sync gets its own bucket. */
-type ApiRateBucket = "read" | "write" | "storage-write";
-function apiRateBucketFor(method: string | undefined, pathname: string): ApiRateBucket {
-  const m = (method || "GET").toUpperCase();
-  if (m === "GET" || m === "HEAD") return "read";
-  if (pathname.startsWith("/api/storage/")) return "storage-write";
-  return "write";
-}
-
 export function createHubServer(deps: HubServerDeps) {
   const { config, registry, store, aggregator, bus, alerts, bridge, getFeedSource, onRemoteIngest } = deps;
   const mailer = deps.mailer ?? createMailer(config);
@@ -227,20 +217,12 @@ export function createHubServer(deps: HubServerDeps) {
       "ALLOWED_ORIGINS must be set in production (refusing to serve with CORS * / unchecked WS origins)",
     );
   }
-  // signupMode: config.ts/auth.ts on main lost the invite gate in the
-  // security-batch merge (restore pending). Read env directly and pass
-  // via a variable so a restored AuthService picks it up with no change
-  // here; today's main AuthService ignores the extra field.
-  const authOpts = {
+  const auth = new AuthService(store, {
     mailer,
     appBaseUrl: config.appBaseUrl,
-    emailVerificationRequired: config.emailVerificationRequired ?? false,
-    signupMode: ((config as { signupMode?: string }).signupMode ??
-      (process.env.SIGNUP_MODE?.trim().toLowerCase() === "open" ? "open" : "invite")) as
-      | "invite"
-      | "open",
-  };
-  const auth = new AuthService(store, authOpts);
+    signupMode: config.signupMode,
+    emailVerificationRequired: config.emailVerificationRequired ?? true,
+  });
   const invites = new InviteService(store, config.appBaseUrl);
   const telegramBot = deps.telegramBot ?? new TelegramBotService(store, config);
   const accessRequests = new AccessRequestService(store, invites, {
@@ -469,27 +451,17 @@ export function createHubServer(deps: HubServerDeps) {
   const getLimitsForUser = (userId: string) =>
     getPlanLimits(resolveUserTier(userId), config.maxActiveTabsPerUser);
 
-  // Alert-abuse limits: owner/admin identities are premium-equivalent so
-  // the operator is never throttled; USER_TIERS may key by userId or
-  // username. (Inlined resolveAlertTier — entitlements.ts on main lost
-  // it in the security-batch merge; restore pending.)
-  // Concurrent active-alert caps by tier. Local because entitlements.ts
-  // on main lost PlanLimits.maxActiveAlerts in the security-batch merge
-  // (restore pending); values must stay 10/50/200.
-  const MAX_ACTIVE_ALERTS: Record<PlanTier, number> = { free: 10, pro: 50, premium: 200 };
-  const getAlertLimitsForUser = (userId: string) => {
-    const username = store.getUserById(userId)?.username ?? null;
-    const tier: PlanTier =
-      userId === "owner" ||
-      config.adminUsers.has(userId) ||
-      (username != null && config.adminUsers.has(username))
-        ? "premium"
-        : (config.userTiers?.[userId] ??
-          (username ? config.userTiers?.[username] : undefined) ??
-          config.defaultPlanTier ??
-          "free");
-    return getPlanLimits(tier, config.maxActiveTabsPerUser);
-  };
+  // Alert-abuse limits: owner/admin identities are premium-equivalent.
+  const getAlertLimitsForUser = (userId: string) =>
+    getPlanLimits(
+      resolveAlertTier(userId, {
+        userTiers: config.userTiers,
+        defaultPlanTier: config.defaultPlanTier,
+        adminUsers: config.adminUsers,
+        username: store.getUserById(userId)?.username ?? null,
+      }),
+      config.maxActiveTabsPerUser,
+    );
 
   const server = http.createServer(async (req, res) => {
     // Never honor `Connection: close` by closing our socket after the
@@ -716,7 +688,7 @@ export function createHubServer(deps: HubServerDeps) {
     }
 
     if (pathname === "/api/auth/refresh" && req.method === "POST") {
-      const authLimit = authIpLimiter.consume(`auth:refresh:${ip}`);
+      const authLimit = authIpLimiter.consume(`auth:${ip}`);
       if (!authLimit.allowed) {
         res.setHeader("Retry-After", String(authLimit.retryAfterSec));
         sendJsonTracked(res, 429, {
@@ -922,14 +894,8 @@ export function createHubServer(deps: HubServerDeps) {
       }
       const headerToken =
         typeof req.headers["x-admin-token"] === "string" ? req.headers["x-admin-token"].trim() : "";
-      // config.ts on main lost inviteAdminToken in the security-batch
-      // merge (restore pending); env is the source of truth either way.
-      const inviteAdminToken =
-        (config as { inviteAdminToken?: string }).inviteAdminToken?.trim() ||
-        process.env.INVITE_ADMIN_TOKEN?.trim() ||
-        "";
       const viaToken = Boolean(
-        inviteAdminToken && headerToken && safeTokenEqual(headerToken, inviteAdminToken),
+        config.inviteAdminToken && headerToken && safeTokenEqual(headerToken, config.inviteAdminToken),
       );
       const identity = viaToken ? null : resolveIdentity(req, reqUrl);
       if (!viaToken && !isAdminIdentity(identity)) {
@@ -1449,11 +1415,11 @@ export function createHubServer(deps: HubServerDeps) {
         // plus daily creation limit per plan (Free: 30, Pro: 100, Premium: 200).
         const limits = getAlertLimitsForUser(userId);
         const activeAlerts = store.countActiveAlerts(userId);
-        if (activeAlerts >= MAX_ACTIVE_ALERTS[limits.tier]) {
+        if (activeAlerts >= limits.maxActiveAlerts) {
           sendJsonTracked(res, 403, {
-            error: `Active alert limit reached (${activeAlerts}/${MAX_ACTIVE_ALERTS[limits.tier]} on ${limits.label}). Delete or disable an alert, or upgrade your plan for more.`,
+            error: `Active alert limit reached (${activeAlerts}/${limits.maxActiveAlerts} on ${limits.label}). Delete or disable an alert, or upgrade your plan for more.`,
             code: "ALERT_ACTIVE_LIMIT",
-            limit: MAX_ACTIVE_ALERTS[limits.tier],
+            limit: limits.maxActiveAlerts,
             used: activeAlerts,
             tier: limits.tier,
           });
@@ -1514,11 +1480,11 @@ export function createHubServer(deps: HubServerDeps) {
           if (existing && !existing.enabled) {
             const limits = getAlertLimitsForUser(userId);
             const activeAlerts = store.countActiveAlerts(userId);
-            if (activeAlerts >= MAX_ACTIVE_ALERTS[limits.tier]) {
+            if (activeAlerts >= limits.maxActiveAlerts) {
               sendJsonTracked(res, 403, {
-                error: `Active alert limit reached (${activeAlerts}/${MAX_ACTIVE_ALERTS[limits.tier]} on ${limits.label}). Delete or disable an alert, or upgrade your plan for more.`,
+                error: `Active alert limit reached (${activeAlerts}/${limits.maxActiveAlerts} on ${limits.label}). Delete or disable an alert, or upgrade your plan for more.`,
                 code: "ALERT_ACTIVE_LIMIT",
-                limit: MAX_ACTIVE_ALERTS[limits.tier],
+                limit: limits.maxActiveAlerts,
                 used: activeAlerts,
                 tier: limits.tier,
               });
@@ -1704,12 +1670,6 @@ export function createHubServer(deps: HubServerDeps) {
     }
 
     const ip = clientIp(req);
-    const upgradeRate = wsUpgradeLimiter.consume(`ws:${ip}`);
-    if (!upgradeRate.allowed) {
-      socket.write(`HTTP/1.1 429 Too Many Requests\r\nRetry-After: ${upgradeRate.retryAfterSec}\r\n\r\n`);
-      socket.destroy();
-      return;
-    }
 
     // Validate WebSocket Origin against ALLOWED_ORIGINS (blocks cross-site leeching / CSWSH)
     const originHeader = typeof req.headers.origin === "string" ? req.headers.origin : "";
@@ -1725,6 +1685,17 @@ export function createHubServer(deps: HubServerDeps) {
     const identity = ticketRec
       ? { userId: ticketRec.userId, via: ticketRec.via }
       : resolveIdentity(req, reqUrl);
+
+    // Upgrade cap per user when authenticated (shared NAT / Cloudflare edge
+    // IPs must not lock out each other's reconnects), per IP when anonymous.
+    const upgradeRate = wsUpgradeLimiter.consume(
+      identity ? `ws:user:${identity.userId}` : `ws:${ip}`,
+    );
+    if (!upgradeRate.allowed) {
+      socket.write(`HTTP/1.1 429 Too Many Requests\r\nRetry-After: ${upgradeRate.retryAfterSec}\r\n\r\n`);
+      socket.destroy();
+      return;
+    }
 
     const isAnonymous = !identity;
     if (isAnonymous) {

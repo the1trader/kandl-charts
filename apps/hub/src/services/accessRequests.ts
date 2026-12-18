@@ -1,12 +1,11 @@
 import crypto from "node:crypto";
 import type { SqliteStore, StoredAccessRequest } from "../store/sqliteStore.ts";
-import { normalizeEmail, validateEmail } from "./auth.ts";
-
-// Shared account-mail daily budgets (same bucket names AuthService uses).
-// Defined locally because auth.ts on main lost these exports in the
-// security-batch merge (restore pending); values must stay 80/60.
-const AUTH_EMAIL_DAILY_BUDGET = 80;
-const AUTH_EMAIL_NONCONFIRM_DAILY_BUDGET = 60;
+import {
+  AUTH_EMAIL_DAILY_BUDGET,
+  AUTH_EMAIL_NONCONFIRM_DAILY_BUDGET,
+  normalizeEmail,
+  validateEmail,
+} from "./auth.ts";
 import { INVITE_DEFAULT_EXPIRES_DAYS, type InviteService } from "./invites.ts";
 import { inviteEmail, type Mailer } from "./mailer.ts";
 

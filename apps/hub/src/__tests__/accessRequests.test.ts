@@ -21,10 +21,7 @@ import { TelegramBotService, type TelegramTransport } from "../services/telegram
 import { SqliteStore } from "../store/sqliteStore.ts";
 
 function makeConfig(dataDir: string, overrides?: Partial<HubConfig>): HubConfig {
-  // signupMode/inviteAdminToken: config.ts on main lost both fields in
-  // the security-batch merge (restore pending); server.ts reads them via
-  // a cast/env fallback, so keep setting them here through a variable.
-  const cfg = {
+  return {
     brandName: "Kandl",
     port: 0,
     host: "127.0.0.1",
@@ -56,12 +53,9 @@ function makeConfig(dataDir: string, overrides?: Partial<HubConfig>): HubConfig 
     appBaseUrl: "https://kandl.one",
     signupMode: "invite",
     inviteAdminToken: "test-admin-token",
-    // Security batch made email verification opt-in (default off); this
-    // suite exercises the confirmation-mail flow, so opt in explicitly.
     emailVerificationRequired: true,
     ...overrides,
   };
-  return cfg as HubConfig;
 }
 
 const tempDirs: string[] = [];
@@ -325,7 +319,7 @@ describe("admin access-request API", () => {
       });
       expect(reg.status).toBe(201);
       const confirmMail = mailer.messages.find((m) => m.to === "member2@example.com");
-      const token = confirmMail!.text.match(/[?&](?:token|verify)=([A-Za-z0-9_-]+)/)![1]!; // main auth.ts still mints /chart?verify= links (restore pending);
+      const token = confirmMail!.text.match(/[?&](?:token|verify)=([A-Za-z0-9_-]+)/)![1]!;;
       expect((await req(base, "POST", "/api/auth/verify-email", { token })).status).toBe(200);
       const login = await req(base, "POST", "/api/auth/login", {
         email: "member2@example.com",
