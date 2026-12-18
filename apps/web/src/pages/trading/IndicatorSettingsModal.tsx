@@ -84,7 +84,7 @@ function BuiltInIndicatorDialog({ type, onClose }: { type: IndicatorType; onClos
     params: { ...current.params },
   }));
   const [tab, setTab] = useState<"inputs" | "style">("inputs");
-  const drag = useDragOffset("kandl_pos_indicator_settings");
+  const drag = useDragOffset("kandl_pos_indicator_settings", "[data-drag-panel='indicator-settings']");
   const cfg = INDICATOR_REGISTRY.find((r) => r.type === type);
   const paramKeys = Object.keys(current.params);
 
@@ -112,6 +112,7 @@ function BuiltInIndicatorDialog({ type, onClose }: { type: IndicatorType; onClos
       <div
         role="dialog"
         aria-label={`${cfg?.label ?? type} settings`}
+        data-drag-panel="indicator-settings"
         style={drag.style}
         onClick={(e) => e.stopPropagation()}
         className="w-[400px] max-w-[94vw] rounded-xl border border-border/90 bg-card shadow-2xl overflow-hidden"
@@ -261,7 +262,7 @@ function CustomScriptIndicatorDialog({
   const [localInputs, setLocalInputs] = useState<Record<string, ScriptInputValue>>(() => ({
     ...script.inputs,
   }));
-  const drag = useDragOffset("kandl_pos_custom_indicator_settings");
+  const drag = useDragOffset("kandl_pos_custom_indicator_settings", "[data-drag-panel='custom-indicator-settings']");
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -314,6 +315,7 @@ function CustomScriptIndicatorDialog({
       <div
         role="dialog"
         aria-label={`${script.name} settings`}
+        data-drag-panel="custom-indicator-settings"
         style={drag.style}
         onClick={(e) => e.stopPropagation()}
         className="flex max-h-[84vh] w-[440px] max-w-[94vw] flex-col rounded-xl border border-border/90 bg-card shadow-2xl overflow-hidden"
