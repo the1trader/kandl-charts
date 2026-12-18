@@ -36,6 +36,9 @@ export function defaultTextAlign(type: DrawingType): TextAlign {
       return { h: "left", v: "top" };
     case "horizontal-ray":
       return { h: "left", v: "top" };
+    case "price-label":
+      // Historical pill sat right of and above its anchor point.
+      return { h: "left", v: "bottom" };
     case "rectangle":
     case "ellipse":
     case "triangle":

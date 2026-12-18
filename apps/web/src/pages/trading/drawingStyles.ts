@@ -18,6 +18,7 @@ export type StylePatch = Partial<
     | "fillOpacity"
     | "arrowStart"
     | "arrowEnd"
+    | "textColor"
     | "fontSize"
     | "bold"
     | "italic"
@@ -25,6 +26,8 @@ export type StylePatch = Partial<
     | "textAlignV"
     | "showMidpoint"
     | "showPriceLabels"
+    | "showDateLabel"
+    | "fibLevels"
     | "showStats"
     | "alwaysShowStats"
     | "statsPosition"
@@ -94,6 +97,7 @@ export function pickStyle(d: DrawingLine): StylePatch {
     fillOpacity: d.fillOpacity,
     arrowStart: d.arrowStart,
     arrowEnd: d.arrowEnd,
+    textColor: d.textColor,
     fontSize: d.fontSize,
     bold: d.bold,
     italic: d.italic,
@@ -101,6 +105,8 @@ export function pickStyle(d: DrawingLine): StylePatch {
     textAlignV: d.textAlignV,
     showMidpoint: d.showMidpoint,
     showPriceLabels: d.showPriceLabels,
+    showDateLabel: d.showDateLabel,
+    fibLevels: d.fibLevels,
     showStats: d.showStats,
     alwaysShowStats: d.alwaysShowStats,
     statsPosition: d.statsPosition,

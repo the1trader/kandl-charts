@@ -1,10 +1,4 @@
 import {
-  AlignCenter,
-  AlignCenterVertical,
-  AlignEndVertical,
-  AlignLeft,
-  AlignRight,
-  AlignStartVertical,
   BellPlus,
   Bookmark,
   ChevronDown,
@@ -42,6 +36,12 @@ import {
   resolvePosStatsMode,
   type PosStatsMode,
 } from "../../lib/chart-plugins/drawing-tools/position-calc.ts";
+import {
+  dateLabelOn,
+  priceLabelsOn,
+  textColorOf,
+  toolCaps,
+} from "../../lib/chart-plugins/drawing-tools/settings-model.ts";
 import { resolveTextAlign } from "../../lib/chart-plugins/drawing-tools/text-align.ts";
 import { cn } from "../../lib/utils.ts";
 import {
@@ -68,7 +68,15 @@ const LINE_STYLES: Array<{ style: DrawingLineStyle; label: string; dash: string 
   { style: "dotted", label: "Dotted line", dash: "2 3" },
 ];
 
-const FILLABLE = new Set(["rectangle", "ellipse", "triangle", "channel"]);
+const FILLABLE = new Set([
+  "rectangle",
+  "ellipse",
+  "triangle",
+  "channel",
+  "flat-channel",
+  "date-range",
+  "price-range",
+]);
 
 // ── Floating toolbar (TradingView-style — Screenshots #3 & #4) ──────────────
 
@@ -116,9 +124,7 @@ export function DrawingFloatingToolbar({
       onPatchAll(p);
       return;
     }
-    const next = { ...drawing, ...p };
-    onUpdate(next);
-    setTypeDefault(next.type, next);
+    onUpdate({ ...drawing, ...p });
   };
 
   const width = drawing.width ?? 1;
@@ -635,39 +641,142 @@ function TimeRow({
   );
 }
 
-function AlignSegmented<T extends string>({
-  label,
+/** Line-style picker that draws the style instead of naming it. */
+function LineStyleSegmented({
+  value,
+  onChange,
+}: {
+  value: DrawingLineStyle;
+  onChange: (v: DrawingLineStyle) => void;
+}) {
+  return (
+    <div
+      className="inline-flex overflow-hidden rounded-md border border-border"
+      role="group"
+      aria-label="Line style"
+    >
+      {LINE_STYLES.map(({ style, label }) => (
+        <button
+          key={style}
+          type="button"
+          title={label}
+          aria-label={label}
+          aria-pressed={value === style}
+          onClick={() => onChange(style)}
+          className={cn(
+            "flex h-7 w-10 items-center justify-center border-l border-border first:border-l-0",
+            value === style
+              ? "bg-primary/20 text-primary"
+              : "text-muted-foreground hover:bg-secondary hover:text-foreground",
+          )}
+        >
+          <span
+            className="block w-6"
+            style={{ borderTop: `2px ${style === "solid" ? "solid" : style} currentColor` }}
+          />
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** Width picker that draws the stroke weight. */
+function WidthSegmented({
   value,
   options,
   onChange,
 }: {
-  label: string;
-  value: T;
-  options: Array<{ value: T; title: string; icon: LucideIcon }>;
-  onChange: (v: T) => void;
+  value: number;
+  options: readonly number[];
+  onChange: (v: number) => void;
 }) {
   return (
-    <DialogRow label={label}>
-      <div className="inline-flex overflow-hidden rounded-md border border-border" role="group" aria-label={label}>
-        {options.map(({ value: v, title, icon: Icon }) => (
-          <button
-            key={v}
-            type="button"
-            title={title}
-            aria-label={title}
-            aria-pressed={value === v}
-            onClick={() => onChange(v)}
-            className={cn(
-              "flex h-7 w-8 items-center justify-center border-l border-border first:border-l-0",
-              value === v
-                ? "bg-primary/20 text-primary"
-                : "text-muted-foreground hover:bg-secondary hover:text-foreground",
-            )}
-          >
-            <Icon className="h-3.5 w-3.5" />
-          </button>
-        ))}
+    <div
+      className="inline-flex overflow-hidden rounded-md border border-border"
+      role="group"
+      aria-label="Line width"
+    >
+      {options.map((w) => (
+        <button
+          key={w}
+          type="button"
+          title={`${w}px`}
+          aria-label={`${w}px width`}
+          aria-pressed={value === w}
+          onClick={() => onChange(w)}
+          className={cn(
+            "flex h-7 w-8 items-center justify-center border-l border-border first:border-l-0",
+            value === w
+              ? "bg-primary/20 text-primary"
+              : "text-muted-foreground hover:bg-secondary hover:text-foreground",
+          )}
+        >
+          <span className="block w-4 bg-current" style={{ height: Math.min(w, 6) }} />
+        </button>
+      ))}
+    </div>
+  );
+}
+
+const PLACEMENT_H: DrawingTextAlignH[] = ["left", "center", "right"];
+const PLACEMENT_V: DrawingTextAlignV[] = ["top", "middle", "bottom"];
+
+/**
+ * One 3x3 placement picker instead of TradingView's two alignment
+ * dropdowns: the tool's line (or box) is drawn through the grid and the
+ * dot shows where the text sits relative to it.
+ */
+function PlacementPicker({
+  value,
+  orientation,
+  onChange,
+}: {
+  value: { h: DrawingTextAlignH; v: DrawingTextAlignV };
+  orientation: "line" | "vertical" | "box";
+  onChange: (h: DrawingTextAlignH, v: DrawingTextAlignV) => void;
+}) {
+  return (
+    <DialogRow label="Placement">
+      <div className="relative grid grid-cols-3 overflow-hidden rounded-md border border-border">
+        {orientation === "line" && (
+          <span className="pointer-events-none absolute inset-x-0 top-1/2 h-px -translate-y-1/2 bg-muted-foreground/50" />
+        )}
+        {orientation === "vertical" && (
+          <span className="pointer-events-none absolute inset-y-0 left-1/2 w-px -translate-x-1/2 bg-muted-foreground/50" />
+        )}
+        {orientation === "box" && (
+          <span className="pointer-events-none absolute inset-[5px] rounded-[3px] border border-muted-foreground/40" />
+        )}
+        {PLACEMENT_V.map((v) =>
+          PLACEMENT_H.map((h) => {
+            const active = value.h === h && value.v === v;
+            return (
+              <button
+                key={`${v}-${h}`}
+                type="button"
+                title={`${v} ${h}`}
+                aria-label={`Text placement ${v} ${h}`}
+                aria-pressed={active}
+                onClick={() => onChange(h, v)}
+                className={cn(
+                  "relative flex h-6 w-8 items-center justify-center",
+                  active ? "bg-primary/20" : "hover:bg-secondary",
+                )}
+              >
+                <span
+                  className={cn(
+                    "block h-1.5 w-1.5 rounded-full",
+                    active ? "bg-primary" : "bg-muted-foreground/50",
+                  )}
+                />
+              </button>
+            );
+          }),
+        )}
       </div>
+      <span className="text-[11px] capitalize text-muted-foreground">
+        {value.v} · {value.h}
+      </span>
     </DialogRow>
   );
 }
@@ -695,15 +804,26 @@ function DrawingSettingsDialogInner({
   }, []);
   const templates = allTemplates.filter((t) => !t.toolType || t.toolType === drawing.type);
   const drag = useDragOffset("kandl_pos_drawing_settings");
+  // Live preview only: the drawing updates on the chart, but per-type
+  // defaults/templates are written on Ok or explicit save — never per
+  // keystroke — so Cancel is a true revert of everything.
   const patch = (p: Partial<DrawingLine>) => {
-    const next = { ...drawing, ...p };
-    onUpdate(next);
-    setTypeDefault(next.type, next);
+    onUpdate({ ...drawing, ...p });
   };
 
-  const isTrend = drawing.type === "trendline";
+  const caps = toolCaps(drawing.type);
   const isPos = drawing.type === "position";
   const isFillable = FILLABLE.has(drawing.type);
+  const tabs = SETTINGS_TABS.filter(
+    (t) => (t.id !== "text" || caps.text) && (t.id !== "style" || caps.line),
+  );
+  const activeTab = tabs.some((t) => t.id === tab) ? tab : tabs[0]!.id;
+  const widthOptions =
+    drawing.type === "highlighter"
+      ? [6, 12, 18, 24]
+      : drawing.type === "brush"
+        ? [1, 2, 4, 6]
+        : DRAWING_WIDTHS;
 
   const extendMode =
     drawing.extendLeft && drawing.extendRight
@@ -719,16 +839,28 @@ function DrawingSettingsDialogInner({
     onClose();
   };
 
+  const handleOk = () => {
+    setTypeDefault(drawing.type, drawing);
+    onClose();
+  };
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         onUpdate(snapshot);
         onClose();
+      } else if (
+        e.key === "Enter" &&
+        !(e.target instanceof HTMLTextAreaElement) &&
+        !(e.target instanceof HTMLSelectElement)
+      ) {
+        setTypeDefault(drawing.type, drawing);
+        onClose();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [snapshot, onUpdate, onClose]);
+  }, [snapshot, drawing, onUpdate, onClose]);
 
   const title =
     drawing.type === "trendline"
@@ -737,16 +869,11 @@ function DrawingSettingsDialogInner({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-[1px]"
-      onClick={handleCancel}
+      role="dialog"
+      aria-label={`${title} settings`}
+      className="fixed right-3 top-14 z-50 flex max-h-[calc(100dvh-72px)] w-[390px] max-w-[calc(100vw-24px)] flex-col overflow-y-auto rounded-xl border border-border/90 bg-card/95 shadow-2xl backdrop-blur-md"
+      style={drag.style}
     >
-      <div
-        role="dialog"
-        aria-label={`${title} settings`}
-        className="flex w-[390px] max-w-[94vw] max-h-[90dvh] overflow-y-auto flex-col rounded-xl border border-border/90 bg-card shadow-2xl"
-        style={drag.style}
-        onClick={(e) => e.stopPropagation()}
-      >
         {/* Header */}
         <div
           onPointerDown={drag.onPointerDown}
@@ -768,8 +895,8 @@ function DrawingSettingsDialogInner({
 
         {/* TradingView 4-Tab Bar (Style | Text | Coordinates | Visibility) */}
         <div role="tablist" className="flex gap-5 border-b border-border/80 px-5">
-          {SETTINGS_TABS.map((t) => {
-            const active = tab === t.id;
+          {tabs.map((t) => {
+            const active = activeTab === t.id;
             return (
               <button
                 key={t.id}
@@ -792,7 +919,7 @@ function DrawingSettingsDialogInner({
 
         {/* Tab Body */}
         <div className="max-h-[380px] overflow-y-auto px-5 py-4 space-y-1">
-          {tab === "style" && (
+          {activeTab === "style" && (
             <>
               <DialogRow label="Line">
                 <TvColorBox
@@ -801,17 +928,14 @@ function DrawingSettingsDialogInner({
                   fallback="#2962ff"
                   onChange={(color) => patch({ color })}
                 />
-                <TvSelect
-                  value={String(drawing.width ?? 1)}
-                  options={DRAWING_WIDTHS.map((w) => ({ value: String(w), label: `${w}px` }))}
-                  onChange={(v) => patch({ width: Number(v) })}
-                  className="min-w-0 w-18"
+                <WidthSegmented
+                  value={drawing.width ?? (drawing.type === "highlighter" ? 12 : 1)}
+                  options={widthOptions}
+                  onChange={(width) => patch({ width })}
                 />
-                <TvSelect
+                <LineStyleSegmented
                   value={drawing.lineStyle ?? "solid"}
-                  options={LINE_STYLES.map((s) => ({ value: s.style, label: s.label }))}
-                  onChange={(v) => patch({ lineStyle: v })}
-                  className="min-w-0 flex-1"
+                  onChange={(lineStyle) => patch({ lineStyle })}
                 />
               </DialogRow>
 
@@ -897,22 +1021,30 @@ function DrawingSettingsDialogInner({
                 </>
               )}
 
-              {(isTrend || drawing.type === "arrow") && (
+              {caps.ends && (
                 <DialogRow label="Ends">
                   <TvSelect
                     value={drawing.arrowStart ? "arrow" : "normal"}
                     options={[
-                      { value: "normal", label: "Normal" },
-                      { value: "arrow", label: "Arrow" },
+                      { value: "normal", label: "Start: normal" },
+                      { value: "arrow", label: "Start: arrow" },
                     ]}
                     onChange={(v) => patch({ arrowStart: v === "arrow" })}
                     className="min-w-0 flex-1"
                   />
                   <TvSelect
-                    value={drawing.arrowEnd ? "arrow" : "normal"}
+                    value={
+                      drawing.type === "arrow"
+                        ? drawing.arrowEnd === false
+                          ? "normal"
+                          : "arrow"
+                        : drawing.arrowEnd
+                          ? "arrow"
+                          : "normal"
+                    }
                     options={[
-                      { value: "normal", label: "Normal" },
-                      { value: "arrow", label: "Arrow" },
+                      { value: "normal", label: "End: normal" },
+                      { value: "arrow", label: "End: arrow" },
                     ]}
                     onChange={(v) => patch({ arrowEnd: v === "arrow" })}
                     className="min-w-0 flex-1"
@@ -920,38 +1052,65 @@ function DrawingSettingsDialogInner({
                 </DialogRow>
               )}
 
-              {isTrend && (
+              {(caps.extend === "segment" || caps.extend === "channel") && (
+                <DialogRow label="Extend">
+                  <TvSelect
+                    value={extendMode}
+                    options={[
+                      { value: "none", label: "Don't extend" },
+                      { value: "left", label: "Extend left" },
+                      { value: "right", label: "Extend right" },
+                      { value: "both", label: "Extend both" },
+                    ]}
+                    onChange={(v) =>
+                      patch({
+                        extendLeft: v === "left" || v === "both",
+                        extendRight: v === "right" || v === "both",
+                      })
+                    }
+                    className="w-full"
+                  />
+                </DialogRow>
+              )}
+              {caps.extend === "pitchfork" && (
+                <TvCheckbox
+                  label="Extend right"
+                  checked={drawing.extendRight !== false}
+                  onChange={(extendRight) => patch({ extendRight })}
+                />
+              )}
+              {caps.extend === "rect-right" && (
+                <TvCheckbox
+                  label="Extend right"
+                  checked={Boolean(drawing.extendRight)}
+                  onChange={(extendRight) => patch({ extendRight })}
+                />
+              )}
+
+              {caps.midpoint && (
+                <TvCheckbox
+                  label="Middle point"
+                  checked={Boolean(drawing.showMidpoint)}
+                  onChange={(showMidpoint) => patch({ showMidpoint })}
+                />
+              )}
+              {caps.priceLabels && (
+                <TvCheckbox
+                  label="Price labels"
+                  checked={priceLabelsOn(drawing)}
+                  onChange={(showPriceLabels) => patch({ showPriceLabels })}
+                />
+              )}
+              {caps.dateLabel && (
+                <TvCheckbox
+                  label="Date label"
+                  checked={dateLabelOn(drawing)}
+                  onChange={(showDateLabel) => patch({ showDateLabel })}
+                />
+              )}
+
+              {caps.stats && (
                 <>
-                  <DialogRow label="Extend">
-                    <TvSelect
-                      value={extendMode}
-                      options={[
-                        { value: "none", label: "Don't extend" },
-                        { value: "left", label: "Extend left" },
-                        { value: "right", label: "Extend right" },
-                        { value: "both", label: "Extend both" },
-                      ]}
-                      onChange={(v) =>
-                        patch({
-                          extendLeft: v === "left" || v === "both",
-                          extendRight: v === "right" || v === "both",
-                        })
-                      }
-                      className="w-full"
-                    />
-                  </DialogRow>
-
-                  <TvCheckbox
-                    label="Middle point"
-                    checked={Boolean(drawing.showMidpoint)}
-                    onChange={(showMidpoint) => patch({ showMidpoint })}
-                  />
-                  <TvCheckbox
-                    label="Price labels"
-                    checked={Boolean(drawing.showPriceLabels)}
-                    onChange={(showPriceLabels) => patch({ showPriceLabels })}
-                  />
-
                   <div className="pt-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/70">
                     Info
                   </div>
@@ -1029,17 +1188,24 @@ function DrawingSettingsDialogInner({
                   />
                 </DialogRow>
               )}
+              {(drawing.type === "fibonacci" || drawing.type === "fibextension") && (
+                <OpacityRow
+                  label="Band opacity"
+                  valuePct={(drawing.fillOpacity ?? 0.08) * 100}
+                  onChange={(pct) => patch({ fillOpacity: pct / 100 })}
+                />
+              )}
             </>
           )}
 
-          {tab === "text" && (
+          {activeTab === "text" && (
             <div className="space-y-3">
               <div className="flex items-center gap-2">
                 <TvColorBox
                   title="Text color"
-                  value={drawing.color}
+                  value={textColorOf(drawing)}
                   fallback="#ffffff"
-                  onChange={(color) => patch({ color })}
+                  onChange={(textColor) => patch({ textColor })}
                 />
                 <TvSelect
                   value={String(drawing.fontSize ?? 14)}
@@ -1068,25 +1234,19 @@ function DrawingSettingsDialogInner({
                   I
                 </button>
               </div>
-              <AlignSegmented<DrawingTextAlignH>
-                label="Horizontal align"
-                value={resolveTextAlign(drawing).h}
-                options={[
-                  { value: "left", title: "Left", icon: AlignLeft },
-                  { value: "center", title: "Center", icon: AlignCenter },
-                  { value: "right", title: "Right", icon: AlignRight },
-                ]}
-                onChange={(textAlignH) => patch({ textAlignH })}
-              />
-              <AlignSegmented<DrawingTextAlignV>
-                label="Vertical align"
-                value={resolveTextAlign(drawing).v}
-                options={[
-                  { value: "top", title: "Top", icon: AlignStartVertical },
-                  { value: "middle", title: "Middle", icon: AlignCenterVertical },
-                  { value: "bottom", title: "Bottom", icon: AlignEndVertical },
-                ]}
-                onChange={(textAlignV) => patch({ textAlignV })}
+              <PlacementPicker
+                value={resolveTextAlign(drawing)}
+                orientation={
+                  drawing.type === "vertical"
+                    ? "vertical"
+                    : FILLABLE.has(drawing.type) ||
+                        drawing.type === "position" ||
+                        drawing.type === "fibonacci" ||
+                        drawing.type === "fibextension"
+                      ? "box"
+                      : "line"
+                }
+                onChange={(textAlignH, textAlignV) => patch({ textAlignH, textAlignV })}
               />
               <div className="flex items-center gap-5">
                 <label className="flex cursor-pointer items-center gap-2 text-xs">
@@ -1125,38 +1285,142 @@ function DrawingSettingsDialogInner({
               <textarea
                 value={drawing.text ?? ""}
                 onChange={(e) => patch({ text: e.target.value })}
-                placeholder="Add text label…"
+                placeholder={drawing.type === "price-label" ? "Blank = live price" : "Add text"}
                 rows={4}
                 className="w-full resize-y rounded-md border border-border bg-background/80 px-3 py-2 text-xs text-foreground focus:border-primary focus:outline-none"
               />
             </div>
           )}
 
-          {tab === "coordinates" && (
+          {activeTab === "coordinates" && (
             <>
-              <NumRow
-                label={isPos ? "Entry price" : "#1 (Price)"}
-                value={drawing.price}
-                onChange={(price) => patch({ price })}
-              />
-              <TimeRow
-                label={isPos ? "Start time" : "#1 (Time)"}
-                epochSec={drawing.time}
-                onChange={(time) => patch({ time })}
-              />
-              {drawing.price2 != null && !isPos && (
+              {/* Only anchors the tool actually uses — no dead rows:
+                  horizontal = price only, vertical = time only. */}
+              {drawing.type !== "vertical" && (
                 <NumRow
-                  label="#2 (Price)"
-                  value={drawing.price2}
-                  onChange={(price2) => patch({ price2 })}
+                  label={
+                    isPos
+                      ? "Entry price"
+                      : drawing.type === "horizontal" ||
+                          drawing.type === "horizontal-ray" ||
+                          drawing.type === "cross-line" ||
+                          drawing.type === "price-label"
+                        ? "Price"
+                        : drawing.type === "path" ||
+                            drawing.type === "brush" ||
+                            drawing.type === "highlighter"
+                          ? "Start price"
+                          : "#1 (Price)"
+                  }
+                  value={drawing.price}
+                  onChange={(price) => {
+                    if (drawing.points && drawing.points.length > 0) {
+                      const points = drawing.points.map((pt, i) =>
+                        i === 0 ? { ...pt, price } : pt,
+                      );
+                      patch({ price, points });
+                    } else {
+                      patch({ price });
+                    }
+                  }}
                 />
               )}
-              {!isPos && (
+              {drawing.type !== "horizontal" && (
                 <TimeRow
-                  label="#2 (Time)"
-                  epochSec={drawing.time2}
-                  onChange={(time2) => patch({ time2 })}
+                  label={
+                    isPos
+                      ? "Start time"
+                      : drawing.type === "vertical" ||
+                          drawing.type === "cross-line" ||
+                          drawing.type === "horizontal-ray" ||
+                          drawing.type === "price-label" ||
+                          drawing.type === "text"
+                        ? "Time"
+                        : drawing.type === "path" ||
+                            drawing.type === "brush" ||
+                            drawing.type === "highlighter"
+                          ? "Start time"
+                          : "#1 (Time)"
+                  }
+                  epochSec={drawing.time}
+                  onChange={(time) => {
+                    if (drawing.points && drawing.points.length > 0) {
+                      const points = drawing.points.map((pt, i) =>
+                        i === 0 ? { ...pt, time } : pt,
+                      );
+                      patch({ time, points });
+                    } else {
+                      patch({ time });
+                    }
+                  }}
                 />
+              )}
+              {!isPos &&
+                drawing.type !== "horizontal" &&
+                drawing.type !== "horizontal-ray" &&
+                drawing.type !== "vertical" &&
+                drawing.type !== "cross-line" &&
+                drawing.type !== "price-label" &&
+                drawing.type !== "text" && (
+                  <>
+                    <NumRow
+                      label={
+                        drawing.type === "path" ||
+                        drawing.type === "brush" ||
+                        drawing.type === "highlighter"
+                          ? "End price"
+                          : "#2 (Price)"
+                      }
+                      value={drawing.price2}
+                      onChange={(price2) => {
+                        if (drawing.points && drawing.points.length > 0) {
+                          const points = drawing.points.map((pt, i) =>
+                            i === drawing.points!.length - 1 ? { ...pt, price: price2 } : pt,
+                          );
+                          patch({ price2, points });
+                        } else {
+                          patch({ price2 });
+                        }
+                      }}
+                    />
+                    <TimeRow
+                      label={
+                        drawing.type === "path" ||
+                        drawing.type === "brush" ||
+                        drawing.type === "highlighter"
+                          ? "End time"
+                          : "#2 (Time)"
+                      }
+                      epochSec={drawing.time2}
+                      onChange={(time2) => {
+                        if (drawing.points && drawing.points.length > 0) {
+                          const points = drawing.points.map((pt, i) =>
+                            i === drawing.points!.length - 1 ? { ...pt, time: time2 } : pt,
+                          );
+                          patch({ time2, points });
+                        } else {
+                          patch({ time2 });
+                        }
+                      }}
+                    />
+                  </>
+                )}
+              {(drawing.type === "channel" ||
+                drawing.type === "flat-channel" ||
+                drawing.type === "arc" ||
+                drawing.type === "pitchfork") && (
+                <>
+                  <NumRow
+                    label="#3 (Price)"
+                    value={drawing.price3}
+                    onChange={(price3) => patch({ price3 })}
+                  />
+                  <TimeRow
+                    label="#3 (Time)"
+                    epochSec={drawing.time3}
+                    onChange={(time3) => patch({ time3 })}
+                  />
+                </>
               )}
               {isPos && (
                 <>
@@ -1260,7 +1524,7 @@ function DrawingSettingsDialogInner({
             </>
           )}
 
-          {tab === "visibility" && (
+          {activeTab === "visibility" && (
             <div className="space-y-1">
               <p className="pb-1 text-[11px] text-muted-foreground">
                 Show this drawing on these timeframes:
@@ -1394,14 +1658,13 @@ function DrawingSettingsDialogInner({
             </button>
             <button
               type="button"
-              onClick={onClose}
+              onClick={handleOk}
               className="h-8 rounded-md bg-foreground px-5 text-xs font-semibold text-background hover:opacity-90"
             >
               Ok
             </button>
           </div>
         </div>
-      </div>
     </div>
   );
 }

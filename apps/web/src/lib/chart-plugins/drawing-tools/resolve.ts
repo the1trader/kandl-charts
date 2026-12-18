@@ -133,9 +133,26 @@ export function resolveEntry(d: DrawingLine, ctx: ResolveCtx, state: EntryState)
   if (d.type === "fibonacci" || d.type === "fibextension") {
     entry.fibLevels = resolveFibLevels(d, ctx.series);
   }
-  if (d.type === "trendline") {
+  if (
+    d.type === "trendline" ||
+    d.type === "arrow" ||
+    d.type === "info-line" ||
+    d.type === "trend-angle"
+  ) {
     entry.seg = trendlineSegment(entry, ctx.chart.timeScale().width());
-    if (state === "selected" || state === "preview") entry.stats = trendlineStats(d, ctx);
+  }
+  // Stats readout data for every stats-capable tool. Computed whenever it
+  // can be visible: selected/previewing, or Always-show-stats while resting
+  // (previously stats only existed while selected, so Always-show was dead).
+  if (
+    d.type === "trendline" ||
+    d.type === "arrow" ||
+    d.type === "channel" ||
+    d.type === "flat-channel"
+  ) {
+    if (state === "selected" || state === "preview" || (d.showStats && d.alwaysShowStats)) {
+      entry.stats = trendlineStats(d, ctx);
+    }
   }
   if (d.type === "position") {
     entry.yStop = d.stopPrice != null ? ctx.series.priceToCoordinate(d.stopPrice) : null;
