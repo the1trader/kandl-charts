@@ -115,6 +115,8 @@ export class AlertEngine {
         defaultPlanTier: this.config.defaultPlanTier,
         adminUsers: this.config.adminUsers,
         username: this.store.getUserById(userId)?.username ?? null,
+        adminEmails: this.config.adminEmails,
+        email: this.store.getUserById(userId)?.email ?? null,
       }),
     );
   }

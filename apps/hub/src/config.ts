@@ -54,6 +54,13 @@ export interface HubConfig {
   telegramPollEnabled: boolean;
   /** Admin user IDs allowed to send Telegram broadcasts (parsed from ADMIN_USERS). */
   adminUsers: Set<string>;
+  /** Admin account emails (parsed from ADMIN_EMAILS, normalized lowercase).
+   *  Email-based admin survives username changes — the operator's account
+   *  is admin because of WHO it is, not what it is currently called. */
+  adminEmails?: Set<string>;
+  /** Preset sign-up allowlist emails (SIGNUP_ALLOWLIST_EMAILS): these may
+   *  register in invite mode without an invite code, like DB allowlist rows. */
+  signupAllowlistEmails?: Set<string>;
   /** Default subscription tier for users not listed in `userTiers`. */
   defaultPlanTier?: PlanTier;
   /** Optional per-user tier map parsed from `USER_TIERS=user1:pro,user2:premium`. */
@@ -238,6 +245,18 @@ export function loadConfig(): HubConfig {
       (process.env.ADMIN_USERS?.trim() || "owner,thomas")
         .split(",")
         .map((s) => s.trim())
+        .filter(Boolean),
+    ),
+    adminEmails: new Set(
+      (process.env.ADMIN_EMAILS || "")
+        .split(",")
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean),
+    ),
+    signupAllowlistEmails: new Set(
+      (process.env.SIGNUP_ALLOWLIST_EMAILS || "")
+        .split(",")
+        .map((s) => s.trim().toLowerCase())
         .filter(Boolean),
     ),
     defaultPlanTier: normalizePlanTier(process.env.DEFAULT_PLAN_TIER),
