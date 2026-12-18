@@ -15,8 +15,8 @@ NODE_ENV=production
 PUBLIC_WATCH_ENABLED=1
 SIGNUP_MODE=invite
 TELEGRAM_POLL_ENABLED=0
-MAX_TOTAL_WS=6000
-MAX_ANON_WS=3000
+MAX_TOTAL_WS=1500
+MAX_ANON_WS=900
 MAX_ANON_WS_PER_IP=5
 ANON_MAX_CANDLE_BARS=300
 MAX_DAILY_EGRESS_MB=200000
@@ -43,7 +43,7 @@ EOF
 fi
 
 # Hub only (no Caddy — Cloudflare Tunnel terminates TLS).
-export MAX_TOTAL_WS=6000 MAX_ANON_WS=3000 MAX_DAILY_EGRESS_MB=200000
+export MAX_TOTAL_WS=1500 MAX_ANON_WS=900 MAX_DAILY_EGRESS_MB=200000
 docker compose -f deploy/docker-compose.yml up -d --build kandl-hub
 
 echo "Waiting for hub health..."
