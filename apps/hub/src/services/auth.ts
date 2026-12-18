@@ -15,8 +15,10 @@ import { BusyError, ConcurrencySemaphore } from "./security.ts";
  *
  * Watching the chart is free; drawing / favorites / customization require
  * an account. Accounts live on the hub (SQLite `users` + `auth_sessions`):
- * passwords are scrypt-hashed with a per-user salt, session bearer tokens
- * are random and stored only as SHA-256 hashes, and sessions expire.
+ * passwords are scrypt-hashed with a per-user salt, access tokens
+ * (45 min) and rotating refresh tokens (30-day family) are random and
+ * stored only as SHA-256 hashes. Legacy 30-day session rows (family_id
+ * null) keep working until expiry or migrate on first refresh call.
  *
  * This complements — never replaces — the ACCESS_TOKENS fan-out hardening:
  * a named access token still resolves to its owner identity first, and
@@ -40,7 +42,28 @@ import { BusyError, ConcurrencySemaphore } from "./security.ts";
  */
 
 export const SESSION_TOKEN_PREFIX = "ks1_";
+export const REFRESH_TOKEN_PREFIX = "kr1_";
+/** Legacy single-token session lifetime; also the refresh-family lifetime. */
 export const DEFAULT_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30 days
+/**
+ * Access-token lifetime: 45 minutes. Short enough that a leaked access
+ * token (logs, screenshot, XSS exfil) is near-useless within the hour,
+ * long enough that silent refresh is rare (~once per trading session
+ * segment), survives hub restarts/deploys and laptop sleep without a
+ * refresh storm, and WS tickets (30s, minted from access) never race it.
+ */
+export const DEFAULT_ACCESS_TTL_MS = 45 * 60 * 1000;
+/** Refresh family lifetime: absolute 30 days from login, never extended
+ *  by rotation — same outer bound the legacy 30-day session had. */
+export const DEFAULT_REFRESH_TTL_MS = DEFAULT_SESSION_TTL_MS;
+/**
+ * Multi-tab race grace: a just-rotated refresh token presented again
+ * within this window is treated as a second tab that refreshed
+ * concurrently (both tabs held the same token; one won), NOT theft.
+ * It receives its own successor in the same family. After the window,
+ * reuse of a rotated token revokes the whole family.
+ */
+export const DEFAULT_REFRESH_REUSE_GRACE_MS = 30 * 1000;
 
 const SCRYPT_N = 16384;
 const SCRYPT_R = 8;
@@ -113,9 +136,15 @@ export interface RegisterSuccess extends AuthSuccess {
 export type RegisterResult = GenericEmailResult | RegisterSuccess;
 
 export interface AuthSuccess {
-  /** Raw bearer token — returned once, stored only as a hash. */
+  /** Access token (45 min) — `token` kept for backward compatibility. */
   token: string;
+  accessToken: string;
+  /** Access expiry, epoch ms. `expiresAt` kept for backward compatibility. */
   expiresAt: number;
+  accessExpiresAt: number;
+  /** Rotating refresh token — returned once, stored only as a hash. */
+  refreshToken: string;
+  refreshExpiresAt: number;
   user: PublicUser;
 }
 
@@ -226,6 +255,10 @@ export function isSessionToken(token: string): boolean {
   return token.startsWith(SESSION_TOKEN_PREFIX) && token.length > SESSION_TOKEN_PREFIX.length + 16;
 }
 
+export function isRefreshToken(token: string): boolean {
+  return token.startsWith(REFRESH_TOKEN_PREFIX) && token.length > REFRESH_TOKEN_PREFIX.length + 16;
+}
+
 /**
  * Fixed-window attempt limiter. Keys are caller-chosen (ip, ip+email).
  * In-memory only: a hub restart resets counters, which is acceptable for
@@ -281,7 +314,13 @@ export interface AuthServiceOptions {
   appBaseUrl?: string;
   /** Require email confirmation before login. Default false (off). */
   emailVerificationRequired?: boolean;
+  /** Legacy alias: sets refresh-family lifetime (and access if unset in tests). */
   sessionTtlMs?: number;
+  accessTtlMs?: number;
+  refreshTtlMs?: number;
+  refreshReuseGraceMs?: number;
+  /** Security event sink (reuse detection). Never receives secrets. */
+  onSecurityEvent?: (event: { type: string; userId: string; familyId: string }) => void;
   /** Failed logins per ip+email before lockout (default 10 / 15 min). */
   loginFailureLimit?: number;
   loginFailureWindowMs?: number;
@@ -300,7 +339,10 @@ export interface AuthServiceOptions {
 }
 
 export class AuthService {
-  private readonly sessionTtlMs: number;
+  private readonly accessTtlMs: number;
+  private readonly refreshTtlMs: number;
+  private readonly refreshReuseGraceMs: number;
+  private readonly onSecurityEvent: AuthServiceOptions["onSecurityEvent"];
   private readonly loginFailures: AttemptLimiter;
   private readonly loginIpLimiter: AttemptLimiter;
   private readonly registerAttempts: AttemptLimiter;
@@ -328,7 +370,12 @@ export class AuthService {
     private readonly store: SqliteStore,
     opts: AuthServiceOptions = {},
   ) {
-    this.sessionTtlMs = opts.sessionTtlMs ?? DEFAULT_SESSION_TTL_MS;
+    // sessionTtlMs (legacy option) bounds the family; a short test TTL
+    // also caps access so expiry tests keep their meaning.
+    this.refreshTtlMs = opts.refreshTtlMs ?? opts.sessionTtlMs ?? DEFAULT_REFRESH_TTL_MS;
+    this.accessTtlMs = Math.min(opts.accessTtlMs ?? DEFAULT_ACCESS_TTL_MS, this.refreshTtlMs);
+    this.refreshReuseGraceMs = opts.refreshReuseGraceMs ?? DEFAULT_REFRESH_REUSE_GRACE_MS;
+    this.onSecurityEvent = opts.onSecurityEvent;
     this.now = opts.now ?? Date.now;
     this.loginFailures = new AttemptLimiter(
       opts.loginFailureLimit ?? 10,
@@ -743,11 +790,93 @@ export class AuthService {
     return { user: toPublicUser(user), expiresAt: session.expiresAt };
   }
 
-  /** Revoke a session. Idempotent: unknown tokens are a no-op so logout
-   *  never leaks whether a token was valid. */
-  logout(token: string): void {
-    if (!token) return;
-    this.store.deleteSession(hashSessionToken(token));
+  /**
+   * Exchange a refresh token for a new access+refresh pair (rotation).
+   * Also accepts a LEGACY session token (family_id null) once, migrating
+   * that device to a family and revoking the legacy token — nobody is
+   * kicked, and old clients that never call this keep their 30 days.
+   *
+   * Reuse of a rotated-out refresh token after the multi-tab grace
+   * window is treated as theft: the whole family is revoked and a
+   * security event logged (ids only, never token material).
+   */
+  refresh(input: { refreshToken?: unknown; ip?: string }): AuthSuccess {
+    const failKey = `refresh:${input.ip || "unknown"}`;
+    const retry = this.tokenAttempts.retryAfterSec(failKey);
+    if (retry > 0) {
+      throw new AuthError(429, "RATE_LIMITED", "Too many attempts. Please try again later.", retry);
+    }
+    const raw = typeof input.refreshToken === "string" ? input.refreshToken.trim() : "";
+    const fail = (): never => {
+      this.tokenAttempts.record(failKey);
+      throw new AuthError(401, "INVALID_REFRESH_TOKEN", "Session expired. Log in again.");
+    };
+    const now = this.now();
+
+    if (isSessionToken(raw)) {
+      // Legacy migration path.
+      const session = this.store.getSessionByTokenHash(hashSessionToken(raw));
+      if (!session || session.familyId != null || session.expiresAt <= now) fail();
+      const user = this.store.getUserById(session!.userId);
+      if (!user) fail();
+      this.store.deleteSession(hashSessionToken(raw));
+      return this.issueSession(user!, session!.expiresAt);
+    }
+    if (!isRefreshToken(raw)) fail();
+
+    const record = this.store.getRefreshToken(hashSessionToken(raw));
+    if (!record) fail();
+    if (record!.expiresAt <= now) {
+      this.store.deleteTokenFamily(record!.familyId);
+      fail();
+    }
+    const user = this.store.getUserById(record!.userId);
+    if (!user) {
+      this.store.deleteTokenFamily(record!.familyId);
+      fail();
+    }
+    if (record!.rotatedAt != null) {
+      if (now - record!.rotatedAt <= this.refreshReuseGraceMs) {
+        // Concurrent-tab race: second tab held the same token. Issue a
+        // sibling successor; family stays alive. Web Locks make this
+        // rare; the grace makes it harmless when locks are unavailable.
+        return this.issueInFamily(user!, record!.familyId, record!.expiresAt);
+      }
+      // Theft: a rotated-out token resurfaced. Kill the whole family —
+      // legitimate holder and thief alike must log in again.
+      this.store.deleteTokenFamily(record!.familyId);
+      const event = { type: "refresh_token_reuse", userId: record!.userId, familyId: record!.familyId };
+      if (this.onSecurityEvent) this.onSecurityEvent(event);
+      else console.warn("[KandlHub] security event", event);
+      throw new AuthError(401, "REFRESH_TOKEN_REUSE", "Session revoked for security. Log in again.");
+    }
+    if (!this.store.markRefreshTokenRotated(record!.tokenHash, now)) {
+      // Lost a same-instant race against another refresh of this token:
+      // that is the multi-tab case again, not theft.
+      return this.issueInFamily(user!, record!.familyId, record!.expiresAt);
+    }
+    return this.issueInFamily(user!, record!.familyId, record!.expiresAt);
+  }
+
+  /**
+   * Revoke a session family. Accepts the access token, the refresh
+   * token (access may already be expired), or a legacy token.
+   * Idempotent: unknown tokens are a no-op so logout never leaks
+   * whether a token was valid.
+   */
+  logout(token: string, refreshToken?: string): void {
+    for (const raw of [token, refreshToken ?? ""]) {
+      if (!raw) continue;
+      const hash = hashSessionToken(raw);
+      if (isRefreshToken(raw)) {
+        const record = this.store.getRefreshToken(hash);
+        if (record) this.store.deleteTokenFamily(record.familyId);
+      } else {
+        const session = this.store.getSessionByTokenHash(hash);
+        if (session?.familyId) this.store.deleteTokenFamily(session.familyId);
+        else this.store.deleteSession(hash);
+      }
+    }
   }
 
   private genericEmailResult(
@@ -851,20 +980,51 @@ export class AuthService {
     return { userId: record!.userId, purpose: record!.purpose, email: record!.email };
   }
 
-  private issueSession(user: StoredUser): AuthSuccess {
+  private issueSession(user: StoredUser, familyExpiresAt?: number): AuthSuccess {
     const now = this.now();
     this.store.deleteExpiredSessions(now);
-    const token = SESSION_TOKEN_PREFIX + crypto.randomBytes(32).toString("base64url");
-    const expiresAt = now + this.sessionTtlMs;
+    this.store.deleteExpiredRefreshTokens(now);
+    const familyId = crypto.randomUUID();
+    const result = this.issueInFamily(
+      user,
+      familyId,
+      familyExpiresAt ?? now + this.refreshTtlMs,
+    );
+    this.store.pruneExcessUserSessions(user.id, this.maxSessionsPerUser);
+    return result;
+  }
+
+  /** Mint an access+refresh pair inside an existing family. */
+  private issueInFamily(user: StoredUser, familyId: string, familyExpiresAt: number): AuthSuccess {
+    const now = this.now();
+    const accessToken = SESSION_TOKEN_PREFIX + crypto.randomBytes(32).toString("base64url");
+    const refreshToken = REFRESH_TOKEN_PREFIX + crypto.randomBytes(32).toString("base64url");
+    const accessExpiresAt = Math.min(now + this.accessTtlMs, familyExpiresAt);
     this.store.createSession({
-      tokenHash: hashSessionToken(token),
+      tokenHash: hashSessionToken(accessToken),
       userId: user.id,
       createdAt: now,
-      expiresAt,
+      expiresAt: accessExpiresAt,
       lastSeenAt: now,
+      familyId,
     });
-    this.store.pruneExcessUserSessions(user.id, this.maxSessionsPerUser);
-    return { token, expiresAt, user: toPublicUser(user) };
+    this.store.createRefreshToken({
+      tokenHash: hashSessionToken(refreshToken),
+      familyId,
+      userId: user.id,
+      createdAt: now,
+      expiresAt: familyExpiresAt,
+      rotatedAt: null,
+    });
+    return {
+      token: accessToken,
+      accessToken,
+      expiresAt: accessExpiresAt,
+      accessExpiresAt,
+      refreshToken,
+      refreshExpiresAt: familyExpiresAt,
+      user: toPublicUser(user),
+    };
   }
 
   private dummyHash(): Promise<string> {

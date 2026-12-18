@@ -10,6 +10,7 @@ import type {
 } from "./types.ts";
 import { playAlertSound } from "../lib/alertSounds.ts";
 import { safeSession, safeStorage } from "../lib/safe-storage.ts";
+import { getRefreshToken, refreshSessionTokens } from "../auth/sessionTokens.ts";
 import type { Candle, Symbol } from "../services/schemas.ts";
 import { toast } from "../services/toast.ts";
 
@@ -308,12 +309,26 @@ function buildWsUrl(ticket?: string | null): string {
   return `${proto}//${window.location.host}/ws/market${qs}`;
 }
 
-async function hubFetch<T>(path: string, init?: RequestInit): Promise<T> {
+async function hubFetch<T>(path: string, init?: RequestInit, retried = false): Promise<T> {
   const base = getHubBaseUrl();
+  const sentCredential = getHubCredential();
   const res = await fetch(`${base}${path}`, {
     ...init,
     headers: buildHeaders(init?.headers as Record<string, string> | undefined),
   });
+  // Access token expired (45m) while the tab lived on: silent refresh
+  // and retry exactly once. Owner access tokens never refresh — only
+  // account sessions with a refresh token take this path. This covers
+  // WS-ticket minting too, so reconnects survive access expiry.
+  if (
+    res.status === 401 &&
+    !retried &&
+    sentCredential.startsWith("ks1_") &&
+    getRefreshToken() &&
+    (await refreshSessionTokens(sentCredential))
+  ) {
+    return hubFetch<T>(path, init, true);
+  }
   if (!res.ok) {
     const body = await res.json().catch(() => null) as { error?: string } | null;
     const message = body?.error || `Hub HTTP ${res.status}`;

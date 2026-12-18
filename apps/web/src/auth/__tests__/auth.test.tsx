@@ -488,3 +488,170 @@ describe("username + account flows", () => {
     expect(useKandlAuthStore.getState().user?.username).toBe("alice_new");
   });
 });
+
+describe("refresh tokens", () => {
+  it("login stores access + refresh + expiries", async () => {
+    stubFetch((url) => {
+      if (url.endsWith("/api/auth/login")) {
+        return Promise.resolve(
+          jsonResponse(200, {
+            token: "ks1_access1",
+            accessToken: "ks1_access1",
+            expiresAt: Date.now() + 45 * 60_000,
+            accessExpiresAt: Date.now() + 45 * 60_000,
+            refreshToken: "kr1_refresh1",
+            refreshExpiresAt: Date.now() + 30 * 24 * 3600_000,
+            user: USER,
+          }),
+        );
+      }
+      return liveHubHandler(url);
+    });
+    await act(async () => {
+      await useKandlAuthStore.getState().login({ email: "alice@example.com", password: "password-123" });
+    });
+    expect(window.localStorage.getItem("kandl_session_token")).toBe("ks1_access1");
+    expect(window.localStorage.getItem("kandl_refresh_token")).toBe("kr1_refresh1");
+    expect(useKandlAuthStore.getState().status).toBe("authenticated");
+  });
+
+  it("restore with expired access silently refreshes before /me, no anonymous flicker", async () => {
+    window.localStorage.setItem("kandl_session_token", "ks1_oldaccess");
+    window.localStorage.setItem("kandl_refresh_token", "kr1_oldrefresh");
+    window.localStorage.setItem(
+      "kandl_session_expiry",
+      JSON.stringify({ accessExpiresAt: Date.now() - 1000, refreshExpiresAt: Date.now() + 86400_000 }),
+    );
+    const calls: string[] = [];
+    stubFetch((url, init) => {
+      calls.push(url);
+      if (url.endsWith("/api/auth/refresh")) {
+        const body = JSON.parse(String(init?.body)) as { refreshToken?: string };
+        expect(body.refreshToken).toBe("kr1_oldrefresh");
+        return Promise.resolve(
+          jsonResponse(200, {
+            token: "ks1_newaccess",
+            accessToken: "ks1_newaccess",
+            accessExpiresAt: Date.now() + 45 * 60_000,
+            refreshToken: "kr1_newrefresh",
+            refreshExpiresAt: Date.now() + 86400_000,
+            user: USER,
+          }),
+        );
+      }
+      if (url.endsWith("/api/auth/me")) {
+        const headers = (init?.headers ?? {}) as Record<string, string>;
+        return Promise.resolve(
+          headers.Authorization === "Bearer ks1_newaccess"
+            ? jsonResponse(200, { user: USER, identity: USER.id, via: "session" })
+            : jsonResponse(401, { error: "Unauthorized", code: "UNAUTHORIZED" }),
+        );
+      }
+      return liveHubHandler(url);
+    });
+    render(
+      <AuthGateProvider>
+        <GateProbe onAction={vi.fn()} />
+      </AuthGateProvider>,
+    );
+    await waitFor(() => expect(screen.getByTestId("status")).toHaveTextContent("authenticated"));
+    expect(calls.findIndex((u) => u.endsWith("/api/auth/refresh"))).toBeLessThan(
+      calls.findIndex((u) => u.endsWith("/api/auth/me")),
+    );
+    expect(window.localStorage.getItem("kandl_session_token")).toBe("ks1_newaccess");
+    expect(window.localStorage.getItem("kandl_refresh_token")).toBe("kr1_newrefresh");
+  });
+
+  it("legacy token migrates to a family on restore", async () => {
+    window.localStorage.setItem("kandl_session_token", "ks1_legacytoken");
+    stubFetch((url, init) => {
+      if (url.endsWith("/api/auth/refresh")) {
+        const body = JSON.parse(String(init?.body)) as { refreshToken?: string };
+        expect(body.refreshToken).toBe("ks1_legacytoken");
+        return Promise.resolve(
+          jsonResponse(200, {
+            token: "ks1_migrated",
+            accessToken: "ks1_migrated",
+            accessExpiresAt: Date.now() + 45 * 60_000,
+            refreshToken: "kr1_migrated",
+            refreshExpiresAt: Date.now() + 86400_000,
+            user: USER,
+          }),
+        );
+      }
+      if (url.endsWith("/api/auth/me")) {
+        return Promise.resolve(jsonResponse(200, { user: USER, identity: USER.id, via: "session" }));
+      }
+      return liveHubHandler(url);
+    });
+    render(
+      <AuthGateProvider>
+        <GateProbe onAction={vi.fn()} />
+      </AuthGateProvider>,
+    );
+    await waitFor(() => expect(screen.getByTestId("status")).toHaveTextContent("authenticated"));
+    expect(window.localStorage.getItem("kandl_refresh_token")).toBe("kr1_migrated");
+  });
+
+  it("dead refresh token on restore lands anonymous with tokens cleared", async () => {
+    window.localStorage.setItem("kandl_session_token", "ks1_oldaccess");
+    window.localStorage.setItem("kandl_refresh_token", "kr1_deadrefresh");
+    window.localStorage.setItem(
+      "kandl_session_expiry",
+      JSON.stringify({ accessExpiresAt: Date.now() - 1000, refreshExpiresAt: Date.now() - 1000 }),
+    );
+    stubFetch((url) => {
+      if (url.endsWith("/api/auth/refresh")) {
+        return Promise.resolve(jsonResponse(401, { error: "Session expired", code: "INVALID_REFRESH_TOKEN" }));
+      }
+      return liveHubHandler(url);
+    });
+    render(
+      <AuthGateProvider>
+        <GateProbe onAction={vi.fn()} />
+      </AuthGateProvider>,
+    );
+    await waitFor(() => expect(screen.getByTestId("status")).toHaveTextContent("anonymous"));
+    expect(window.localStorage.getItem("kandl_session_token")).toBeNull();
+    expect(window.localStorage.getItem("kandl_refresh_token")).toBeNull();
+  });
+
+  it("401 on an authed call refreshes once and retries with the new access token", async () => {
+    window.localStorage.setItem("kandl_session_token", "ks1_staleaccess");
+    window.localStorage.setItem("kandl_refresh_token", "kr1_refresh1");
+    window.localStorage.setItem(
+      "kandl_session_expiry",
+      JSON.stringify({ accessExpiresAt: Date.now() + 45 * 60_000, refreshExpiresAt: Date.now() + 86400_000 }),
+    );
+    let profileCalls = 0;
+    stubFetch((url, init) => {
+      if (url.endsWith("/api/auth/refresh")) {
+        return Promise.resolve(
+          jsonResponse(200, {
+            token: "ks1_freshaccess",
+            accessToken: "ks1_freshaccess",
+            accessExpiresAt: Date.now() + 45 * 60_000,
+            refreshToken: "kr1_refresh2",
+            refreshExpiresAt: Date.now() + 86400_000,
+            user: USER,
+          }),
+        );
+      }
+      if (url.endsWith("/api/auth/profile")) {
+        profileCalls += 1;
+        const headers = (init?.headers ?? {}) as Record<string, string>;
+        return Promise.resolve(
+          headers.Authorization === "Bearer ks1_freshaccess"
+            ? jsonResponse(200, { user: USER })
+            : jsonResponse(401, { error: "Unauthorized", code: "UNAUTHORIZED" }),
+        );
+      }
+      return liveHubHandler(url);
+    });
+    const { authClient } = await import("../authClient.ts");
+    const { user } = await authClient.getProfile("ks1_staleaccess");
+    expect(user.email).toBe(USER.email);
+    expect(profileCalls).toBe(2);
+    expect(window.localStorage.getItem("kandl_refresh_token")).toBe("kr1_refresh2");
+  });
+});

@@ -66,6 +66,22 @@ export interface StoredSession {
   createdAt: number;
   expiresAt: number;
   lastSeenAt: number;
+  /** Token family (one login/device). Null = legacy 30-day session issued
+   *  before refresh tokens; those keep working until natural expiry. */
+  familyId: string | null;
+}
+
+export interface StoredRefreshToken {
+  /** SHA-256 hex of the refresh token — the raw token is never stored. */
+  tokenHash: string;
+  familyId: string;
+  userId: string;
+  createdAt: number;
+  /** Absolute family expiry; rotation never extends past this. */
+  expiresAt: number;
+  /** Set when this token was exchanged for a successor. A rotated token
+   *  presented again after the multi-tab grace window = theft signal. */
+  rotatedAt: number | null;
 }
 
 export interface AlertLogEntry {
@@ -219,6 +235,22 @@ export class SqliteStore {
       CREATE INDEX IF NOT EXISTS idx_auth_sessions_expiry
         ON auth_sessions(expires_at);
 
+      CREATE TABLE IF NOT EXISTS refresh_tokens (
+        token_hash TEXT PRIMARY KEY,
+        family_id TEXT NOT NULL,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        rotated_at INTEGER
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_refresh_tokens_family
+        ON refresh_tokens(family_id);
+      CREATE INDEX IF NOT EXISTS idx_refresh_tokens_user
+        ON refresh_tokens(user_id);
+      CREATE INDEX IF NOT EXISTS idx_refresh_tokens_expiry
+        ON refresh_tokens(expires_at);
+
       CREATE TABLE IF NOT EXISTS auth_tokens (
         token_hash TEXT PRIMARY KEY,
         user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -307,6 +339,12 @@ export class SqliteStore {
         `UPDATE users SET email_verified_at = created_at WHERE email_verified_at IS NULL`,
       );
     }
+    // Refresh-token upgrade: access sessions gain a family id. Legacy
+    // rows stay NULL and remain valid until their 30-day expiry.
+    this.addColumnIfMissing("auth_sessions", "family_id", "TEXT");
+    this.db.exec(
+      `CREATE INDEX IF NOT EXISTS idx_auth_sessions_family ON auth_sessions(family_id)`,
+    );
     this.db.exec(
       `CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username
          ON users(username COLLATE NOCASE) WHERE username IS NOT NULL`,
@@ -668,10 +706,17 @@ export class SqliteStore {
   createSession(session: StoredSession): void {
     this.db
       .prepare(
-        `INSERT INTO auth_sessions (token_hash, user_id, created_at, expires_at, last_seen_at)
-         VALUES (?, ?, ?, ?, ?)`,
+        `INSERT INTO auth_sessions (token_hash, user_id, created_at, expires_at, last_seen_at, family_id)
+         VALUES (?, ?, ?, ?, ?, ?)`,
       )
-      .run(session.tokenHash, session.userId, session.createdAt, session.expiresAt, session.lastSeenAt);
+      .run(
+        session.tokenHash,
+        session.userId,
+        session.createdAt,
+        session.expiresAt,
+        session.lastSeenAt,
+        session.familyId,
+      );
   }
 
   getSessionByTokenHash(tokenHash: string): StoredSession | null {
@@ -685,6 +730,7 @@ export class SqliteStore {
       createdAt: Number(row.created_at),
       expiresAt: Number(row.expires_at),
       lastSeenAt: Number(row.last_seen_at),
+      familyId: row.family_id != null ? String(row.family_id) : null,
     };
   }
 
@@ -747,13 +793,79 @@ export class SqliteStore {
     this.db.prepare(`UPDATE users SET password_hash = ? WHERE id = ?`).run(passwordHash, userId);
   }
 
-  /** Revoke sessions for a user, optionally keeping one (current device). */
+  /**
+   * Revoke sessions for a user, optionally keeping one (current device).
+   * Refresh tokens follow the same rule: keeping an access token keeps
+   * its whole family; everything else (other families + legacy rows)
+   * loses access AND refresh, so a revoked device cannot refresh back in.
+   */
   deleteSessionsForUser(userId: string, exceptTokenHash?: string): number {
+    let keepFamilyId: string | null = null;
+    if (exceptTokenHash) {
+      const row = this.db
+        .prepare(`SELECT family_id FROM auth_sessions WHERE token_hash = ? AND user_id = ?`)
+        .get(exceptTokenHash, userId) as { family_id?: unknown } | undefined;
+      keepFamilyId = row?.family_id != null ? String(row.family_id) : null;
+    }
+    if (keepFamilyId) {
+      this.db
+        .prepare(`DELETE FROM refresh_tokens WHERE user_id = ? AND family_id != ?`)
+        .run(userId, keepFamilyId);
+    } else {
+      this.db.prepare(`DELETE FROM refresh_tokens WHERE user_id = ?`).run(userId);
+    }
     const res = exceptTokenHash
       ? this.db
-          .prepare(`DELETE FROM auth_sessions WHERE user_id = ? AND token_hash != ?`)
-          .run(userId, exceptTokenHash)
+          .prepare(
+            keepFamilyId
+              ? `DELETE FROM auth_sessions WHERE user_id = ? AND (family_id IS NULL OR family_id != ?)`
+              : `DELETE FROM auth_sessions WHERE user_id = ? AND token_hash != ?`,
+          )
+          .run(userId, keepFamilyId ?? exceptTokenHash)
       : this.db.prepare(`DELETE FROM auth_sessions WHERE user_id = ?`).run(userId);
+    return Number(res.changes);
+  }
+
+  createRefreshToken(token: StoredRefreshToken): void {
+    this.db
+      .prepare(
+        `INSERT INTO refresh_tokens (token_hash, family_id, user_id, created_at, expires_at, rotated_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(token.tokenHash, token.familyId, token.userId, token.createdAt, token.expiresAt, token.rotatedAt);
+  }
+
+  getRefreshToken(tokenHash: string): StoredRefreshToken | null {
+    const row = this.db
+      .prepare(`SELECT * FROM refresh_tokens WHERE token_hash = ?`)
+      .get(tokenHash) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    return {
+      tokenHash: String(row.token_hash),
+      familyId: String(row.family_id),
+      userId: String(row.user_id),
+      createdAt: Number(row.created_at),
+      expiresAt: Number(row.expires_at),
+      rotatedAt: row.rotated_at != null ? Number(row.rotated_at) : null,
+    };
+  }
+
+  /** Mark a refresh token rotated. Only succeeds once (active -> rotated). */
+  markRefreshTokenRotated(tokenHash: string, rotatedAt: number): boolean {
+    const res = this.db
+      .prepare(`UPDATE refresh_tokens SET rotated_at = ? WHERE token_hash = ? AND rotated_at IS NULL`)
+      .run(rotatedAt, tokenHash);
+    return res.changes > 0;
+  }
+
+  /** Revoke a whole token family: every access + refresh token in it. */
+  deleteTokenFamily(familyId: string): void {
+    this.db.prepare(`DELETE FROM refresh_tokens WHERE family_id = ?`).run(familyId);
+    this.db.prepare(`DELETE FROM auth_sessions WHERE family_id = ?`).run(familyId);
+  }
+
+  deleteExpiredRefreshTokens(nowMs: number): number {
+    const res = this.db.prepare(`DELETE FROM refresh_tokens WHERE expires_at <= ?`).run(nowMs);
     return Number(res.changes);
   }
 
@@ -813,20 +925,30 @@ export class SqliteStore {
     return Number(res.changes);
   }
 
+  /**
+   * Session cap: a token family counts as ONE session (its many rotated
+   * access rows must not evict other devices), a legacy row counts as
+   * one. Oldest units by last activity are revoked whole.
+   */
   pruneExcessUserSessions(userId: string, maxSessions: number): void {
     if (maxSessions <= 0) return;
-    this.db
+    const units = this.db
       .prepare(
-        `DELETE FROM auth_sessions
-         WHERE user_id = ?
-           AND token_hash NOT IN (
-             SELECT token_hash FROM auth_sessions
-             WHERE user_id = ?
-             ORDER BY last_seen_at DESC
-             LIMIT ?
-           )`,
+        `SELECT COALESCE(family_id, token_hash) AS unit,
+                MAX(last_seen_at) AS seen
+           FROM auth_sessions WHERE user_id = ?
+          GROUP BY unit ORDER BY seen DESC`,
       )
-      .run(userId, userId, maxSessions);
+      .all(userId) as Array<{ unit?: unknown }>;
+    for (const row of units.slice(maxSessions)) {
+      const unit = String(row.unit);
+      // Family ids are uuids; legacy units are token hashes. Deleting by
+      // both keys is safe: a hash never equals a family id.
+      this.deleteTokenFamily(unit);
+      this.db
+        .prepare(`DELETE FROM auth_sessions WHERE user_id = ? AND token_hash = ?`)
+        .run(userId, unit);
+    }
   }
 
   // ── Verified Telegram user bindings, bot subscribers & broadcast audit ──

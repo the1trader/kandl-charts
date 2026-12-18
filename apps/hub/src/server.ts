@@ -11,7 +11,7 @@ import {
   type InstrumentRegistry,
 } from "./instruments.ts";
 import type { AlertEngine } from "./services/alertEngine.ts";
-import { AuthError, AuthService, isSessionToken, type PublicUser } from "./services/auth.ts";
+import { AuthError, AuthService, isRefreshToken, isSessionToken, type AuthSuccess, type PublicUser } from "./services/auth.ts";
 import { BarAggregator, type Timeframe } from "./services/barAggregator.ts";
 import {
   intervalApproxSeconds,
@@ -211,6 +211,9 @@ export function createHubServer(deps: HubServerDeps) {
     // Signed-up account session token. A session-shaped token that does
     // not resolve (expired/revoked/forged) fails closed — it must never
     // fall through to the loopback-owner trust below.
+    // A refresh token is not a credential for API routes; fail closed
+    // rather than falling through to loopback-owner trust.
+    if (token && isRefreshToken(token)) return null;
     if (token && isSessionToken(token)) {
       const session = auth.resolveSession(token);
       if (!session || session.user.id === "__system__") return null;
@@ -484,6 +487,34 @@ export function createHubServer(deps: HubServerDeps) {
       return;
     }
 
+    if (pathname === "/api/auth/refresh" && req.method === "POST") {
+      const authLimit = authIpLimiter.consume(`auth:${ip}`);
+      if (!authLimit.allowed) {
+        res.setHeader("Retry-After", String(authLimit.retryAfterSec));
+        sendJsonTracked(res, 429, {
+          error: "Too many authentication requests. Please try again later.",
+          code: "RATE_LIMITED",
+          retryAfterSec: authLimit.retryAfterSec,
+        });
+        return;
+      }
+      const body = await readBodyJson<Record<string, unknown>>(req, 16_384);
+      if (!body) {
+        sendJsonTracked(res, 400, { error: "Invalid JSON payload", code: "INVALID_JSON" });
+        return;
+      }
+      try {
+        const result = auth.refresh({ refreshToken: body.refreshToken ?? body.token, ip });
+        sendJsonTracked(res, 200, {
+          ...authSuccessBody(result),
+          emailVerificationRequired: auth.emailVerificationRequired,
+        });
+      } catch (err) {
+        sendAuthError(res, err);
+      }
+      return;
+    }
+
     if (pathname === "/api/auth/me" && req.method === "GET") {
       const identity = resolveIdentity(req, reqUrl);
       if (!identity) {
@@ -621,9 +652,9 @@ export function createHubServer(deps: HubServerDeps) {
     if (pathname === "/api/auth/logout" && req.method === "POST") {
       const authHeader = req.headers.authorization;
       const bearer = authHeader?.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
-      const body = await readBodyJson<{ token?: unknown }>(req, 16_384).catch(() => null);
+      const body = await readBodyJson<{ token?: unknown; refreshToken?: unknown }>(req, 16_384).catch(() => null);
       const token = bearer || (typeof body?.token === "string" ? body.token : "");
-      auth.logout(token);
+      auth.logout(token, typeof body?.refreshToken === "string" ? body.refreshToken : undefined);
       sendJsonTracked(res, 200, { ok: true });
       return;
     }
@@ -1414,15 +1445,17 @@ export function createHubServer(deps: HubServerDeps) {
   };
 }
 
-function authSuccessBody(result: { token: string; expiresAt: number; user: PublicUser }) {
+function authSuccessBody(result: AuthSuccess) {
   return {
-    // `token` is the canonical field; `accessToken` mirrors it for the
-    // pre-existing web client shape. There is no refresh token — the
-    // session token itself is long-lived and revocable via logout.
+    // Backward compatible: `token`/`expiresAt` are the access token and
+    // its expiry, as before. Refresh fields are additive.
     token: result.token,
-    accessToken: result.token,
+    accessToken: result.accessToken,
     tokenType: "Bearer",
     expiresAt: result.expiresAt,
+    accessExpiresAt: result.accessExpiresAt,
+    refreshToken: result.refreshToken,
+    refreshExpiresAt: result.refreshExpiresAt,
     user: result.user,
   };
 }
