@@ -1,0 +1,53 @@
+import { describe, expect, it } from "vitest";
+import { PLAN_LIMITS } from "../planLimits.ts";
+import {
+  applyChartTemplatesSyncValue,
+  chartTemplatesApi,
+  readChartTemplatesSyncValue,
+} from "../../services/api/chart-templates.ts";
+
+describe("chart template tier limits", () => {
+  it("free 2 / pro 5 / premium 7 (mirrors hub entitlements)", () => {
+    expect(PLAN_LIMITS.free.maxLayoutSyncs).toBe(2);
+    expect(PLAN_LIMITS.pro.maxLayoutSyncs).toBe(5);
+    expect(PLAN_LIMITS.premium.maxLayoutSyncs).toBe(7);
+  });
+});
+
+describe("chart templates sync value", () => {
+  it("round-trips saved templates and ignores corrupt remote blobs", async () => {
+    localStorage.clear();
+    await chartTemplatesApi.save("Swing", {
+      version: 1,
+      prefs: {},
+      indicators: [],
+      plugins: [],
+    });
+    const raw = readChartTemplatesSyncValue();
+    expect(raw).not.toBeNull();
+    expect(JSON.parse(raw!)).toHaveLength(1);
+    expect(JSON.parse(raw!)[0].name).toBe("Swing");
+
+    // Corrupt remote value must not wipe local templates.
+    applyChartTemplatesSyncValue("not-json");
+    expect(await chartTemplatesApi.list()).toHaveLength(1);
+
+    // Valid remote value replaces the local copy.
+    applyChartTemplatesSyncValue(
+      JSON.stringify([
+        {
+          id: "t1",
+          name: "Remote",
+          layoutType: "SINGLE",
+          isDefault: false,
+          panels: [{ version: 1, prefs: {}, indicators: [], plugins: [] }],
+          updatedAt: "2026-12-18T00:00:00.000Z",
+        },
+        { bogus: true },
+      ]),
+    );
+    const list = await chartTemplatesApi.list();
+    expect(list).toHaveLength(1);
+    expect(list[0]?.name).toBe("Remote");
+  });
+});

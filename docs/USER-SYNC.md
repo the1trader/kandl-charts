@@ -65,7 +65,7 @@ Keys (one entity = one key = one conflict unit):
 | `watchlist:main` | symbols + favorites + order |
 | `indicators:active` | active set + per-indicator settings/overrides |
 | `drawings:<SYMBOL>` | existing, unchanged |
-| `layouts` | named layouts (existing chart_templates) |
+| `chart_templates` | saved chart templates (tier-limited: free 2, pro 5, premium 7) |
 | `scripts:custom` | existing custom scripts |
 | `tools:favorites` | favorite drawing tools + tool defaults |
 
@@ -74,8 +74,9 @@ telegram_links. Alerts must stay server-side rows because the hub
 fires them while the user is offline.
 
 Later, named layouts become first-class: a layout = {name, symbol,
-timeframe, chart prefs snapshot, indicators, drawings ref}. Free tier
-1 synced layout (already enforced), more on paid tiers.
+timeframe, chart prefs snapshot, indicators, drawings ref}. Chart
+templates are tier-limited — free 2, pro 5, premium 7 — enforced by the
+hub on the `chart_templates` storage key, not just in the UI.
 
 ### Sync engine (web)
 

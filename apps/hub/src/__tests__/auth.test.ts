@@ -81,7 +81,9 @@ class FakeMailer implements Mailer {
   }
   tokenFrom(email: string, param: "verify" | "reset"): string {
     const msg = this.lastTo(email);
-    const match = msg?.text.match(new RegExp(`[?&]${param}=([A-Za-z0-9_-]+)`));
+    // Confirmation links land on /verify-email?token=…; reset stays ?reset=.
+    const key = param === "verify" ? "token" : param;
+    const match = msg?.text.match(new RegExp(`[?&]${key}=([A-Za-z0-9_-]+)`));
     if (!match) throw new Error(`no ${param} link mailed to ${email}`);
     return match[1]!;
   }
@@ -197,7 +199,14 @@ describe("AuthService", () => {
       lastName: "L",
     });
     expect(user.id.startsWith("usr_")).toBe(true);
-    await expect(auth.verifyEmail({ token })).rejects.toMatchObject({ status: 400, code: "INVALID_TOKEN" });
+    // Second click (or mail-scanner prefetch + human click): already
+    // verified, not an error. The mailed link lands on /verify-email.
+    expect(mailer.lastTo("alice@example.com")?.text).toContain(
+      "https://kandl.one/verify-email?token=",
+    );
+    const again = await auth.verifyEmail({ token });
+    expect(again.alreadyVerified).toBe(true);
+    expect(again.user.emailVerified).toBe(true);
 
     const login = await auth.login({ email: "alice@example.com", password: "password-123" });
     expect(isSessionToken(login.token)).toBe(true);
