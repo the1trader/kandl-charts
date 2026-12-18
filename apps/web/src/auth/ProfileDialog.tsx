@@ -13,6 +13,7 @@ import {
   errorMessage,
 } from "./fields.tsx";
 import { validateUsername } from "./validation.ts";
+import { InvitesSection } from "./InvitesSection.tsx";
 
 /**
  * Account profile: username, email (+ verification), password.
@@ -93,6 +94,19 @@ function ProfileDialogInner({ onClose }: { onClose: () => void }) {
 
   // Adopt fresh profile values until the user starts editing.
   const [profileTouched, setProfileTouched] = useState(false);
+  const [isAdmin, setIsAdmin] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    authClient
+      .me(getSessionToken() || undefined)
+      .then((me) => {
+        if (!cancelled) setIsAdmin(Boolean(me.isAdmin));
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   const syncedUsername = profileTouched ? username : (user?.username ?? "");
   const syncedName = profileTouched ? name : (user?.name ?? "");
 
@@ -354,6 +368,12 @@ function ProfileDialogInner({ onClose }: { onClose: () => void }) {
               </PrimaryButton>
             </form>
           </Section>
+
+          {isAdmin && (
+            <Section title="Club invites">
+              <InvitesSection />
+            </Section>
+          )}
 
           <div className="border-t border-border pt-4">
             <button

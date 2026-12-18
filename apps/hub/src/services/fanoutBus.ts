@@ -11,6 +11,12 @@ export interface SubscriberClient {
   lastSeenAt: number;
   congestedSince: number | null;
   symbols: Set<string> | null;
+  /**
+   * Explicit `"SYMBOL:timeframe"` candle subscriptions (e.g. `"XAUUSD:15m"`).
+   * `null` = legacy unfiltered client (receives all candle timeframes for its
+   * subscribed symbols); non-null Set = strictly receives only active chart panes.
+   */
+  candleTopics: Set<string> | null;
   pending: Map<string, string>;
 }
 
@@ -158,6 +164,7 @@ export class FanoutBus {
       lastSeenAt: Date.now(),
       congestedSince: null,
       symbols: null,
+      candleTopics: null,
       pending: new Map(),
     };
     this.clients.add(client);
@@ -276,6 +283,32 @@ export class FanoutBus {
     }
   }
 
+  /**
+   * Restrict `type: "candle"` frames for `client` to active `"SYMBOL:timeframe"`
+   * topics (preserving timeframe case: `"1m"` vs `"1M"`). Pass `null` to revert
+   * to unfiltered mode; pass `[]` to mute candle frames while keeping ticks.
+   */
+  setCandleInterest(client: SubscriberClient, topics: string[] | null): void {
+    if (topics === null) {
+      client.candleTopics = null;
+      return;
+    }
+    const normalized = new Set<string>();
+    for (const raw of topics) {
+      const idx = raw.indexOf(":");
+      if (idx <= 0 || idx >= raw.length - 1) continue;
+      const sym = raw.slice(0, idx).trim().toUpperCase();
+      const tf = raw.slice(idx + 1).trim();
+      if (sym && tf) normalized.add(`${sym}:${tf}`);
+    }
+    client.candleTopics = normalized;
+    for (const key of [...client.pending.keys()]) {
+      if (!key.startsWith("candle:")) continue;
+      const topic = key.slice("candle:".length);
+      if (!normalized.has(topic)) client.pending.delete(key);
+    }
+  }
+
   private coalesceKey(payload: FanoutPayload): string | null {
     if (payload.type === "tick") return `tick:${payload.symbol.toUpperCase()}`;
     if (payload.type === "candle") return `candle:${payload.symbol.toUpperCase()}:${payload.timeframe}`;
@@ -302,13 +335,23 @@ export class FanoutBus {
 
   broadcast(payload: FanoutPayload): void {
     if (this.clients.size === 0) return;
-    this.seq += 1;
-    const raw = JSON.stringify({ ...payload, seq: this.seq });
     const symbol = "symbol" in payload ? payload.symbol.toUpperCase() : null;
+    const candleTopic =
+      payload.type === "candle" && symbol ? `${symbol}:${payload.timeframe}` : null;
     const key = this.coalesceMs > 0 ? this.coalesceKey(payload) : null;
+    // Lazy-serialize: skip JSON.stringify and seq bump completely when no
+    // connected client subscribes to this symbol / candle timeframe.
+    let raw: string | null = null;
+    let matched = false;
     for (const client of this.clients) {
       if (client.ws.readyState !== WebSocket.OPEN) continue;
       if (symbol && client.symbols && !client.symbols.has(symbol)) continue;
+      if (candleTopic && client.candleTopics && !client.candleTopics.has(candleTopic)) continue;
+      if (raw === null) {
+        this.seq += 1;
+        raw = JSON.stringify({ ...payload, seq: this.seq });
+      }
+      matched = true;
       if (key) {
         if (!client.pending.has(key) && client.pending.size >= MAX_PENDING_KEYS) {
           const oldest = client.pending.keys().next().value;
@@ -318,7 +361,7 @@ export class FanoutBus {
       }
       else this.sendRaw(client, raw);
     }
-    if (key) this.scheduleFlush();
+    if (key && matched) this.scheduleFlush();
   }
 
   broadcastCandle(candle: Extract<FanoutPayload, { type: "candle" }>): void {

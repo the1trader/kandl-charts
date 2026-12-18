@@ -7,11 +7,12 @@ import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 import type { HubConfig } from "../config.ts";
 import { InstrumentRegistry } from "../instruments.ts";
-import { createHubServer } from "../server.ts";
+import { createHubServer, HUB_RATE_LIMITS } from "../server.ts";
 import { AlertEngine } from "../services/alertEngine.ts";
 import { BarAggregator } from "../services/barAggregator.ts";
 import { CAPACITY_CLOSE_CODE, FanoutBus } from "../services/fanoutBus.ts";
 import {
+  apiRateBucketFor,
   BusyError,
   ConcurrencySemaphore,
   DailyEgressTracker,
@@ -231,6 +232,45 @@ describe("public watch vs hard-gated server enforcement", () => {
     await stop();
   });
 
+  it("enforces the chart-template tier limit server-side (free = 2)", async () => {
+    const { base, stop } = await startServer();
+    const authHeaders = {
+      Authorization: "Bearer owner-secret",
+      "Content-Type": "application/json",
+    };
+    const tpl = (name: string) => ({ id: name, name, panels: [] });
+
+    // At the free limit: accepted.
+    const atLimit = await fetch(`${base}/api/storage/chart_templates`, {
+      method: "PUT",
+      headers: authHeaders,
+      body: JSON.stringify({ value: JSON.stringify([tpl("a"), tpl("b")]) }),
+    });
+    expect(atLimit.status).toBe(200);
+
+    // Over the free limit: rejected by the hub, not just the UI.
+    const overLimit = await fetch(`${base}/api/storage/chart_templates`, {
+      method: "PUT",
+      headers: authHeaders,
+      body: JSON.stringify({ value: JSON.stringify([tpl("a"), tpl("b"), tpl("c")]) }),
+    });
+    expect(overLimit.status).toBe(403);
+    const body = (await overLimit.json()) as { code?: string; limit?: number; tier?: string };
+    expect(body.code).toBe("LAYOUT_SYNC_LIMIT");
+    expect(body.limit).toBe(2);
+    expect(body.tier).toBe("free");
+
+    // Legacy key name cannot bypass the limit either.
+    const legacyKey = await fetch(`${base}/api/storage/oc_chart_templates`, {
+      method: "PUT",
+      headers: authHeaders,
+      body: JSON.stringify({ value: JSON.stringify([tpl("a"), tpl("b"), tpl("c")]) }),
+    });
+    expect(legacyKey.status).toBe(403);
+
+    await stop();
+  });
+
   it("queues excess anonymous WS viewers with 4008 while reserving priority slots for signed-in tickets", async () => {
     const { base, port, store, stop } = await startServer({
       maxTotalWs: 4,
@@ -309,5 +349,125 @@ describe("public watch vs hard-gated server enforcement", () => {
     anon1.close();
     vipWs.close();
     await stop();
+  });
+});
+
+describe("split rate-limit buckets (2026-12-18 lockout regression)", () => {
+  it("classifies reads, writes, and storage-sync writes into separate buckets", () => {
+    expect(apiRateBucketFor("GET", "/api/alerts")).toBe("read");
+    expect(apiRateBucketFor("HEAD", "/api/candles")).toBe("read");
+    expect(apiRateBucketFor("POST", "/api/alerts")).toBe("write");
+    expect(apiRateBucketFor("DELETE", "/api/alerts/abc")).toBe("write");
+    expect(apiRateBucketFor("PATCH", "/api/auth/profile")).toBe("write");
+    expect(apiRateBucketFor("PUT", "/api/storage/prefs:chart")).toBe("storage-write");
+    expect(apiRateBucketFor("GET", "/api/storage/prefs:chart")).toBe("read");
+  });
+
+  it("extractClientIp prefers CF-Connecting-IP over the Fly edge IP and rejects garbage", () => {
+    const req = (headers: Record<string, string>) =>
+      ({ headers, socket: { remoteAddress: "10.0.0.5" } }) as unknown as http.IncomingMessage;
+    // Browser -> Cloudflare -> Fly: Fly-Client-IP is the shared CF edge node.
+    expect(
+      extractClientIp(
+        req({ "cf-connecting-ip": "203.0.113.9", "fly-client-ip": "198.51.100.7" }),
+        { trustFlyHeaders: true, trustCloudflareHeaders: true },
+      ),
+    ).toBe("203.0.113.9");
+    // Garbage forwarded values fall through instead of minting buckets.
+    expect(
+      extractClientIp(
+        req({ "cf-connecting-ip": "not-an-ip", "fly-client-ip": "198.51.100.7" }),
+        { trustFlyHeaders: true, trustCloudflareHeaders: true },
+      ),
+    ).toBe("198.51.100.7");
+    expect(
+      extractClientIp(req({ "cf-connecting-ip": "999.1.1.1" }), {
+        trustFlyHeaders: false,
+        trustCloudflareHeaders: true,
+      }),
+    ).toBe("10.0.0.5");
+  });
+
+  it("chart polling cannot exhaust writes; buckets are per user, not per IP", async () => {
+    const { base, stop } = await startServer({
+      accessTokens: new Map([
+        ["tok-a", "user-a"],
+        ["tok-b", "user-b"],
+      ]),
+    });
+    const asA = { Authorization: "Bearer tok-a", "Content-Type": "application/json" };
+    const asB = { Authorization: "Bearer tok-b", "Content-Type": "application/json" };
+    const createAlert = (headers: Record<string, string>) =>
+      fetch(`${base}/api/alerts`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ symbol: "XAUUSD", condition: "above", targetPrice: 9999 }),
+      });
+    try {
+      // Polling far past the old single 180/min per-IP cap…
+      for (let i = 0; i < 250; i += 50) {
+        const batch = await Promise.all(
+          Array.from({ length: 50 }, () => fetch(`${base}/api/symbols`, { headers: asA })),
+        );
+        expect(batch.every((r) => r.status === 200)).toBe(true);
+      }
+      // …must not lock out an ordinary write.
+      expect((await createAlert(asA)).status).toBe(201);
+
+      // Exhaust user A's write bucket (1 used above) with invalid writes.
+      let last: Response | null = null;
+      for (let i = 0; i < HUB_RATE_LIMITS.userWritePerMin; i += 1) {
+        last = await fetch(`${base}/api/alerts`, {
+          method: "POST",
+          headers: asA,
+          body: JSON.stringify({}),
+        });
+      }
+      expect(last!.status).toBe(429);
+      expect(Number(last!.headers.get("retry-after"))).toBeGreaterThanOrEqual(1);
+      const limited = (await last!.json()) as { retryAfterSec: number };
+      expect(limited.retryAfterSec).toBeGreaterThanOrEqual(1);
+
+      // Same IP, different user: unaffected. A's reads + storage sync too.
+      expect((await createAlert(asB)).status).toBe(201);
+      expect((await fetch(`${base}/api/alerts`, { headers: asA })).status).toBe(200);
+      expect(
+        (
+          await fetch(`${base}/api/storage/prefs:chart`, {
+            method: "PUT",
+            headers: asA,
+            body: JSON.stringify({ value: "{}" }),
+          })
+        ).status,
+      ).toBe(200);
+    } finally {
+      await stop();
+    }
+  });
+
+  it("auth endpoints stay strict, with register/login buckets isolated", async () => {
+    const { base, stop } = await startServer();
+    try {
+      let last: Response | null = null;
+      for (let i = 0; i < 31; i += 1) {
+        last = await fetch(`${base}/api/auth/register`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({}),
+        });
+      }
+      expect(last!.status).toBe(429);
+      expect(Number(last!.headers.get("retry-after"))).toBeGreaterThanOrEqual(1);
+      // Register exhaustion must not lock out login (separate bucket);
+      // empty password fails fast as invalid credentials, not 429.
+      const login = await fetch(`${base}/api/auth/login`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: "nobody@example.com", password: "" }),
+      });
+      expect(login.status).toBe(401);
+    } finally {
+      await stop();
+    }
   });
 });

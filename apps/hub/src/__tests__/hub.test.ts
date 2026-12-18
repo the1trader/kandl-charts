@@ -14,7 +14,7 @@ import { FileBridgeSource } from "../bridge/fileBridge.ts";
 import { TcpBridgeServer } from "../bridge/tcpBridge.ts";
 import type { HubConfig } from "../config.ts";
 import { InstrumentRegistry } from "../instruments.ts";
-import { createHubServer, isOriginAllowed } from "../server.ts";
+import { createHubServer, HUB_HTTP_TIMEOUTS, isOriginAllowed } from "../server.ts";
 import { AlertEngine, type TriggeredAlertEvent } from "../services/alertEngine.ts";
 import { BarAggregator, bucketTimeSec, resampleHourlyBars } from "../services/barAggregator.ts";
 import { FanoutBus } from "../services/fanoutBus.ts";
@@ -1180,6 +1180,66 @@ describe("NY-Close 4H/1D Alignment & cTrader Open API Adapter", () => {
     } finally {
       await hub.stop();
       aggregator.close();
+      store.close();
+    }
+  });
+});
+
+
+describe("hub HTTP proxy-safety (Cloudflare -> Fly -> hub)", () => {
+  it("server timeouts are ordered keepAlive < headers < request and above proxy idle reuse", async () => {
+    const dir = tmpDir();
+    const cfg = makeConfig(dir);
+    const store = new SqliteStore(dir);
+    const agg = new BarAggregator(store);
+    const reg = new InstrumentRegistry(cfg.symbols);
+    const bus = new FanoutBus();
+    const alerts = new AlertEngine(store, cfg);
+    const srv = createHubServer({
+      config: cfg,
+      registry: reg,
+      store,
+      aggregator: agg,
+      bus,
+      alerts,
+      bridge: {
+        getStatus: () => ({ connected: true, lastTickAt: Date.now(), lastHeartbeatAt: Date.now() }),
+        requestHistory: () => false,
+      },
+      getFeedSource: () => "exness-mt5",
+    });
+    try {
+      // Regression: headers 10s < keepAlive 30s + request 15s reaped
+      // pooled proxy origin sockets mid-reuse / mid-response, which
+      // surfaced as IncompleteRead drops only on the Cloudflare path.
+      expect(srv.server.keepAliveTimeout).toBe(HUB_HTTP_TIMEOUTS.keepAliveTimeoutMs);
+      expect(srv.server.headersTimeout).toBe(HUB_HTTP_TIMEOUTS.headersTimeoutMs);
+      expect(srv.server.requestTimeout).toBe(HUB_HTTP_TIMEOUTS.requestTimeoutMs);
+      expect(HUB_HTTP_TIMEOUTS.keepAliveTimeoutMs).toBeGreaterThan(60_000);
+      expect(HUB_HTTP_TIMEOUTS.headersTimeoutMs).toBeGreaterThan(HUB_HTTP_TIMEOUTS.keepAliveTimeoutMs);
+      expect(HUB_HTTP_TIMEOUTS.requestTimeoutMs).toBeGreaterThan(HUB_HTTP_TIMEOUTS.headersTimeoutMs);
+      expect(HUB_HTTP_TIMEOUTS.requestTimeoutMs).toBeLessThan(100_000);
+
+      await srv.start();
+      const addr = srv.server.address() as net.AddressInfo;
+      const res = await fetch(`http://127.0.0.1:${addr.port}/api/health`);
+      const body = await res.text();
+      expect(res.status).toBe(200);
+      // Known-length framing, never chunked (lost final 0-chunk
+      // through the proxy chain read as a truncated body).
+      expect(res.headers.get("transfer-encoding")).toBeNull();
+      expect(Number(res.headers.get("content-length"))).toBe(Buffer.byteLength(body, "utf8"));
+
+      // `Connection: close` must not close our socket after the
+      // response (tail truncation through Cloudflare -> Fly).
+      const closeRes = await fetch(`http://127.0.0.1:${addr.port}/api/health`, {
+        headers: { Connection: "close" },
+      });
+      await closeRes.text();
+      expect(closeRes.headers.get("connection")).toBe("keep-alive");
+    } finally {
+      await srv.stop();
+      agg.close();
       store.close();
     }
   });

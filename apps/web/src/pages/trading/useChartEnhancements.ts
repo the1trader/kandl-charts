@@ -159,8 +159,11 @@ export function useChartAlertsOverlay(
     onlyActive,
   ]);
 
+  // All symbol alerts incl. paused — axis markers show paused bells so
+  // Resume is reachable from the chart; price lines above still respect
+  // the onlyActive preference.
   return alerts.filter(
-    (a) => a.enabled && a.symbol.toUpperCase() === selectedSymbol.toUpperCase(),
+    (a) => a.symbol.toUpperCase() === selectedSymbol.toUpperCase(),
   );
 }
 

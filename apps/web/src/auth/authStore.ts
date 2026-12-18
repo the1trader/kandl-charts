@@ -58,6 +58,7 @@ export interface AuthStoreState {
   refreshSession: () => Promise<boolean>;
   register: (input: {
     email: string;
+    inviteCode?: string;
     password: string;
     username?: string;
     name?: string;

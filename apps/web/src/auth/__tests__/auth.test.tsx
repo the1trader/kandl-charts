@@ -313,9 +313,13 @@ describe("username + account flows", () => {
     await user.type(screen.getByLabelText("Email"), "alice@example.com");
     await user.type(screen.getByLabelText("Password"), "password-123");
     await user.click(screen.getByRole("button", { name: "Sign up free" }));
-    expect(await screen.findByRole("heading", { name: "Confirm your email" })).toBeInTheDocument();
-    expect(screen.getByText(/no link has been sent/)).toBeInTheDocument();
+    expect(
+      await screen.findByRole("heading", { name: "Email confirmation pending" }),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/no confirmation link has been sent/)).toBeInTheDocument();
+    expect(screen.getByText(/can't be used until the email is confirmed/)).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Resend confirmation email" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Wrong email/ })).toBeInTheDocument();
     // No session was issued, so still anonymous.
     expect(screen.getByTestId("status")).toHaveTextContent("anonymous");
   });

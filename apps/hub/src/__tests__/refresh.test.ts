@@ -30,6 +30,7 @@ function setup(opts: Record<string, unknown> = {}) {
   let now = 1_700_000_000_000;
   const events: Array<{ type: string; userId: string; familyId: string }> = [];
   const auth = new AuthService(store, {
+    emailVerificationRequired: false, // session mechanics; gate tested in auth.test.ts
     now: () => now,
     onSecurityEvent: (e) => events.push(e),
     ...opts,
@@ -190,7 +191,7 @@ describe("refresh-token families", () => {
     const s1 = await register(auth);
     const s2 = await auth.login({ email: "alice@example.com", password: "password-123" });
     await auth.forgotPassword({ email: "alice@example.com" });
-    const token = messages.at(-1)!.text.match(/[?&]reset=([A-Za-z0-9_-]+)/)![1]!;
+    const token = messages.at(-1)!.text.match(/[?&](?:reset|token)=([A-Za-z0-9_-]+)/)![1]!;
     await auth.resetPassword({ token, newPassword: "password-789" });
     expect(auth.resolveSession(s1.token)).toBeNull();
     expect(auth.resolveSession(s2.token)).toBeNull();

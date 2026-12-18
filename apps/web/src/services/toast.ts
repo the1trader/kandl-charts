@@ -5,6 +5,10 @@ export interface ToastPayload {
   type: "info" | "success" | "warning" | "error";
   title: string;
   message: string;
+  /** Optional inline action (e.g. Undo after delete/pause/move). */
+  action?: { label: string; onAction: () => void };
+  /** Override the default per-type display duration. */
+  durationMs?: number;
 }
 
 type Listener = (t: ToastPayload) => void;
@@ -27,6 +31,21 @@ export const toast = {
 
   success(title: string, message: string) {
     toast.fire("success", title, message);
+  },
+  /** Toast with an inline action button (Undo). Stays up longer by default. */
+  withAction(
+    type: ToastPayload["type"],
+    title: string,
+    message: string,
+    action: { label: string; onAction: () => void },
+  ) {
+    for (const fn of [...listeners]) {
+      try {
+        fn({ type, title, message, action, durationMs: 8_000 });
+      } catch (err) {
+        console.error("[toast] listener threw", err);
+      }
+    }
   },
   error(title: string, message: string) {
     toast.fire("error", title, message);

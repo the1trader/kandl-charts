@@ -123,6 +123,41 @@ function normalizeSymbolKey(raw: string): string {
   return raw.toUpperCase().replace(/[^A-Z0-9]/g, "");
 }
 
+/**
+ * Canonical Kandl symbol -> normalized broker symbol names that may carry it.
+ * Brokers name the same index differently ("US TECH 100" vs "USTECH100",
+ * "Germany 40" vs "GER40", "Japan 225" vs "JP225"), so resolution accepts
+ * every known spelling and the catalog maps back to the canonical name —
+ * search/watchlist/alerts only ever see one name per market.
+ */
+export const BROKER_SYMBOL_ALIASES: Record<string, readonly string[]> = {
+  USTECH100: ["USTECH100", "US100", "USTEC", "NAS100", "NASDAQ100"],
+  US500: ["US500", "SPX500", "SP500"],
+  US30: ["US30", "DJ30", "DOW30"],
+  GER40: ["GER40", "GERMANY40", "DE40", "DAX40"],
+  UK100: ["UK100", "FTSE100"],
+  JP225: ["JP225", "JAPAN225", "JPN225", "NIKKEI225"],
+  AUS200: ["AUS200", "AUSTRALIA200", "ASX200"],
+  FRA40: ["FRA40", "FRANCE40", "CAC40", "FR40"],
+  EU50: ["EU50", "EURO50", "STOXX50", "EUROSTOXX50", "EUSTX50", "EUROPE50"],
+  US2000: ["US2000", "RUSSELL2000", "SMALLCAP2000", "RUSSELL", "SMALL2000", "USRUSSELL2000", "RUT2000"],
+  XTIUSD: ["XTIUSD", "USOIL", "WTIUSD"],
+  XBRUSD: ["XBRUSD", "UKOIL", "BRENTUSD", "BRENT"],
+  XNGUSD: ["XNGUSD", "NATGAS", "NGAS", "NATURALGAS"],
+  XCUUSD: ["XCUUSD", "COPPER", "COPPERUSD", "COPPERUS", "HGUSD", "XCU"],
+};
+
+const CANONICAL_BY_BROKER_NAME = new Map<string, string>();
+for (const [canonical, names] of Object.entries(BROKER_SYMBOL_ALIASES)) {
+  for (const name of names) CANONICAL_BY_BROKER_NAME.set(name, canonical);
+}
+
+/** Map a broker catalog name (any spelling) to its canonical Kandl symbol. */
+export function canonicalForBrokerSymbol(raw: string): string {
+  const norm = normalizeSymbolKey(raw);
+  return CANONICAL_BY_BROKER_NAME.get(norm) ?? norm;
+}
+
 function roundPrice(value: number, digits: number): number {
   const factor = Math.pow(10, Math.min(8, Math.max(0, digits)));
   return Math.round(value * factor) / factor;
@@ -133,12 +168,13 @@ export function resolveCTraderSymbol(
   catalog: ReadonlyArray<{ symbolId: number; symbolName?: string; enabled?: boolean }>,
 ): { symbolId: number; symbolName: string } | null {
   const target = normalizeSymbolKey(canonical);
+  const accepted = new Set(BROKER_SYMBOL_ALIASES[target] ?? [target]);
   let bestPrefix: { symbolId: number; symbolName: string; len: number } | null = null;
 
   for (const item of catalog) {
     if (item.enabled === false || !item.symbolName) continue;
     const norm = normalizeSymbolKey(item.symbolName);
-    if (norm === target) {
+    if (accepted.has(norm)) {
       return { symbolId: Number(item.symbolId), symbolName: item.symbolName };
     }
     if (norm.startsWith(target)) {
@@ -333,7 +369,7 @@ export class CTraderBridgeSource {
     rawSymbol: string,
     priorityTf: Timeframe = "15m",
   ): Promise<SubscribedSymbolMeta | null> {
-    const target = normalizeSymbolKey(rawSymbol);
+    const target = canonicalForBrokerSymbol(rawSymbol);
     if (!target) return null;
 
     const existing = this.byCanonical.get(target);
@@ -714,7 +750,7 @@ export class CTraderBridgeSource {
     const nextCatalog: typeof this.catalog = [];
     for (const item of rawList) {
       if (item.enabled === false || !item.symbolName) continue;
-      const canonical = normalizeSymbolKey(item.symbolName);
+      const canonical = canonicalForBrokerSymbol(item.symbolName);
       if (!canonical || seenCanonical.has(canonical)) continue;
       seenCanonical.add(canonical);
       const description = typeof item.description === "string" ? item.description.trim() : "";

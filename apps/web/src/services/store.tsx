@@ -1,5 +1,6 @@
 import { create } from "zustand";
 import { api } from "./api.ts";
+import { patchLiveCandleInCache } from "./candleCache.ts";
 import { wsClient } from "./ws.ts";
 import type { Account, Order, Position, Symbol, User } from "./schemas.ts";
 import { safeStorage } from "../lib/safe-storage.ts";
@@ -508,6 +509,7 @@ export const useTradingStore = create<TradingState>((set, get) => ({
   },
 
   updateCandleFromWs: (symbol, timeframe, bar) => {
+    patchLiveCandleInCache(symbol, timeframe, bar);
     const key = `${symbol}:${timeframe}`;
     set((state) => ({
       liveCandleUpdates: { ...state.liveCandleUpdates, [key]: bar },

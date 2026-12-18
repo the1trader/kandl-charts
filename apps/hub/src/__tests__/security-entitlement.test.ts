@@ -37,7 +37,7 @@ describe("storage entitlement helper", () => {
   });
 
   it("enforces layout cap on legacy oc_chart_templates key (old route missed it)", () => {
-    const two = JSON.stringify([{ id: "a" }, { id: "b" }]);
+    const two = JSON.stringify([{ id: "a" }, { id: "b" }, { id: "c" }]); // free cap = 2
     const verdict = checkStorageWriteEntitlement({
       ...baseCtx,
       key: "oc_chart_templates",
@@ -55,7 +55,7 @@ describe("storage entitlement helper", () => {
     const verdict = checkStorageWriteEntitlement({
       ...baseCtx,
       key: "chart_templates",
-      value: JSON.stringify({ templates: [{}, {}] }),
+      value: JSON.stringify({ templates: [{}, {}, {}] }),
     });
     expect(verdict.allowed).toBe(false);
   });
@@ -125,6 +125,7 @@ describe("credential stuffing / enumeration", () => {
   it("locks the ACCOUNT after failures across rotating IPs", async () => {
     const store = new SqliteStore(tmpDir());
     const auth = new AuthService(store, {
+      emailVerificationRequired: false,
       loginFailureLimit: 100, // ip+email effectively off
       loginIpLimit: 100,
       loginAccountFailureLimit: 3,
@@ -144,7 +145,7 @@ describe("credential stuffing / enumeration", () => {
 
   it("unknown email and wrong password are indistinguishable, both count", async () => {
     const store = new SqliteStore(tmpDir());
-    const auth = new AuthService(store, { loginAccountFailureLimit: 2 });
+    const auth = new AuthService(store, { emailVerificationRequired: false, loginAccountFailureLimit: 2 });
     await auth.register({ email: "real@example.com", password: "password-123", ip: "1.1.1.1" });
     const wrong = await auth
       .login({ email: "real@example.com", password: "wrong-password", ip: "1.1.1.2" })
@@ -167,7 +168,7 @@ describe("credential stuffing / enumeration", () => {
 
   it("successful login clears the account failure counter", async () => {
     const store = new SqliteStore(tmpDir());
-    const auth = new AuthService(store, { loginAccountFailureLimit: 3 });
+    const auth = new AuthService(store, { emailVerificationRequired: false, loginAccountFailureLimit: 3 });
     await auth.register({ email: "ok@example.com", password: "password-123", ip: "1.1.1.1" });
     for (let i = 0; i < 2; i++) {
       await auth.login({ email: "ok@example.com", password: "wrong-password", ip: "1.1.1.2" }).catch(() => {});

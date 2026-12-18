@@ -10,7 +10,7 @@
 export function tabPriceDigits(symbol: string, pipDigits: number): number {
   const n = symbol.toUpperCase();
   // Metals and indices quote one digit finer than they display.
-  if (/(XAU|XAG|GOLD|SILVER|US30|US500|SPX|NAS|DAX|GER|UK100|JP225)/.test(n)) {
+  if (/(XAU|XAG|GOLD|SILVER|US30|US500|US2000|SPX|NAS|DAX|GER|UK100|JP225|AUS200|FRA40|EU50)/.test(n)) {
     return Math.max(0, pipDigits - 1);
   }
   return pipDigits;

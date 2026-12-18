@@ -35,24 +35,50 @@ export function hasForwardingHeaders(req: http.IncomingMessage): boolean {
   );
 }
 
+/** Syntactic IPv4/IPv6 check so a garbage forwarded header can never mint buckets. */
+export function isPlausibleIp(value: string): boolean {
+  const v = value.trim();
+  if (/^\d{1,3}(\.\d{1,3}){3}$/.test(v)) {
+    return v.split(".").every((part) => Number(part) <= 255);
+  }
+  // IPv6 (incl. ::ffff:1.2.3.4): hex groups + colons, at least one colon.
+  return v.length <= 45 && v.includes(":") && /^[0-9a-fA-F:.]+$/.test(v);
+}
+
+function forwardedIp(req: http.IncomingMessage, header: string): string | null {
+  const raw = req.headers[header];
+  if (typeof raw !== "string") return null;
+  const value = raw.trim();
+  if (!isPlausibleIp(value)) return null;
+  return (value.startsWith("::ffff:") ? value.slice(7) : value).slice(0, 64);
+}
+
 /**
  * Extract the best unspoofable client IP for rate limiting and per-IP connection caps.
  *
- * Never trusts client-injectable `X-Forwarded-For[0]`. On Fly.io, `Fly-Client-IP`
- * is overwritten by Fly's edge proxy; behind Cloudflare (with origin locked down),
- * `CF-Connecting-IP` is overwritten by Cloudflare's edge.
+ * Never trusts client-injectable `X-Forwarded-For[0]`. Deployment chain is
+ * browser → Cloudflare (hub.kandl.online, proxied) → Fly.io → hub, so:
+ *  - `CF-Connecting-IP` (overwritten by Cloudflare's edge) is the real client;
+ *  - `Fly-Client-IP` (overwritten by Fly's edge) is only the Cloudflare edge
+ *    node on that path — keying on it would bucket every user behind one
+ *    edge IP together. Hence CF is preferred when TRUST_CLOUDFLARE=1.
+ * Residual risk (pre-existing, owner decision): the Fly origin hostname is
+ * also directly reachable, where a caller could spoof `CF-Connecting-IP` to
+ * evade per-IP caps. Authenticated routes are therefore bucketed per user
+ * (see apiRateBucketFor / server.ts), not per IP; closing the spoof fully
+ * needs origin lockdown (Cloudflare authenticated origin pull / firewall).
  */
 export function extractClientIp(req: http.IncomingMessage, opts: ClientIpOptions = {}): string {
   const trustCF = opts.trustCloudflareHeaders === true;
   const trustFly = opts.trustFlyHeaders ?? Boolean(process.env.FLY_APP_NAME);
 
   if (trustCF) {
-    const cf = req.headers["cf-connecting-ip"];
-    if (typeof cf === "string" && cf.trim()) return cf.trim().slice(0, 64);
+    const cf = forwardedIp(req, "cf-connecting-ip");
+    if (cf) return cf;
   }
   if (trustFly) {
-    const fly = req.headers["fly-client-ip"];
-    if (typeof fly === "string" && fly.trim()) return fly.trim().slice(0, 64);
+    const fly = forwardedIp(req, "fly-client-ip");
+    if (fly) return fly;
   }
 
   // Fallback to direct TCP socket address (unspoofable at L4).
@@ -60,6 +86,26 @@ export function extractClientIp(req: http.IncomingMessage, opts: ClientIpOptions
   const raw = (req.socket.remoteAddress || "unknown").trim();
   const normalized = raw.startsWith("::ffff:") ? raw.slice(7) : raw;
   return normalized.slice(0, 64) || "unknown";
+}
+
+/**
+ * Which rate-limit bucket an /api request draws from.
+ *
+ * Reads (chart polling: health-adjacent queries, candles, alerts list, plan)
+ * must never starve writes (alert create/delete, profile save) — the old
+ * single 180/min per-IP bucket did exactly that: staying on the chart kept
+ * re-exhausting the shared window, so ordinary writes 429'd for many
+ * minutes and only leaving the page let it drain (2026-12-18 live E2E).
+ * Per-user storage sync uploads are the noisiest legitimate writer, so they
+ * get their own bucket too and cannot crowd out alert/profile writes.
+ */
+export type ApiRateBucket = "read" | "write" | "storage-write";
+
+export function apiRateBucketFor(method: string | undefined, pathname: string): ApiRateBucket {
+  const m = (method || "GET").toUpperCase();
+  if (m === "GET" || m === "HEAD") return "read";
+  if (pathname.startsWith("/api/storage/")) return "storage-write";
+  return "write";
 }
 
 export interface RateLimitResult {

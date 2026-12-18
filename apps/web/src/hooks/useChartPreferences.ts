@@ -76,6 +76,10 @@ export interface ChartPreferences {
   colorCrosshair: string;
   crosshairMode: CrosshairModePref;
   crosshairStyle: LinePatternStyle;
+  /** Cursor line width in px (1..4). */
+  crosshairWidth: number;
+  /** Cursor line opacity 0..100, applied over the cursor color's alpha. */
+  crosshairOpacity: number;
   priceScaleMode: PriceScaleModePref;
   priceScaleInverted: boolean;
   timezone: string;
@@ -219,6 +223,8 @@ export const DEFAULT_CHART_PREFS: ChartPreferences = {
   colorCrosshair: "",
   crosshairMode: "normal",
   crosshairStyle: "dashed",
+  crosshairWidth: 1,
+  crosshairOpacity: 100,
   priceScaleMode: "normal",
   priceScaleInverted: false,
   timezone: "local",
@@ -400,7 +406,9 @@ type NumberPrefKey =
   | "scaleFontSize"
   | "favoritesToolbarX"
   | "favoritesToolbarY"
-  | "statusBackgroundOpacity";
+  | "statusBackgroundOpacity"
+  | "crosshairWidth"
+  | "crosshairOpacity";
 
 /** Numeric preference keys with inclusive [min, max] clamping bounds. */
 const NUMBER_PREF_KEYS: ReadonlyArray<readonly [NumberPrefKey, number, number]> = [
@@ -415,6 +423,8 @@ const NUMBER_PREF_KEYS: ReadonlyArray<readonly [NumberPrefKey, number, number]> 
   ["favoritesToolbarX", -1, 20000],
   ["favoritesToolbarY", -1, 20000],
   ["statusBackgroundOpacity", 0, 100],
+  ["crosshairWidth", 1, 4],
+  ["crosshairOpacity", 0, 100],
 ];
 
 const NUMBER_PREF_BOUNDS = new Map<string, readonly [number, number]>(
@@ -486,6 +496,8 @@ export const TEMPLATE_PREF_KEYS = [
   "gridStyle",
   "crosshairMode",
   "crosshairStyle",
+  "crosshairWidth",
+  "crosshairOpacity",
   "showCrosshairLabels",
   "watermarkText",
   "colorWatermark",

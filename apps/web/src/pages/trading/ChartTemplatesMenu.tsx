@@ -11,6 +11,7 @@ import type { IndicatorType } from "../../lib/indicators.ts";
 import { usePlanState } from "../../lib/planLimits.ts";
 import { cn } from "../../lib/utils.ts";
 import {
+  CHART_TEMPLATES_UPDATED_EVENT,
   type ChartTemplate,
   type ChartTemplateContent,
   chartTemplatesApi,
@@ -21,8 +22,10 @@ import { useAuthGate } from "../../auth/index.ts";
 // ── Chart templates (TradingView/TradeLocker-style layout templates) ─────────
 // Save/load named snapshots of chart appearance (colors, element visibility,
 // challenge overlays), active indicators and plugins. Stored server-side via
-// the trader-qol ChartLayout endpoints, so templates follow the user across
-// devices. Optional autosave keeps the active template in sync with changes.
+// the hub per-user storage, so templates follow the user across
+// devices via the user-sync entity `chart_templates` (hub enforces the
+// per-tier template limit server-side). Optional autosave keeps the active
+// template in sync with changes.
 
 const AUTOSAVE_DEBOUNCE_MS = 1_500;
 
@@ -63,6 +66,13 @@ function useChartTemplates() {
     retry: 1,
   });
   const invalidate = () => queryClient.invalidateQueries({ queryKey: ["chart-templates"] });
+  // Account copy downloaded by user-sync (login / another device) — re-read.
+  useEffect(() => {
+    const onUpdated = () => invalidate();
+    window.addEventListener(CHART_TEMPLATES_UPDATED_EVENT, onUpdated);
+    return () => window.removeEventListener(CHART_TEMPLATES_UPDATED_EVENT, onUpdated);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [queryClient]);
   const save = useMutation({
     mutationFn: (vars: { name: string; content: ChartTemplateContent }) =>
       chartTemplatesApi.save(vars.name, vars.content),
@@ -285,8 +295,8 @@ export function ChartTemplatesMenu(props: ChartTemplatesMenuProps) {
     const exists = templates.some((t) => t.name === name);
     if (!exists && templates.length >= plan.limits.maxLayoutSyncs) {
       toast.warning(
-        "Layout sync limit reached",
-        `${plan.limits.label} allows ${plan.limits.maxLayoutSyncs} synced layout${plan.limits.maxLayoutSyncs === 1 ? "" : "s"} (Pro: 3, Premium: 7).`,
+        "Chart template limit reached",
+        `${plan.limits.label} allows ${plan.limits.maxLayoutSyncs} chart templates (Free: 2, Pro: 5, Premium: 7). Delete one or upgrade to save more.`,
       );
       return;
     }
@@ -323,6 +333,10 @@ export function ChartTemplatesMenu(props: ChartTemplatesMenuProps) {
           <div className="absolute right-0 top-full z-50 mt-1 w-60 rounded-lg border border-border bg-card/95 py-1 shadow-2xl backdrop-blur-xl">
             <div className="px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
               Layout templates
+            </div>
+            <div className="px-3 pb-1.5 text-[11px] text-muted-foreground">
+              {templates.length} of {plan.limits.maxLayoutSyncs} templates · {plan.limits.label}
+              {plan.tier !== "premium" ? " (Free: 2, Pro: 5, Premium: 7)" : ""}
             </div>
             <AutosaveRow
               enabled={autosave}

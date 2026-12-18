@@ -11,7 +11,17 @@ import {
   type InstrumentRegistry,
 } from "./instruments.ts";
 import type { AlertEngine } from "./services/alertEngine.ts";
-import { AuthError, AuthService, isRefreshToken, isSessionToken, type AuthSuccess, type PublicUser } from "./services/auth.ts";
+import {
+  AuthError,
+  AuthService,
+  isRefreshToken,
+  isSessionToken,
+  normalizeEmail,
+  validateEmail,
+  type AuthSuccess,
+  type PublicUser,
+} from "./services/auth.ts";
+import { InviteService } from "./services/invites.ts";
 import { BarAggregator, type Timeframe } from "./services/barAggregator.ts";
 import {
   intervalApproxSeconds,
@@ -20,6 +30,7 @@ import {
 } from "./services/intervals.ts";
 import {
   getPlanLimits,
+  resolveAlertTier,
   startOfUtcDayMs,
   type PlanTier,
 } from "./services/entitlements.ts";
@@ -33,6 +44,7 @@ import {
 } from "./services/fanoutBus.ts";
 import { createMailer, type Mailer } from "./services/mailer.ts";
 import {
+  apiRateBucketFor,
   applyHubSecurityHeaders,
   BoundedRateLimiter,
   checkStorageWriteEntitlement,
@@ -148,6 +160,43 @@ export function isOriginAllowed(origin: string, allowedOrigins: readonly string[
   return false;
 }
 
+/** Per-minute /api rate caps (fixed window). Exported for tests. */
+/**
+ * HTTP server timeouts (ms). Exported for tests.
+ *
+ * Production path is Cloudflare -> Fly proxy -> this server, and both
+ * proxies pool/reuse origin connections. The old values
+ * (headers 10s < keepAlive 30s, request 15s) broke that chain:
+ * Node advertised `Keep-Alive: timeout=30` while the headers timer
+ * could reap a reused socket far sooner, and requestTimeout destroyed
+ * sockets whose handler (scrypt / sync SQLite on a 256MB shared-cpu
+ * machine) stalled past 15s — clients on the Cloudflare path saw
+ * mid-response resets (IncompleteRead after partial/full body, writes
+ * landing server-side despite the client error), while direct
+ * fly.dev requests mostly survived. Keep the ordering
+ * keepAlive < headers < request, keepAlive above the proxies' 60s
+ * idle-reuse window, and request below Cloudflare's ~100s origin
+ * timeout so a genuinely stuck handler still dies here first.
+ */
+export const HUB_HTTP_TIMEOUTS = {
+  keepAliveTimeoutMs: 65_000,
+  headersTimeoutMs: 70_000,
+  requestTimeoutMs: 90_000,
+} as const;
+
+export const HUB_RATE_LIMITS = {
+  /** Authenticated reads (polling/candles/alerts list): generous, per user. */
+  userReadPerMin: 600,
+  /** Anonymous reads (public watch): per client IP. */
+  anonReadPerMin: 300,
+  /** Authenticated writes (alerts/profile/telegram): per user. */
+  userWritePerMin: 180,
+  /** Anonymous writes (auth endpoints also carry stricter caps): per IP. */
+  anonWritePerMin: 120,
+  /** Per-user storage-sync uploads: own bucket, never starves alert writes. */
+  storageWritePerMin: 240,
+} as const;
+
 export function createHubServer(deps: HubServerDeps) {
   const { config, registry, store, aggregator, bus, alerts, bridge, getFeedSource, onRemoteIngest } = deps;
   // Fail closed in production: empty ALLOWED_ORIGINS would otherwise mean
@@ -162,21 +211,35 @@ export function createHubServer(deps: HubServerDeps) {
   const auth = new AuthService(store, {
     mailer: deps.mailer ?? createMailer(config),
     appBaseUrl: config.appBaseUrl,
-    emailVerificationRequired: config.emailVerificationRequired ?? false,
+    signupMode: config.signupMode,
+    emailVerificationRequired: config.emailVerificationRequired ?? true,
   });
+  const invites = new InviteService(store, config.appBaseUrl);
   const telegramBot = deps.telegramBot ?? new TelegramBotService(store, config);
   const ipOpts = {
     trustFlyHeaders: config.trustFlyHeaders,
     trustCloudflareHeaders: config.trustCloudflareHeaders,
   };
 
-  // Spike & billing protection: per-IP HTTP/WS rate limiters + daily egress breaker
-  const apiLimiter = new BoundedRateLimiter(180, 60_000);
+  // Spike & billing protection: split HTTP/WS rate limiters + daily egress breaker.
+  // Authenticated traffic is bucketed PER USER and split read/write/storage
+  // (see apiRateBucketFor) so chart polling or sync uploads can never lock
+  // out alert/profile writes, and users sharing an IP (NAT, Cloudflare edge)
+  // never share a bucket. Anonymous traffic stays per-IP and tighter; the
+  // strict auth caps (authIpLimiter + AuthService persisted limits) and the
+  // alert daily/active caps are unchanged.
+  const userReadLimiter = new BoundedRateLimiter(HUB_RATE_LIMITS.userReadPerMin, 60_000);
+  const anonReadLimiter = new BoundedRateLimiter(HUB_RATE_LIMITS.anonReadPerMin, 60_000);
+  const userWriteLimiter = new BoundedRateLimiter(HUB_RATE_LIMITS.userWritePerMin, 60_000);
+  const anonWriteLimiter = new BoundedRateLimiter(HUB_RATE_LIMITS.anonWritePerMin, 60_000);
+  const storageWriteLimiter = new BoundedRateLimiter(HUB_RATE_LIMITS.storageWritePerMin, 60_000);
   const candlesLimiter = new BoundedRateLimiter(45, 60_000);
+  const userCandlesLimiter = new BoundedRateLimiter(90, 60_000);
   const authIpLimiter = new BoundedRateLimiter(30, 15 * 60_000);
   const subscribeLimiter = new BoundedRateLimiter(12, 60_000);
   const subscribeBudget = new SubscribeBudget();
   const telegramActionLimiter = new BoundedRateLimiter(5, 60_000);
+  const adminLimiter = new BoundedRateLimiter(30, 60_000);
   const wsUpgradeLimiter = new BoundedRateLimiter(25, 60_000);
   const wsTickets = new WsTicketStore(30_000);
   const egress = new DailyEgressTracker(
@@ -193,12 +256,32 @@ export function createHubServer(deps: HubServerDeps) {
 
   const sendJsonTracked = (res: http.ServerResponse, status: number, body: unknown): void => {
     const serialized = JSON.stringify(body);
-    egress.record(Buffer.byteLength(serialized, "utf8"));
-    res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
+    const byteLength = Buffer.byteLength(serialized, "utf8");
+    egress.record(byteLength);
+    // Explicit Content-Length (never chunked): through the
+    // Cloudflare -> Fly proxy chain a chunked response whose final
+    // 0-chunk is lost to a socket reset reads as a truncated body
+    // even when every payload byte arrived. A known length lets
+    // proxies/clients frame the response exactly.
+    res.writeHead(status, {
+      "Content-Type": "application/json; charset=utf-8",
+      "Content-Length": String(byteLength),
+    });
     res.end(serialized);
   };
 
+  // Memoized per request: the rate limiter resolves identity up front to
+  // pick a per-user bucket, and routes resolve again — one session lookup.
+  const identityCache = new WeakMap<http.IncomingMessage, ResolvedIdentity | null>();
   const resolveIdentity = (req: http.IncomingMessage, url: URL): ResolvedIdentity | null => {
+    const cached = identityCache.get(req);
+    if (cached !== undefined) return cached;
+    const resolved = resolveIdentityUncached(req, url);
+    identityCache.set(req, resolved);
+    return resolved;
+  };
+
+  const resolveIdentityUncached = (req: http.IncomingMessage, url: URL): ResolvedIdentity | null => {
     const authHeader = req.headers.authorization;
     const bearer = authHeader?.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
     const queryToken = url.searchParams.get("token")?.trim() || "";
@@ -254,6 +337,14 @@ export function createHubServer(deps: HubServerDeps) {
   };
 
   const clientIp = (req: http.IncomingMessage): string => extractClientIp(req, ipOpts);
+
+  /** Admin = ADMIN_USERS match by userId or account username (owner included). */
+  const isAdminIdentity = (identity: ResolvedIdentity | null): boolean => {
+    if (!identity) return false;
+    if (identity.userId === "owner" || config.adminUsers.has(identity.userId)) return true;
+    const username = identity.user?.username ?? store.getUserById(identity.userId)?.username;
+    return Boolean(username && config.adminUsers.has(username));
+  };
 
   // History backfill single-flight: many devices scrolling back over the
   // same range collapse into ONE upstream request, with a day-bucketed
@@ -326,7 +417,29 @@ export function createHubServer(deps: HubServerDeps) {
   const getLimitsForUser = (userId: string) =>
     getPlanLimits(resolveUserTier(userId), config.maxActiveTabsPerUser);
 
+  // Alert-abuse limits: owner/admin identities are premium-equivalent.
+  const getAlertLimitsForUser = (userId: string) =>
+    getPlanLimits(
+      resolveAlertTier(userId, {
+        userTiers: config.userTiers,
+        defaultPlanTier: config.defaultPlanTier,
+        adminUsers: config.adminUsers,
+        username: store.getUserById(userId)?.username ?? null,
+      }),
+      config.maxActiveTabsPerUser,
+    );
+
   const server = http.createServer(async (req, res) => {
+    // Never honor `Connection: close` by closing our socket after the
+    // response. On the Cloudflare -> Fly proxy -> hub path, a close
+    // propagated to this origin truncates the tail of the response
+    // before Cloudflare finishes re-chunking it to the client
+    // (measured 2026-12-18: keep-alive clients 0/20 drops, otherwise
+    // identical `Connection: close` clients lost the final bytes on
+    // most larger JSON responses, writes landing server-side while
+    // the client saw IncompleteRead). The proxies own client-side
+    // close; our socket simply idles out at keepAliveTimeout.
+    res.shouldKeepAlive = true;
     const reqUrl = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
     const pathname = reqUrl.pathname;
     const ip = clientIp(req);
@@ -349,7 +462,10 @@ export function createHubServer(deps: HubServerDeps) {
       res.setHeader("Access-Control-Allow-Origin", "*");
     }
     res.setHeader("Access-Control-Allow-Methods", "GET,PUT,POST,PATCH,DELETE,OPTIONS");
-    res.setHeader("Access-Control-Allow-Headers", "Content-Type,Authorization,X-Kandl-User,X-Bridge-Token");
+    res.setHeader(
+      "Access-Control-Allow-Headers",
+      "Content-Type,Authorization,X-Kandl-User,X-Bridge-Token,X-Admin-Token",
+    );
     if (req.method === "OPTIONS") {
       res.writeHead(204);
       res.end();
@@ -385,6 +501,13 @@ export function createHubServer(deps: HubServerDeps) {
         lastTickAgeMs: tickHealth.lastTickAgeMs,
         staleCount: tickHealth.staleCount,
         totalSymbols: tickHealth.totalSymbols,
+        process: {
+          rssMb: Math.round(process.memoryUsage().rss / 1048576),
+          heapUsedMb: Math.round(process.memoryUsage().heapUsed / 1048576),
+          uptimeSec: Math.round(process.uptime()),
+          wsClients: bus.count(),
+          wsAnonymous: bus.countAnonymous(),
+        },
         adapter: {
           status: adapterStatus,
           reason: adapterStatus === "ok" ? undefined : "Market data stream temporarily unavailable",
@@ -412,15 +535,31 @@ export function createHubServer(deps: HubServerDeps) {
       return;
     }
 
-    // Global per-IP HTTP rate limit on all /api/* routes (protects 256MB VM & billing)
+    // Split rate limit on /api/* (protects 256MB VM & billing without
+    // locking out ordinary use): reads, writes, and storage-sync writes
+    // draw from separate buckets; authenticated buckets are per user,
+    // anonymous buckets per client IP. Health + bridge ingest above are
+    // exempt (health is Fly/CF-polled; ingest is token-authenticated).
     if (pathname.startsWith("/api/")) {
-      const globalCheck = apiLimiter.consume(ip);
-      if (!globalCheck.allowed) {
-        res.setHeader("Retry-After", String(globalCheck.retryAfterSec));
+      const identity = resolveIdentity(req, reqUrl);
+      const bucket = apiRateBucketFor(req.method, pathname);
+      const limiter = identity
+        ? bucket === "read"
+          ? userReadLimiter
+          : bucket === "storage-write"
+            ? storageWriteLimiter
+            : userWriteLimiter
+        : bucket === "read"
+          ? anonReadLimiter
+          : anonWriteLimiter;
+      const key = identity ? `${bucket}:user:${identity.userId}` : `${bucket}:ip:${ip}`;
+      const check = limiter.consume(key);
+      if (!check.allowed) {
+        res.setHeader("Retry-After", String(check.retryAfterSec));
         sendJsonTracked(res, 429, {
-          error: "Too many requests. Please slow down.",
+          error: `Too many requests. Please retry in ${check.retryAfterSec}s.`,
           code: "RATE_LIMITED",
-          retryAfterSec: globalCheck.retryAfterSec,
+          retryAfterSec: check.retryAfterSec,
         });
         return;
       }
@@ -429,7 +568,7 @@ export function createHubServer(deps: HubServerDeps) {
     // Account auth (sign-up gating). Register/login are public — a visitor
     // must be able to create an account without an ACCESS_TOKEN.
     if (pathname === "/api/auth/register" && req.method === "POST") {
-      const authLimit = authIpLimiter.consume(`auth:${ip}`);
+      const authLimit = authIpLimiter.consume(`auth:register:${ip}`);
       if (!authLimit.allowed) {
         res.setHeader("Retry-After", String(authLimit.retryAfterSec));
         sendJsonTracked(res, 429, {
@@ -469,7 +608,7 @@ export function createHubServer(deps: HubServerDeps) {
     }
 
     if (pathname === "/api/auth/login" && req.method === "POST") {
-      const authLimit = authIpLimiter.consume(`auth:${ip}`);
+      const authLimit = authIpLimiter.consume(`auth:login:${ip}`);
       if (!authLimit.allowed) {
         res.setHeader("Retry-After", String(authLimit.retryAfterSec));
         sendJsonTracked(res, 429, {
@@ -534,6 +673,7 @@ export function createHubServer(deps: HubServerDeps) {
         user: identity.user ?? null,
         identity: identity.userId,
         via: identity.via,
+        isAdmin: isAdminIdentity(identity),
         emailVerificationRequired: auth.emailVerificationRequired,
         ...(identity.sessionExpiresAt ? { expiresAt: identity.sessionExpiresAt } : {}),
       });
@@ -668,6 +808,108 @@ export function createHubServer(deps: HubServerDeps) {
       return;
     }
 
+    // ── Admin invites + allowlist (club-members sign-up gate) ──
+    // Auth: admin account session (ADMIN_USERS by userId/username) OR
+    // `x-admin-token` == INVITE_ADMIN_TOKEN (agent generation while
+    // Thomas is away). Codes/tokens are never logged.
+    if (
+      pathname === "/api/admin/invites" ||
+      pathname.startsWith("/api/admin/invites/") ||
+      pathname === "/api/admin/allowlist" ||
+      pathname.startsWith("/api/admin/allowlist/")
+    ) {
+      const adminIdentity = resolveIdentity(req, reqUrl);
+      const adminLimit = adminLimiter.consume(adminIdentity ? `admin:user:${adminIdentity.userId}` : `admin:${ip}`);
+      if (!adminLimit.allowed) {
+        res.setHeader("Retry-After", String(adminLimit.retryAfterSec));
+        sendJsonTracked(res, 429, {
+          error: "Too many admin requests. Please slow down.",
+          code: "RATE_LIMITED",
+          retryAfterSec: adminLimit.retryAfterSec,
+        });
+        return;
+      }
+      const headerToken =
+        typeof req.headers["x-admin-token"] === "string" ? req.headers["x-admin-token"].trim() : "";
+      const viaToken = Boolean(
+        config.inviteAdminToken && headerToken && safeTokenEqual(headerToken, config.inviteAdminToken),
+      );
+      const identity = viaToken ? null : resolveIdentity(req, reqUrl);
+      if (!viaToken && !isAdminIdentity(identity)) {
+        sendJsonTracked(res, 403, { error: "Admin permission required.", code: "ADMIN_REQUIRED" });
+        return;
+      }
+      const actor = viaToken
+        ? "agent-token"
+        : (identity?.user?.username ?? identity?.userId ?? "admin");
+
+      if (pathname === "/api/admin/invites" && req.method === "POST") {
+        const body = (await readBodyJson<Record<string, unknown>>(req, 16_384).catch(() => null)) ?? {};
+        const email = body.email != null && body.email !== "" ? normalizeEmail(body.email) : null;
+        if (email && validateEmail(email)) {
+          sendJsonTracked(res, 400, { error: "Enter a valid email address.", code: "INVALID_EMAIL" });
+          return;
+        }
+        const created = invites.createInvite({
+          email,
+          note: typeof body.note === "string" ? body.note : "",
+          expiresDays: typeof body.expiresDays === "number" ? body.expiresDays : undefined,
+          createdBy: actor,
+        });
+        sendJsonTracked(res, 201, created);
+        return;
+      }
+      if (pathname === "/api/admin/invites" && req.method === "GET") {
+        sendJsonTracked(res, 200, { invites: invites.listInvites(), counts: invites.counts() });
+        return;
+      }
+      if (pathname.startsWith("/api/admin/invites/") && req.method === "DELETE") {
+        const id = decodeURIComponent(pathname.slice("/api/admin/invites/".length));
+        const result = invites.revokeInvite(id);
+        if (result === "not-found") {
+          sendJsonTracked(res, 404, { error: "Invite not found.", code: "NOT_FOUND" });
+        } else if (result === "used") {
+          sendJsonTracked(res, 409, { error: "Invite already used.", code: "INVITE_USED" });
+        } else {
+          sendJsonTracked(res, 200, { ok: true, id, status: "revoked" });
+        }
+        return;
+      }
+      if (pathname === "/api/admin/allowlist" && req.method === "POST") {
+        const body = (await readBodyJson<Record<string, unknown>>(req, 16_384).catch(() => null)) ?? {};
+        const email = normalizeEmail(body.email);
+        if (validateEmail(email)) {
+          sendJsonTracked(res, 400, { error: "Enter a valid email address.", code: "INVALID_EMAIL" });
+          return;
+        }
+        const entry = invites.addAllowlist(
+          email,
+          typeof body.note === "string" ? body.note : "",
+          actor,
+        );
+        sendJsonTracked(res, 201, { ok: true, entry });
+        return;
+      }
+      if (pathname === "/api/admin/allowlist" && req.method === "GET") {
+        sendJsonTracked(res, 200, { allowlist: invites.listAllowlist() });
+        return;
+      }
+      if (pathname.startsWith("/api/admin/allowlist/") && req.method === "DELETE") {
+        const email = normalizeEmail(
+          decodeURIComponent(pathname.slice("/api/admin/allowlist/".length)),
+        );
+        const removed = invites.removeAllowlist(email);
+        sendJsonTracked(res, removed ? 200 : 404, {
+          ok: removed,
+          email,
+          ...(removed ? {} : { error: "Email not on allowlist.", code: "NOT_FOUND" }),
+        });
+        return;
+      }
+      sendJsonTracked(res, 404, { error: "Not found" });
+      return;
+    }
+
     // API routes: public read-only market routes allowed when PUBLIC_WATCH_ENABLED=1;
     // all personal/mutating/deep-history routes are strictly 401 hard-gated server-side.
     if (pathname.startsWith("/api/")) {
@@ -771,7 +1013,9 @@ export function createHubServer(deps: HubServerDeps) {
       }
 
       if (pathname === "/api/candles" && req.method === "GET") {
-        const candleRate = candlesLimiter.consume(`candles:${ip}`);
+        const candleRate = userId
+          ? userCandlesLimiter.consume(`candles:user:${userId}`)
+          : candlesLimiter.consume(`candles:${ip}`);
         if (!candleRate.allowed) {
           res.setHeader("Retry-After", String(candleRate.retryAfterSec));
           sendJsonTracked(res, 429, {
@@ -861,6 +1105,31 @@ export function createHubServer(deps: HubServerDeps) {
           }
         }
 
+        // Edge / browser caching + O(1) weak ETag so Cloudflare absorbs public
+        // base-TF spikes and unchanged polls return 304 without JSON serialization.
+        const firstBar = candles[0];
+        const lastBar = candles[candles.length - 1];
+        const etag =
+          firstBar && lastBar
+            ? `W/"${sym}:${tf}:${candles.length}:${firstBar.time}:${lastBar.time}:${lastBar.close}:${lastBar.high}:${lastBar.low}:${lastBar.volume}"`
+            : `W/"${sym}:${tf}:0"`;
+        res.setHeader("ETag", etag);
+        res.setHeader("Vary", "Origin, Authorization, Cookie");
+        if (!userId && fromMs == null && toMs == null && parsedTf.isBase) {
+          res.setHeader(
+            "Cache-Control",
+            "public, max-age=5, s-maxage=10, stale-while-revalidate=20",
+          );
+        } else {
+          res.setHeader("Cache-Control", "private, max-age=5, stale-while-revalidate=15");
+        }
+        const ifNoneMatch = req.headers["if-none-match"];
+        if (typeof ifNoneMatch === "string" && ifNoneMatch.split(",").map((s) => s.trim()).includes(etag)) {
+          res.writeHead(304);
+          res.end();
+          return;
+        }
+
         sendJsonTracked(res, 200, candles);
         return;
       }
@@ -872,16 +1141,21 @@ export function createHubServer(deps: HubServerDeps) {
       }
 
       if (pathname === "/api/plan" && req.method === "GET") {
-        const tier = resolveUserTier(userId);
-        const limits = getLimitsForUser(userId);
+        const limits = getAlertLimitsForUser(userId);
+        const tier = limits.tier;
         const alertsToday = store.countAlertsCreatedSince(userId, startOfUtcDayMs());
+        const activeAlerts = store.countActiveAlerts(userId);
+        const telegramToday = store.countTelegramSendsSince(userId, startOfUtcDayMs());
         const activeTabs = bus.getUserConnectionCount(userId);
         sendJsonTracked(res, 200, {
           userId,
           tier,
+          isAdmin: isAdminIdentity(identity),
           limits,
           usage: {
             alertsToday,
+            activeAlerts,
+            telegramToday,
             activeTabs,
           },
         });
@@ -889,7 +1163,7 @@ export function createHubServer(deps: HubServerDeps) {
       }
 
       if (pathname === "/api/symbols/subscribe" && req.method === "POST") {
-        const subLimit = subscribeLimiter.consume(`sub:${ip}`);
+        const subLimit = subscribeLimiter.consume(`sub:user:${userId}`);
         if (!subLimit.allowed) {
           res.setHeader("Retry-After", String(subLimit.retryAfterSec));
           sendJsonTracked(res, 429, {
@@ -1037,8 +1311,20 @@ export function createHubServer(deps: HubServerDeps) {
           sendJsonTracked(res, 400, { error: "Invalid condition" });
           return;
         }
-        // Enforce daily alert creation limit per plan (Free: 30, Pro: 100, Premium: 200)
-        const limits = getLimitsForUser(userId);
+        // Enforce concurrent active-alert cap (Free: 10, Pro: 50, Premium: 200)
+        // plus daily creation limit per plan (Free: 30, Pro: 100, Premium: 200).
+        const limits = getAlertLimitsForUser(userId);
+        const activeAlerts = store.countActiveAlerts(userId);
+        if (activeAlerts >= limits.maxActiveAlerts) {
+          sendJsonTracked(res, 403, {
+            error: `Active alert limit reached (${activeAlerts}/${limits.maxActiveAlerts} on ${limits.label}). Delete or disable an alert, or upgrade your plan for more.`,
+            code: "ALERT_ACTIVE_LIMIT",
+            limit: limits.maxActiveAlerts,
+            used: activeAlerts,
+            tier: limits.tier,
+          });
+          return;
+        }
         const alertsToday = store.countAlertsCreatedSince(userId, startOfUtcDayMs());
         if (alertsToday >= limits.alertsPerDay) {
           sendJsonTracked(res, 403, {
@@ -1088,6 +1374,23 @@ export function createHubServer(deps: HubServerDeps) {
         if (body.targetPrice !== undefined && (!Number.isFinite(body.targetPrice) || body.targetPrice <= 0)) {
           sendJsonTracked(res, 400, { error: "Invalid targetPrice" });
           return;
+        }
+        if (body.enabled === true) {
+          const existing = store.getAlert(id, userId);
+          if (existing && !existing.enabled) {
+            const limits = getAlertLimitsForUser(userId);
+            const activeAlerts = store.countActiveAlerts(userId);
+            if (activeAlerts >= limits.maxActiveAlerts) {
+              sendJsonTracked(res, 403, {
+                error: `Active alert limit reached (${activeAlerts}/${limits.maxActiveAlerts} on ${limits.label}). Delete or disable an alert, or upgrade your plan for more.`,
+                code: "ALERT_ACTIVE_LIMIT",
+                limit: limits.maxActiveAlerts,
+                used: activeAlerts,
+                tier: limits.tier,
+              });
+              return;
+            }
+          }
         }
         const updated = store.updateAlert(id, userId, {
           ...(body.condition !== undefined ? { condition: body.condition } : {}),
@@ -1226,10 +1529,12 @@ export function createHubServer(deps: HubServerDeps) {
     serveStatic(config.webDistDir, pathname, res);
   });
 
-  // Harden Node HTTP timeouts against Slowloris / slow-body attacks
-  server.headersTimeout = 10_000;
-  server.requestTimeout = 15_000;
-  server.keepAliveTimeout = 30_000;
+  // Proxy-safe HTTP timeouts (see HUB_HTTP_TIMEOUTS): ordered
+  // keepAlive < headers < request so pooled Cloudflare/Fly origin
+  // connections are never reaped mid-reuse or mid-response.
+  server.keepAliveTimeout = HUB_HTTP_TIMEOUTS.keepAliveTimeoutMs;
+  server.headersTimeout = HUB_HTTP_TIMEOUTS.headersTimeoutMs;
+  server.requestTimeout = HUB_HTTP_TIMEOUTS.requestTimeoutMs;
 
   // Hard cap inbound WS frames to 4 KB (client only sends small ping/subscribe JSON)
   const wss = new WebSocketServer({
@@ -1263,12 +1568,6 @@ export function createHubServer(deps: HubServerDeps) {
     }
 
     const ip = clientIp(req);
-    const upgradeRate = wsUpgradeLimiter.consume(`ws:${ip}`);
-    if (!upgradeRate.allowed) {
-      socket.write(`HTTP/1.1 429 Too Many Requests\r\nRetry-After: ${upgradeRate.retryAfterSec}\r\n\r\n`);
-      socket.destroy();
-      return;
-    }
 
     // Validate WebSocket Origin against ALLOWED_ORIGINS (blocks cross-site leeching / CSWSH)
     const originHeader = typeof req.headers.origin === "string" ? req.headers.origin : "";
@@ -1284,6 +1583,17 @@ export function createHubServer(deps: HubServerDeps) {
     const identity = ticketRec
       ? { userId: ticketRec.userId, via: ticketRec.via }
       : resolveIdentity(req, reqUrl);
+
+    // Upgrade cap per user when authenticated (shared NAT / Cloudflare edge
+    // IPs must not lock out each other's reconnects), per IP when anonymous.
+    const upgradeRate = wsUpgradeLimiter.consume(
+      identity ? `ws:user:${identity.userId}` : `ws:${ip}`,
+    );
+    if (!upgradeRate.allowed) {
+      socket.write(`HTTP/1.1 429 Too Many Requests\r\nRetry-After: ${upgradeRate.retryAfterSec}\r\n\r\n`);
+      socket.destroy();
+      return;
+    }
 
     const isAnonymous = !identity;
     if (isAnonymous) {
@@ -1415,12 +1725,24 @@ export function createHubServer(deps: HubServerDeps) {
           return;
         }
         try {
-          const msg = JSON.parse(String(raw)) as { type?: string; symbols?: string[] };
+          const msg = JSON.parse(String(raw)) as {
+            type?: string;
+            symbols?: string[] | null;
+            candles?: string[] | null;
+          };
           if (msg.type === "subscribe") {
-            const capped = Array.isArray(msg.symbols)
-              ? msg.symbols.filter((s): s is string => typeof s === "string").slice(0, 50)
-              : null;
-            bus.setInterest(client, capped);
+            if ("symbols" in msg) {
+              const capped = Array.isArray(msg.symbols)
+                ? msg.symbols.filter((s): s is string => typeof s === "string").slice(0, 50)
+                : null;
+              bus.setInterest(client, capped);
+            }
+            if ("candles" in msg) {
+              const cappedCandles = Array.isArray(msg.candles)
+                ? msg.candles.filter((c): c is string => typeof c === "string").slice(0, 32)
+                : null;
+              bus.setCandleInterest(client, cappedCandles);
+            }
           } else if (msg.type === "ping") {
             const pong = JSON.stringify({ type: "pong", ts: Date.now() });
             ws.send(pong);
@@ -1495,8 +1817,12 @@ function sendAuthError(res: http.ServerResponse, err: unknown): void {
 }
 
 function sendJson(res: http.ServerResponse, status: number, body: unknown): void {
-  res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
-  res.end(JSON.stringify(body));
+  const serialized = JSON.stringify(body);
+  res.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Content-Length": String(Buffer.byteLength(serialized, "utf8")),
+  });
+  res.end(serialized);
 }
 
 async function readBodyJson<T>(req: http.IncomingMessage, maxBytes = 64_000): Promise<T | null> {
@@ -1518,8 +1844,12 @@ async function readBodyJson<T>(req: http.IncomingMessage, maxBytes = 64_000): Pr
 
 function serveStatic(distDir: string, reqPath: string, res: http.ServerResponse): void {
   if (!fs.existsSync(distDir)) {
-    res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
-    res.end("Kandl Hub is running. Build apps/web or run Vite dev server on :5173.");
+    const text = "Kandl Hub is running. Build apps/web or run Vite dev server on :5173.";
+    res.writeHead(200, {
+      "Content-Type": "text/plain; charset=utf-8",
+      "Content-Length": String(Buffer.byteLength(text, "utf8")),
+    });
+    res.end(text);
     return;
   }
   const resolvedDist = path.resolve(distDir);
@@ -1533,6 +1863,18 @@ function serveStatic(distDir: string, reqPath: string, res: http.ServerResponse)
     filePath = path.join(resolvedDist, "index.html");
   }
   const ext = path.extname(filePath);
-  res.writeHead(200, { "Content-Type": MIME_TYPES[ext] || "application/octet-stream" });
+  // Content-Length from stat (never chunked) — same proxy-framing
+  // reason as sendJsonTracked; a lost final chunk otherwise reads
+  // as a truncated page/asset through Cloudflare -> Fly.
+  let size: number | null = null;
+  try {
+    size = fs.statSync(filePath).size;
+  } catch {
+    size = null;
+  }
+  res.writeHead(200, {
+    "Content-Type": MIME_TYPES[ext] || "application/octet-stream",
+    ...(size != null ? { "Content-Length": String(size) } : {}),
+  });
   fs.createReadStream(filePath).pipe(res);
 }

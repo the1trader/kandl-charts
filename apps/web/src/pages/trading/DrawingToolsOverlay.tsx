@@ -1,10 +1,17 @@
 import {
+  AlignCenter,
+  AlignCenterVertical,
+  AlignEndVertical,
+  AlignLeft,
+  AlignRight,
+  AlignStartVertical,
   BellPlus,
   Bookmark,
   ChevronDown,
   ChevronsDown,
   ChevronsUp,
   Copy,
+  Eye,
   EyeOff,
   GripVertical,
   Lock,
@@ -20,11 +27,29 @@ import {
 import { useEffect, useState } from "react";
 import { useDragOffset } from "../../hooks/useDragOffset.ts";
 import { FIB_EXT_LEVELS, FIB_LEVELS } from "../../lib/chart-plugins/drawing-tools/resolve.ts";
+import {
+  TF_CLASSES,
+  datetimeLocalToEpoch,
+  epochToDatetimeLocal,
+  visibilityClassesOf,
+  type TfClass,
+} from "../../lib/chart-plugins/drawing-tools/drawing-visibility.ts";
+import {
+  calcPosition,
+  formatLots,
+  formatMoney,
+  positionCalcInput,
+  resolvePosStatsMode,
+  type PosStatsMode,
+} from "../../lib/chart-plugins/drawing-tools/position-calc.ts";
+import { resolveTextAlign } from "../../lib/chart-plugins/drawing-tools/text-align.ts";
 import { cn } from "../../lib/utils.ts";
 import {
   DRAWING_WIDTHS,
   type DrawingLine,
   type DrawingLineStyle,
+  type DrawingTextAlignH,
+  type DrawingTextAlignV,
 } from "./constants.ts";
 import {
   DRAWING_STYLES_EVENT,
@@ -371,6 +396,44 @@ export function DrawingFloatingToolbar({
         </button>
       )}
 
+      {/* Position stats visibility: always → hover/select → select only */}
+      {!isMulti && drawing.type === "position" && (
+        <button
+          type="button"
+          title={`Stats: ${
+            resolvePosStatsMode(drawing) === "always"
+              ? "always visible"
+              : resolvePosStatsMode(drawing) === "hover"
+                ? "on hover / select"
+                : "on select only"
+          } (click to change)`}
+          onClick={() => {
+            const order: PosStatsMode[] = ["always", "hover", "select"];
+            const next = order[(order.indexOf(resolvePosStatsMode(drawing)) + 1) % order.length]!;
+            patch({ posStatsMode: next, alwaysShowStats: next === "always" });
+          }}
+          className={cn(
+            "flex h-7 items-center gap-1 rounded px-1.5 text-[10px] font-medium hover:bg-secondary",
+            resolvePosStatsMode(drawing) === "always"
+              ? "text-muted-foreground hover:text-foreground"
+              : "bg-primary/15 text-primary",
+          )}
+        >
+          {resolvePosStatsMode(drawing) === "select" ? (
+            <EyeOff className="h-3.5 w-3.5" />
+          ) : (
+            <Eye className="h-3.5 w-3.5" />
+          )}
+          <span>
+            {resolvePosStatsMode(drawing) === "always"
+              ? "Always"
+              : resolvePosStatsMode(drawing) === "hover"
+                ? "Hover"
+                : "Select"}
+          </span>
+        </button>
+      )}
+
       {/* Add alert */}
       {canAlert && (
         <button
@@ -463,6 +526,10 @@ export interface DrawingSettingsProps {
   drawing: DrawingLine;
   /** Current chart timeframe — stamped as createdTf when scoping visibility. */
   currentTf: string;
+  /** Live account equity — prefills the position calculator account size. */
+  accountEquity?: number;
+  /** Symbol contract size (units per 1.0 lot) for the position calculator. */
+  symbolContractSize?: number;
   onUpdate: (d: DrawingLine) => void;
   onRemove: () => void;
   onClose: () => void;
@@ -491,10 +558,12 @@ function DialogRow({ label, children }: { label: string; children: React.ReactNo
 function NumRow({
   label,
   value,
+  suffix,
   onChange,
 }: {
   label: string;
   value: number | undefined;
+  suffix?: string;
   onChange: (v: number) => void;
 }) {
   return (
@@ -509,6 +578,96 @@ function NumRow({
         }}
         className="h-7 w-36 rounded-md border border-border bg-background/80 px-2.5 text-right font-mono text-xs text-foreground focus:border-primary focus:outline-none"
       />
+      {suffix && <span className="text-[11px] text-muted-foreground">{suffix}</span>}
+    </DialogRow>
+  );
+}
+
+function OpacityRow({
+  label,
+  valuePct,
+  onChange,
+}: {
+  label: string;
+  valuePct: number;
+  onChange: (pct: number) => void;
+}) {
+  return (
+    <DialogRow label={label}>
+      <input
+        type="range"
+        min={0}
+        max={100}
+        value={Math.round(valuePct)}
+        onChange={(e) => onChange(Number(e.target.value))}
+        className="h-1.5 flex-1 cursor-pointer accent-primary"
+        aria-label={label}
+      />
+      <span className="w-9 text-right font-mono text-[11px] text-muted-foreground">
+        {Math.round(valuePct)}%
+      </span>
+    </DialogRow>
+  );
+}
+
+function TimeRow({
+  label,
+  epochSec,
+  onChange,
+}: {
+  label: string;
+  epochSec: number | undefined;
+  onChange: (epochSec: number) => void;
+}) {
+  if (epochSec == null) return null;
+  return (
+    <DialogRow label={label}>
+      <input
+        type="datetime-local"
+        value={epochToDatetimeLocal(epochSec)}
+        onChange={(e) => {
+          const v = datetimeLocalToEpoch(e.target.value);
+          if (v != null) onChange(v);
+        }}
+        className="h-7 w-full rounded-md border border-border bg-background/80 px-2 font-mono text-xs text-foreground focus:border-primary focus:outline-none"
+      />
+    </DialogRow>
+  );
+}
+
+function AlignSegmented<T extends string>({
+  label,
+  value,
+  options,
+  onChange,
+}: {
+  label: string;
+  value: T;
+  options: Array<{ value: T; title: string; icon: LucideIcon }>;
+  onChange: (v: T) => void;
+}) {
+  return (
+    <DialogRow label={label}>
+      <div className="inline-flex overflow-hidden rounded-md border border-border" role="group" aria-label={label}>
+        {options.map(({ value: v, title, icon: Icon }) => (
+          <button
+            key={v}
+            type="button"
+            title={title}
+            aria-label={title}
+            aria-pressed={value === v}
+            onClick={() => onChange(v)}
+            className={cn(
+              "flex h-7 w-8 items-center justify-center border-l border-border first:border-l-0",
+              value === v
+                ? "bg-primary/20 text-primary"
+                : "text-muted-foreground hover:bg-secondary hover:text-foreground",
+            )}
+          >
+            <Icon className="h-3.5 w-3.5" />
+          </button>
+        ))}
+      </div>
     </DialogRow>
   );
 }
@@ -520,6 +679,8 @@ export function DrawingSettingsDialog(props: DrawingSettingsProps) {
 function DrawingSettingsDialogInner({
   drawing,
   currentTf,
+  accountEquity = 0,
+  symbolContractSize = 0,
   onUpdate,
   onClose,
 }: DrawingSettingsProps) {
@@ -653,6 +814,88 @@ function DrawingSettingsDialogInner({
                   className="min-w-0 flex-1"
                 />
               </DialogRow>
+
+              <OpacityRow
+                label="Line opacity"
+                valuePct={drawing.opacity ?? 100}
+                onChange={(opacity) => patch({ opacity })}
+              />
+
+              {isPos && (
+                <>
+                  <div className="pt-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/70">
+                    Position
+                  </div>
+                  <DialogRow label="Profit / Loss">
+                    <TvColorBox
+                      title="Profit zone color"
+                      value={drawing.profitColor ?? "#089981"}
+                      fallback="#089981"
+                      onChange={(profitColor) => patch({ profitColor })}
+                    />
+                    <TvColorBox
+                      title="Loss zone color"
+                      value={drawing.lossColor ?? "#f23645"}
+                      fallback="#f23645"
+                      onChange={(lossColor) => patch({ lossColor })}
+                    />
+                    <TvColorBox
+                      title="Entry line color"
+                      value={drawing.posEntryColor ?? "#d1d4dc"}
+                      fallback="#d1d4dc"
+                      onChange={(posEntryColor) => patch({ posEntryColor })}
+                    />
+                    <span className="text-[11px] text-muted-foreground">profit · loss · entry</span>
+                  </DialogRow>
+                  <OpacityRow
+                    label="Zone fill"
+                    valuePct={(drawing.fillOpacity ?? 0.07) * 100}
+                    onChange={(pct) => patch({ fillOpacity: pct / 100 })}
+                  />
+                  <TvCheckbox
+                    label="Compact stats mode"
+                    checked={Boolean(drawing.compactStats)}
+                    onChange={(compactStats) => patch({ compactStats })}
+                  />
+                  <DialogRow label="Stats">
+                    <TvSelect
+                      value={resolvePosStatsMode(drawing)}
+                      options={[
+                        { value: "always", label: "Always visible" },
+                        { value: "hover", label: "On hover / select" },
+                        { value: "select", label: "On select only" },
+                      ]}
+                      onChange={(v) =>
+                        patch({
+                          posStatsMode: v as PosStatsMode,
+                          alwaysShowStats: v === "always",
+                        })
+                      }
+                      className="w-full"
+                    />
+                  </DialogRow>
+                  <div className="flex items-center gap-4 py-1.5">
+                    <span className="text-[12.5px] text-foreground">Show</span>
+                    {(
+                      [
+                        ["posShowPrice", "Price"],
+                        ["posShowPct", "%"],
+                        ["posShowMoney", "$"],
+                      ] as const
+                    ).map(([key, label]) => (
+                      <label key={key} className="flex cursor-pointer items-center gap-1.5 text-xs">
+                        <input
+                          type="checkbox"
+                          checked={drawing[key] !== false}
+                          onChange={(e) => patch({ [key]: e.target.checked })}
+                          className="accent-primary"
+                        />
+                        {label}
+                      </label>
+                    ))}
+                  </div>
+                </>
+              )}
 
               {(isTrend || drawing.type === "arrow") && (
                 <DialogRow label="Ends">
@@ -825,6 +1068,60 @@ function DrawingSettingsDialogInner({
                   I
                 </button>
               </div>
+              <AlignSegmented<DrawingTextAlignH>
+                label="Horizontal align"
+                value={resolveTextAlign(drawing).h}
+                options={[
+                  { value: "left", title: "Left", icon: AlignLeft },
+                  { value: "center", title: "Center", icon: AlignCenter },
+                  { value: "right", title: "Right", icon: AlignRight },
+                ]}
+                onChange={(textAlignH) => patch({ textAlignH })}
+              />
+              <AlignSegmented<DrawingTextAlignV>
+                label="Vertical align"
+                value={resolveTextAlign(drawing).v}
+                options={[
+                  { value: "top", title: "Top", icon: AlignStartVertical },
+                  { value: "middle", title: "Middle", icon: AlignCenterVertical },
+                  { value: "bottom", title: "Bottom", icon: AlignEndVertical },
+                ]}
+                onChange={(textAlignV) => patch({ textAlignV })}
+              />
+              <div className="flex items-center gap-5">
+                <label className="flex cursor-pointer items-center gap-2 text-xs">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(drawing.textBg)}
+                    onChange={(e) => patch({ textBg: e.target.checked })}
+                    className="accent-primary"
+                  />
+                  Background
+                  <TvColorBox
+                    title="Text background color"
+                    value={drawing.textBgColor ?? "#1e222d"}
+                    fallback="#1e222d"
+                    disabled={!drawing.textBg}
+                    onChange={(textBgColor) => patch({ textBgColor, textBg: true })}
+                  />
+                </label>
+                <label className="flex cursor-pointer items-center gap-2 text-xs">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(drawing.textBorder)}
+                    onChange={(e) => patch({ textBorder: e.target.checked })}
+                    className="accent-primary"
+                  />
+                  Border
+                  <TvColorBox
+                    title="Text border color"
+                    value={drawing.textBorderColor ?? drawing.color}
+                    fallback={drawing.color}
+                    disabled={!drawing.textBorder}
+                    onChange={(textBorderColor) => patch({ textBorderColor, textBorder: true })}
+                  />
+                </label>
+              </div>
               <textarea
                 value={drawing.text ?? ""}
                 onChange={(e) => patch({ text: e.target.value })}
@@ -842,11 +1139,23 @@ function DrawingSettingsDialogInner({
                 value={drawing.price}
                 onChange={(price) => patch({ price })}
               />
+              <TimeRow
+                label={isPos ? "Start time" : "#1 (Time)"}
+                epochSec={drawing.time}
+                onChange={(time) => patch({ time })}
+              />
               {drawing.price2 != null && !isPos && (
                 <NumRow
                   label="#2 (Price)"
                   value={drawing.price2}
                   onChange={(price2) => patch({ price2 })}
+                />
+              )}
+              {!isPos && (
+                <TimeRow
+                  label="#2 (Time)"
+                  epochSec={drawing.time2}
+                  onChange={(time2) => patch({ time2 })}
                 />
               )}
               {isPos && (
@@ -861,34 +1170,142 @@ function DrawingSettingsDialogInner({
                     value={drawing.targetPrice}
                     onChange={(targetPrice) => patch({ targetPrice })}
                   />
-                  <NumRow
-                    label="Risk %"
-                    value={drawing.riskPct ?? 1}
-                    onChange={(riskPct) => patch({ riskPct })}
+                  <TimeRow
+                    label="End time"
+                    epochSec={drawing.time2}
+                    onChange={(time2) => patch({ time2 })}
                   />
+                  <div className="pt-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/70">
+                    Position calculator
+                  </div>
+                  <NumRow
+                    label="Account size"
+                    value={drawing.accountSize ?? (accountEquity > 0 ? Math.round(accountEquity) : undefined)}
+                    suffix="$"
+                    onChange={(accountSize) => patch({ accountSize })}
+                  />
+                  <DialogRow label="Risk">
+                    <input
+                      type="number"
+                      step="any"
+                      value={
+                        drawing.riskMode === "amount"
+                          ? (drawing.riskAmount ?? "")
+                          : (drawing.riskPct ?? 1)
+                      }
+                      onChange={(e) => {
+                        const v = Number.parseFloat(e.target.value);
+                        if (!Number.isFinite(v)) return;
+                        patch(
+                          drawing.riskMode === "amount" ? { riskAmount: v } : { riskPct: v },
+                        );
+                      }}
+                      className="h-7 w-28 rounded-md border border-border bg-background/80 px-2.5 text-right font-mono text-xs text-foreground focus:border-primary focus:outline-none"
+                    />
+                    <TvSelect
+                      value={drawing.riskMode === "amount" ? "amount" : "pct"}
+                      options={[
+                        { value: "pct", label: "% of account" },
+                        { value: "amount", label: "$ amount" },
+                      ]}
+                      onChange={(v) => patch({ riskMode: v })}
+                      className="min-w-0 flex-1"
+                    />
+                  </DialogRow>
+                  <NumRow
+                    label="Contract size"
+                    value={drawing.contractSize ?? (symbolContractSize > 0 ? symbolContractSize : 1)}
+                    suffix="units / lot"
+                    onChange={(contractSize) => patch({ contractSize })}
+                  />
+                  <NumRow
+                    label="Leverage"
+                    value={drawing.leverage ?? 0}
+                    suffix="0 = off"
+                    onChange={(leverage) => patch({ leverage })}
+                  />
+                  <NumRow
+                    label="Qty precision"
+                    value={drawing.qtyPrecision ?? 2}
+                    suffix="decimals"
+                    onChange={(qtyPrecision) =>
+                      patch({ qtyPrecision: Math.min(8, Math.max(0, Math.round(qtyPrecision))) })
+                    }
+                  />
+                  {(() => {
+                    const input = positionCalcInput(drawing, {
+                      accountEquity,
+                      contractSize: symbolContractSize,
+                    });
+                    if (!input) return null;
+                    const calc = calcPosition(input);
+                    if (!calc.hasMoney) {
+                      return (
+                        <p className="py-1.5 text-[11px] text-muted-foreground">
+                          Set account size to see quantity and $ risk.
+                        </p>
+                      );
+                    }
+                    return (
+                      <p className="py-1.5 font-mono text-[11px] text-muted-foreground">
+                        {formatLots(calc, drawing.qtyPrecision ?? 2)} {calc.qtyUnit} · TP{" "}
+                        {formatMoney(calc.tpPnl)} · SL {formatMoney(calc.slPnl)} · RR{" "}
+                        {calc.rr.toFixed(2)}
+                        {calc.leverageCapped ? " · leverage-capped" : ""}
+                      </p>
+                    );
+                  })()}
                 </>
               )}
             </>
           )}
 
           {tab === "visibility" && (
-            <DialogRow label="Timeframes">
-              <TvSelect
-                value={drawing.visibility === "tf" ? "tf" : "all"}
-                options={[
-                  { value: "all", label: "All timeframes" },
-                  { value: "tf", label: `Only ${drawing.createdTf ?? currentTf}` },
-                ]}
-                onChange={(v) =>
-                  patch(
-                    v === "tf"
-                      ? { visibility: "tf", createdTf: drawing.createdTf ?? currentTf }
-                      : { visibility: "all" },
-                  )
-                }
-                className="w-full"
-              />
-            </DialogRow>
+            <div className="space-y-1">
+              <p className="pb-1 text-[11px] text-muted-foreground">
+                Show this drawing on these timeframes:
+              </p>
+              {TF_CLASSES.map(({ id, label }) => {
+                const classes = visibilityClassesOf(drawing, currentTf);
+                const checked = classes.includes(id);
+                return (
+                  <TvCheckbox
+                    key={id}
+                    label={label}
+                    checked={checked}
+                    onChange={(on) => {
+                      const next: TfClass[] = on
+                        ? [...classes, id]
+                        : classes.filter((c) => c !== id);
+                      patch({ visibilityClasses: next, visibility: "all" });
+                    }}
+                  />
+                );
+              })}
+              <div className="flex gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() =>
+                    patch({
+                      visibilityClasses: TF_CLASSES.map((c) => c.id),
+                      visibility: "all",
+                    })
+                  }
+                  className="h-7 rounded-md border border-border px-3 text-xs hover:bg-secondary"
+                >
+                  All timeframes
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    patch({ visibility: "tf", visibilityClasses: undefined, createdTf: currentTf })
+                  }
+                  className="h-7 rounded-md border border-border px-3 text-xs hover:bg-secondary"
+                >
+                  Only {currentTf}
+                </button>
+              </div>
+            </div>
           )}
         </div>
 

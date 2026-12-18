@@ -1,5 +1,6 @@
 import { getAdapter, hasAdapter, onAdapterChange } from "../adapter/registry.ts";
 import type { ConnectionState, MarketEvent, TradingEvent, Unsubscribe } from "../adapter/types.ts";
+import { preferredBaseSourceFor } from "./candleCache.ts";
 import { publish, subscribeChannel, type ChannelHandler } from "./demo/bus.ts";
 
 /**
@@ -187,6 +188,48 @@ class AdapterWsClient {
   setSymbolInterest(symbols: string[]): void {
     if (!hasAdapter()) return;
     getAdapter().marketData.setSymbolInterest?.(symbols);
+  }
+
+  private candleTopicCounts = new Map<string, number>();
+
+  setCandleInterest(topics: string[]): void {
+    if (!hasAdapter()) return;
+    getAdapter().marketData.setCandleInterest?.(topics);
+  }
+
+  /**
+   * Ref-counted registration of an active chart pane's `(symbol, timeframe)`.
+   * Automatically includes the canonical base timeframe for derived intervals
+   * (e.g. `XAUUSD:1h` when viewing `XAUUSD:2h`) so client-side resampling stays
+   * live while muting unused timeframes across all other symbols.
+   */
+  retainCandleTopic(symbol: string, timeframe: string): () => void {
+    const sym = symbol.trim().toUpperCase();
+    const tf = timeframe.trim();
+    if (!sym || !tf) return () => {};
+
+    const keys = [`${sym}:${tf}`];
+    const baseTf = preferredBaseSourceFor(tf);
+    if (baseTf && baseTf !== tf) {
+      keys.push(`${sym}:${baseTf}`);
+    }
+
+    for (const k of keys) {
+      this.candleTopicCounts.set(k, (this.candleTopicCounts.get(k) ?? 0) + 1);
+    }
+    this.setCandleInterest([...this.candleTopicCounts.keys()]);
+
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      for (const k of keys) {
+        const next = (this.candleTopicCounts.get(k) ?? 0) - 1;
+        if (next <= 0) this.candleTopicCounts.delete(k);
+        else this.candleTopicCounts.set(k, next);
+      }
+      this.setCandleInterest([...this.candleTopicCounts.keys()]);
+    };
   }
 
   onStateChange(cb: (s: ConnectionState) => void): () => void {

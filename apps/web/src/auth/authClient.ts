@@ -55,6 +55,8 @@ export interface RegisterResult {
 export interface OkResult {
   ok?: boolean;
   user?: AuthUser;
+  /** Verify-email only: link was already redeemed and email is confirmed. */
+  alreadyVerified?: boolean;
   emailVerificationRequired?: boolean;
   mailerConfigured?: boolean;
   [key: string]: unknown;
@@ -64,8 +66,38 @@ export interface MeResponse {
   user: AuthUser | null;
   identity: string;
   via: "access-token" | "session" | "loopback" | "open-access";
+  isAdmin?: boolean;
   expiresAt?: number;
   emailVerificationRequired?: boolean;
+}
+
+export interface CreatedInvite {
+  id: string;
+  code: string;
+  link: string;
+  email: string | null;
+  note: string;
+  expiresAt: number;
+}
+
+export interface InviteMetadata {
+  id: string;
+  email: string | null;
+  note: string;
+  createdBy: string;
+  createdAt: number;
+  expiresAt: number;
+  usedAt: number | null;
+  usedBy: string | null;
+  revokedAt: number | null;
+  status: "active" | "used" | "revoked" | "expired";
+}
+
+export interface AllowlistEntry {
+  email: string;
+  note: string;
+  addedBy: string;
+  createdAt: number;
 }
 
 export const HUB_UNAVAILABLE_MESSAGE =
@@ -174,6 +206,7 @@ export const authClient = {
     password: string;
     username?: string;
     name?: string;
+    inviteCode?: string;
   }): Promise<RegisterResult> {
     return authFetch<RegisterResult>("/api/auth/register", jsonPost(input));
   },
@@ -228,6 +261,51 @@ export const authClient = {
     const bearer = token || getStoredAccessToken();
     return authFetch<MeResponse>("/api/auth/me", {
       headers: bearer ? { Authorization: `Bearer ${bearer}` } : {},
+    });
+  },
+
+  // ── Admin invites (session must be an ADMIN_USERS account) ──
+
+  createInvite(
+    token: string,
+    input: { email?: string; note?: string; expiresDays?: number },
+  ): Promise<CreatedInvite> {
+    return authFetch<CreatedInvite>("/api/admin/invites", jsonPost(input, token));
+  },
+
+  listInvites(token: string): Promise<{ invites: InviteMetadata[] }> {
+    return authFetch<{ invites: InviteMetadata[] }>("/api/admin/invites", {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+  },
+
+  revokeInvite(token: string, id: string): Promise<OkResult> {
+    return authFetch<OkResult>(`/api/admin/invites/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${token}` },
+    });
+  },
+
+  addAllowlist(
+    token: string,
+    input: { email: string; note?: string },
+  ): Promise<{ ok: boolean; entry: AllowlistEntry }> {
+    return authFetch<{ ok: boolean; entry: AllowlistEntry }>(
+      "/api/admin/allowlist",
+      jsonPost(input, token),
+    );
+  },
+
+  listAllowlist(token: string): Promise<{ allowlist: AllowlistEntry[] }> {
+    return authFetch<{ allowlist: AllowlistEntry[] }>("/api/admin/allowlist", {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+  },
+
+  removeAllowlist(token: string, email: string): Promise<OkResult> {
+    return authFetch<OkResult>(`/api/admin/allowlist/${encodeURIComponent(email)}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${token}` },
     });
   },
 
