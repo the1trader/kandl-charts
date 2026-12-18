@@ -55,9 +55,11 @@ import { cn } from "../../lib/utils.ts";
 import { useAuthGate } from "../../auth/index.ts";
 import { getAuthState } from "../../auth/authStore.ts";
 import { api } from "../../services/api.ts";
+import { saveCachedCandles } from "../../services/candleCache.ts";
 import { queryKeys } from "../../services/queries.ts";
 import type { Candle, Order, Position, Symbol } from "../../services/schemas.ts";
 import { toast } from "../../services/toast.ts";
+import { wsClient } from "../../services/ws.ts";
 import {
   CHART_COLORS,
   type DrawingLine,
@@ -200,7 +202,7 @@ function fetchOlderRange(
   timeframe: string,
   toMs: number,
   state: LoadMoreState,
-  onLoaded: (bars: Candle[]) => void,
+  onLoaded: (bars: Candle[], loadedTimeframe: string) => void,
 ): void {
   const windowMs = LOAD_MORE_WINDOW * timeframeMs(timeframe);
   api
@@ -220,7 +222,9 @@ function fetchOlderRange(
         }
       } else {
         state.emptyWindows = 0;
-        onLoaded(bars as Candle[]);
+        const typed = bars as Candle[];
+        saveCachedCandles(symbol, timeframe, typed, 0);
+        onLoaded(typed, timeframe);
       }
     })
     .catch(() => {
@@ -240,7 +244,7 @@ function makeHistoryLoader(
   timeframeRef: { current: string },
   seriesRef: { current: ISeriesApi<"Candlestick"> | null },
   stateRef: { current: LoadMoreState },
-  onLoaded: (bars: Candle[]) => void,
+  onLoaded: (bars: Candle[], loadedTimeframe: string) => void,
 ): (range: LogicalRange | null) => void {
   return (range) => {
     const series = seriesRef.current;
@@ -1455,7 +1459,10 @@ export function ChartPanel({
   // ── Refs for smooth real-time streaming ────────────────
   const lastCandleRef = useRef<CandlestickData<Time> | null>(null);
   const lastLoadKeyRef = useRef<string>("");
-  const latestLiveCandleRef = useRef<typeof liveCandle | undefined>(undefined);
+  const latestLiveCandleRef = useRef<{
+    key: string;
+    candle: typeof liveCandle | undefined;
+  }>({ key: "", candle: undefined });
   // Authoritative server candle timestamp, normalised to unix MILLISECONDS —
   // used to ignore ticks that pre-date the latest server CandleUpdate.
   const liveCandleTsRef = useRef<number>(0);
@@ -2604,9 +2611,9 @@ export function ChartPanel({
       timeframeRef,
       candleSeriesRef,
       loadMoreRef,
-      (bars) => {
-        if (historyLoadCancelled) return;
-        const view = `${selectedSymbol}:${timeframeRef.current}`;
+      (bars, loadedTimeframe) => {
+        if (historyLoadCancelled || loadedTimeframe !== timeframeRef.current) return;
+        const view = `${selectedSymbol}:${loadedTimeframe}`;
         setHistoricalExtra((prev) =>
           prev.view === view
             ? { view, bars: [...bars, ...prev.bars] }
@@ -2925,6 +2932,11 @@ export function ChartPanel({
     );
   }, [timeframe]);
 
+  // Narrow live WS candle stream strictly to active chart pane(s) (+ base TF).
+  useEffect(() => {
+    return wsClient.retainCandleTopic(selectedSymbol, timeframe);
+  }, [selectedSymbol, timeframe]);
+
   // Bundle the refs/config the real-time helpers need. Reads colors & prefs from
   // refs so toggling preferences never changes `makeRtCtx` identity or triggers
   // a full `series.setData()` replay.
@@ -2956,10 +2968,14 @@ export function ChartPanel({
     [timeframe, sessionAlignment, selectedSymbol, queryClient, syncAltLiveBar],
   );
 
-  // Keep latest live candle in a ref (avoids stale closure in setData effect)
+  // Keep latest live candle tagged with its symbol:timeframe key (avoids stale
+  // closure AND prevents replaying a previous timeframe's live bar on TF switch).
   useEffect(() => {
-    latestLiveCandleRef.current = liveCandle;
-  }, [liveCandle]);
+    latestLiveCandleRef.current = {
+      key: `${selectedSymbol}:${timeframe}`,
+      candle: liveCandle,
+    };
+  }, [liveCandle, selectedSymbol, timeframe]);
 
   // Update candle data from server (historical fetch / periodic sync / style change)
   useEffect(() => {
@@ -3011,7 +3027,8 @@ export function ChartPanel({
 
     setLegend(legendFromSeries(rawChartData, volumeData));
 
-    const buffered = latestLiveCandleRef.current;
+    const buffered =
+      latestLiveCandleRef.current.key === loadKey ? latestLiveCandleRef.current.candle : undefined;
     const lastHistBarSec = (rawChartData[rawChartData.length - 1]?.time as number) ?? 0;
     if (!isNewChart) {
       // Periodic refetch / prepend / style update — preserve viewport, re-apply live bar.
@@ -3038,8 +3055,11 @@ export function ChartPanel({
   useEffect(() => {
     const series = candleSeriesRef.current;
     if (!series || !liveCandle || !lastCandleRef.current) return;
+    // Never paint a live candle for a new symbol/timeframe onto the previous
+    // series while the new timeframe's candles are still loading.
+    if (lastLoadKeyRef.current !== `${selectedSymbol}:${timeframe}`) return;
     applyServerCandle(liveCandle, makeRtCtx(series));
-  }, [liveCandle, makeRtCtx]);
+  }, [liveCandle, makeRtCtx, selectedSymbol, timeframe]);
 
   // Secondary: tick-based smoothing between server CandleUpdate pulses.
   // Server CandleUpdate is authoritative — when it arrives next it will
@@ -3047,8 +3067,11 @@ export function ChartPanel({
   useEffect(() => {
     const series = candleSeriesRef.current;
     if (!series || !tick) return;
+    // Never paint ticks for a new symbol/timeframe onto the previous series
+    // before setData() has loaded the active view's candles.
+    if (lastLoadKeyRef.current !== `${selectedSymbol}:${timeframe}`) return;
     applyTick(tick, makeRtCtx(series));
-  }, [tick, makeRtCtx]);
+  }, [tick, makeRtCtx, selectedSymbol, timeframe]);
 
   // ── Line-cross price alerts (client-side, in-session) ──────────
   // Fire a toast + beep when the live mid price crosses an alert-enabled

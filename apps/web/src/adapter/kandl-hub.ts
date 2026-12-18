@@ -525,6 +525,37 @@ export function createKandlHubAdapter(): OpenChartsAdapter {
   let queuedRetryAfterSec: number | null = null;
   let openGeneration = 0;
   let symbolInterest: string[] | null = null;
+  let candleInterest: string[] | null = null;
+  let subscribeTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastSentSubscribeJson = "";
+
+  const flushSubscriptionNow = () => {
+    if (subscribeTimer) {
+      clearTimeout(subscribeTimer);
+      subscribeTimer = null;
+    }
+    if (!socket || socket.readyState !== WebSocket.OPEN) return;
+    if (symbolInterest === null && candleInterest === null) return;
+    const payload: Record<string, unknown> = { type: "subscribe" };
+    if (symbolInterest !== null) payload.symbols = symbolInterest;
+    if (candleInterest !== null) payload.candles = candleInterest;
+    const raw = JSON.stringify(payload);
+    if (raw === lastSentSubscribeJson) return;
+    lastSentSubscribeJson = raw;
+    try {
+      socket.send(raw);
+    } catch {
+      /* socket closing */
+    }
+  };
+
+  // Micro-debounce subscription updates (120ms) so rapid timeframe clicking
+  // or split-screen layout mounts coalesce into 1 WS frame and never trip the
+  // Hub's 15-msg/10s WebSocket rate limiter.
+  const scheduleSubscription = () => {
+    if (subscribeTimer) return;
+    subscribeTimer = setTimeout(flushSubscriptionNow, 120);
+  };
 
   const setState = (next: ConnectionState) => {
     if (state === next) return;
@@ -610,9 +641,8 @@ export function createKandlHubAdapter(): OpenChartsAdapter {
       queuedRetryAfterSec = null;
       setCapacityQueue(null);
       setState("connected");
-      if (symbolInterest && symbolInterest.length > 0) {
-        ws.send(JSON.stringify({ type: "subscribe", symbols: symbolInterest }));
-      }
+      lastSentSubscribeJson = "";
+      flushSubscriptionNow();
       if (pingTimer) clearInterval(pingTimer);
       pingTimer = setInterval(() => {
         if (ws.readyState === WebSocket.OPEN) {
@@ -812,6 +842,9 @@ export function createKandlHubAdapter(): OpenChartsAdapter {
       openGeneration += 1;
       if (reconnectTimer) clearTimeout(reconnectTimer);
       reconnectTimer = null;
+      if (subscribeTimer) clearTimeout(subscribeTimer);
+      subscribeTimer = null;
+      lastSentSubscribeJson = "";
       if (pingTimer) clearInterval(pingTimer);
       pingTimer = null;
       socket?.close();
@@ -830,9 +863,12 @@ export function createKandlHubAdapter(): OpenChartsAdapter {
 
     setSymbolInterest: (symbols: string[]) => {
       symbolInterest = symbols;
-      if (socket && socket.readyState === WebSocket.OPEN) {
-        socket.send(JSON.stringify({ type: "subscribe", symbols }));
-      }
+      scheduleSubscription();
+    },
+
+    setCandleInterest: (topics: string[]) => {
+      candleInterest = topics;
+      scheduleSubscription();
     },
 
     getHealth: async () => {

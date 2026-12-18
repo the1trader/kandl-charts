@@ -147,12 +147,17 @@ describe("session replay", () => {
   });
 
   it("starts the cursor a short way in so the chart has bars to draw", async () => {
-    const fullDay = toLocalDateString(new Date(Date.now() - 24 * 60 * 60 * 1000));
-    const session = await replay.getSession(fullDay);
+    const yesterday = toLocalDateString(new Date(Date.now() - 24 * 60 * 60 * 1000));
+    const yesterdaySession = await replay.getSession(yesterday);
+    const todaySession = await replay.getSession(today);
+    const [targetDay, session] =
+      yesterdaySession.tickBuffer.length >= todaySession.tickBuffer.length
+        ? [yesterday, yesterdaySession]
+        : [today, todaySession];
     const events: Array<{ action?: string; cursorTimestamp?: number }> = [];
     subscribeChannel("market-data", (e) => events.push(e as never));
 
-    await replay.start(fullDay, 1);
+    await replay.start(targetDay, 1);
     const started = events.find((e) => e.action === "started");
     const first = session.tickBuffer[0]!.t;
     const last = session.tickBuffer[session.tickBuffer.length - 1]!.t;

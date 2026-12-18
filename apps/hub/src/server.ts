@@ -801,6 +801,31 @@ export function createHubServer(deps: HubServerDeps) {
           }
         }
 
+        // Edge / browser caching + O(1) weak ETag so Cloudflare absorbs public
+        // base-TF spikes and unchanged polls return 304 without JSON serialization.
+        const firstBar = candles[0];
+        const lastBar = candles[candles.length - 1];
+        const etag =
+          firstBar && lastBar
+            ? `W/"${sym}:${tf}:${candles.length}:${firstBar.time}:${lastBar.time}:${lastBar.close}:${lastBar.high}:${lastBar.low}:${lastBar.volume}"`
+            : `W/"${sym}:${tf}:0"`;
+        res.setHeader("ETag", etag);
+        res.setHeader("Vary", "Origin, Authorization, Cookie");
+        if (!userId && fromMs == null && toMs == null && parsedTf.isBase) {
+          res.setHeader(
+            "Cache-Control",
+            "public, max-age=5, s-maxage=10, stale-while-revalidate=20",
+          );
+        } else {
+          res.setHeader("Cache-Control", "private, max-age=5, stale-while-revalidate=15");
+        }
+        const ifNoneMatch = req.headers["if-none-match"];
+        if (typeof ifNoneMatch === "string" && ifNoneMatch.split(",").map((s) => s.trim()).includes(etag)) {
+          res.writeHead(304);
+          res.end();
+          return;
+        }
+
         sendJsonTracked(res, 200, candles);
         return;
       }
@@ -1353,12 +1378,24 @@ export function createHubServer(deps: HubServerDeps) {
           return;
         }
         try {
-          const msg = JSON.parse(String(raw)) as { type?: string; symbols?: string[] };
+          const msg = JSON.parse(String(raw)) as {
+            type?: string;
+            symbols?: string[] | null;
+            candles?: string[] | null;
+          };
           if (msg.type === "subscribe") {
-            const capped = Array.isArray(msg.symbols)
-              ? msg.symbols.filter((s): s is string => typeof s === "string").slice(0, 50)
-              : null;
-            bus.setInterest(client, capped);
+            if ("symbols" in msg) {
+              const capped = Array.isArray(msg.symbols)
+                ? msg.symbols.filter((s): s is string => typeof s === "string").slice(0, 50)
+                : null;
+              bus.setInterest(client, capped);
+            }
+            if ("candles" in msg) {
+              const cappedCandles = Array.isArray(msg.candles)
+                ? msg.candles.filter((c): c is string => typeof c === "string").slice(0, 32)
+                : null;
+              bus.setCandleInterest(client, cappedCandles);
+            }
           } else if (msg.type === "ping") {
             const pong = JSON.stringify({ type: "pong", ts: Date.now() });
             ws.send(pong);
