@@ -435,8 +435,18 @@ export class AuthService {
     return this.genericEmailResult();
   }
 
-  /** Confirm an email (sign-up or email-change) from the mailed link token. */
-  async verifyEmail(input: { token?: unknown; ip?: string }): Promise<{ user: PublicUser }> {
+  /**
+   * Confirm an email (sign-up or email-change) from the mailed link token.
+   * A link clicked twice — or pre-fetched by a mail scanner, then clicked
+   * by the human — resolves as alreadyVerified instead of an error when
+   * the account's email is in fact confirmed. Possession of the token is
+   * the credential either way, so this leaks nothing new.
+   */
+  async verifyEmail(
+    input: { token?: unknown; ip?: string },
+  ): Promise<{ user: PublicUser; alreadyVerified?: boolean }> {
+    const prior = this.peekVerifiedToken(input.token);
+    if (prior) return { user: prior, alreadyVerified: true };
     const record = this.redeemToken(input.token, input.ip, ["email_verify", "email_change"]);
     const user = this.store.getUserById(record.userId);
     if (!user) throw invalidTokenError();
@@ -577,7 +587,7 @@ export class AuthService {
     await this.sendAccountMail(`email-change:${newEmail}`, async () => {
       const token = this.issueAuthToken(user.id, "email_change", newEmail, CONFIRM_TOKEN_TTL_MS);
       const result = await this.mailer.send(
-        emailChangeConfirmationEmail(newEmail, `${this.appBaseUrl}/chart?verify=${token}`),
+        emailChangeConfirmationEmail(newEmail, `${this.appBaseUrl}/verify-email?token=${token}`),
       );
       sent = result.sent;
       return result;
@@ -688,7 +698,9 @@ export class AuthService {
       return null;
     }
     const user = this.store.getUserById(session.userId);
-    if (!user) {
+    if (!user || user.emailVerifiedAt == null) {
+      // No session may outlive (or precede) email confirmation: an
+      // unconfirmed account is inert, whatever session rows exist.
       this.store.deleteSession(tokenHash);
       return null;
     }
@@ -743,7 +755,7 @@ export class AuthService {
     return this.sendAccountMail(`verify:${user.email}`, async () => {
       const token = this.issueAuthToken(user.id, "email_verify", user.email, CONFIRM_TOKEN_TTL_MS);
       return this.mailer.send(
-        confirmationEmail(user.email, `${this.appBaseUrl}/chart?verify=${token}`),
+        confirmationEmail(user.email, `${this.appBaseUrl}/verify-email?token=${token}`),
       );
     });
   }
@@ -769,6 +781,23 @@ export class AuthService {
       usedAt: null,
     });
     return token;
+  }
+
+  /**
+   * If this token was already redeemed (or expired) AND the account email
+   * it was mailed to is confirmed, return that user — the confirmation
+   * already happened, the page should say so instead of erroring.
+   */
+  private peekVerifiedToken(rawToken: unknown): PublicUser | null {
+    if (typeof rawToken !== "string" || rawToken.length < 16 || rawToken.length > 256) {
+      return null;
+    }
+    const record = this.store.getAuthToken(hashSessionToken(rawToken));
+    if (!record || record.purpose !== "email_verify") return null;
+    if (record.usedAt == null && record.expiresAt > this.now()) return null;
+    const user = this.store.getUserById(record.userId);
+    if (!user || user.email !== record.email || user.emailVerifiedAt == null) return null;
+    return toPublicUser(user);
   }
 
   /**

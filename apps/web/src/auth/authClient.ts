@@ -44,6 +44,8 @@ export interface RegisterResult {
 export interface OkResult {
   ok?: boolean;
   user?: AuthUser;
+  /** Verify-email only: link was already redeemed and email is confirmed. */
+  alreadyVerified?: boolean;
   emailVerificationRequired?: boolean;
   mailerConfigured?: boolean;
   [key: string]: unknown;
