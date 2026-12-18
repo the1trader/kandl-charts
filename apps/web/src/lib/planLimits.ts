@@ -8,6 +8,9 @@ export interface PlanLimits {
   label: string;
   maxActiveTabs: number;
   alertsPerDay: number;
+  maxActiveAlerts: number;
+  telegramNotificationsPerDay: number;
+  alertCooldownSec: number;
   maxBuiltInIndicators: number | null;
   maxCustomIndicators: number | null;
   maxTotalIndicators: number | null;
@@ -23,6 +26,9 @@ export const PLAN_LIMITS: Record<PlanTier, PlanLimits> = {
     label: "Basic Free",
     maxActiveTabs: 3,
     alertsPerDay: 30,
+    maxActiveAlerts: 10,
+    telegramNotificationsPerDay: 20,
+    alertCooldownSec: 300,
     maxBuiltInIndicators: 2,
     maxCustomIndicators: 1,
     maxTotalIndicators: 3,
@@ -35,6 +41,9 @@ export const PLAN_LIMITS: Record<PlanTier, PlanLimits> = {
     label: "Pro",
     maxActiveTabs: 3,
     alertsPerDay: 100,
+    maxActiveAlerts: 50,
+    telegramNotificationsPerDay: 100,
+    alertCooldownSec: 120,
     maxBuiltInIndicators: 10,
     maxCustomIndicators: 5,
     maxTotalIndicators: 15,
@@ -47,6 +56,9 @@ export const PLAN_LIMITS: Record<PlanTier, PlanLimits> = {
     label: "Premium",
     maxActiveTabs: 3,
     alertsPerDay: 200,
+    maxActiveAlerts: 200,
+    telegramNotificationsPerDay: 500,
+    alertCooldownSec: 60,
     maxBuiltInIndicators: null,
     maxCustomIndicators: null,
     maxTotalIndicators: null,
@@ -60,6 +72,8 @@ export interface PlanState {
   tier: PlanTier;
   limits: PlanLimits;
   alertsToday: number;
+  activeAlerts: number;
+  telegramToday: number;
   activeTabs: number;
   loaded: boolean;
 }
@@ -68,6 +82,8 @@ const DEFAULT_PLAN_STATE: PlanState = {
   tier: "free",
   limits: PLAN_LIMITS.free,
   alertsToday: 0,
+  activeAlerts: 0,
+  telegramToday: 0,
   activeTabs: 1,
   loaded: false,
 };
@@ -88,6 +104,8 @@ export async function refreshPlanState(): Promise<PlanState> {
       tier,
       limits: { ...PLAN_LIMITS[tier], ...(res.limits ?? {}) },
       alertsToday: Number(res.usage?.alertsToday ?? 0),
+      activeAlerts: Number(res.usage?.activeAlerts ?? 0),
+      telegramToday: Number(res.usage?.telegramToday ?? 0),
       activeTabs: Number(res.usage?.activeTabs ?? 1),
       loaded: true,
     };

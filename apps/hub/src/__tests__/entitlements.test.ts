@@ -146,6 +146,9 @@ describe("Tiered plan entitlements", () => {
     expect(PLAN_LIMITS.free).toMatchObject({
       maxActiveTabs: 3,
       alertsPerDay: 30,
+      maxActiveAlerts: 10,
+      telegramNotificationsPerDay: 20,
+      alertCooldownSec: 300,
       maxBuiltInIndicators: 2,
       maxCustomIndicators: 1,
       maxTotalIndicators: 3,
@@ -156,6 +159,9 @@ describe("Tiered plan entitlements", () => {
     expect(PLAN_LIMITS.pro).toMatchObject({
       maxActiveTabs: 3,
       alertsPerDay: 100,
+      maxActiveAlerts: 50,
+      telegramNotificationsPerDay: 100,
+      alertCooldownSec: 120,
       maxLayoutSyncs: 5,
       replayMaxBars: 5000,
       unlimitedDrawings: true,
@@ -163,6 +169,9 @@ describe("Tiered plan entitlements", () => {
     expect(PLAN_LIMITS.premium).toMatchObject({
       maxActiveTabs: 3,
       alertsPerDay: 200,
+      maxActiveAlerts: 200,
+      telegramNotificationsPerDay: 500,
+      alertCooldownSec: 60,
       maxLayoutSyncs: 7,
       replayMaxBars: 10000,
       unlimitedDrawings: true,

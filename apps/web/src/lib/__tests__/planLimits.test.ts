@@ -6,6 +6,14 @@ import {
   readChartTemplatesSyncValue,
 } from "../../services/api/chart-templates.ts";
 
+describe("alert abuse tier limits", () => {
+  it("active alerts 10/50/200, telegram/day 20/100/500, cooldown 300/120/60 (mirrors hub)", () => {
+    expect([PLAN_LIMITS.free.maxActiveAlerts, PLAN_LIMITS.pro.maxActiveAlerts, PLAN_LIMITS.premium.maxActiveAlerts]).toEqual([10, 50, 200]);
+    expect([PLAN_LIMITS.free.telegramNotificationsPerDay, PLAN_LIMITS.pro.telegramNotificationsPerDay, PLAN_LIMITS.premium.telegramNotificationsPerDay]).toEqual([20, 100, 500]);
+    expect([PLAN_LIMITS.free.alertCooldownSec, PLAN_LIMITS.pro.alertCooldownSec, PLAN_LIMITS.premium.alertCooldownSec]).toEqual([300, 120, 60]);
+  });
+});
+
 describe("chart template tier limits", () => {
   it("free 2 / pro 5 / premium 7 (mirrors hub entitlements)", () => {
     expect(PLAN_LIMITS.free.maxLayoutSyncs).toBe(2);

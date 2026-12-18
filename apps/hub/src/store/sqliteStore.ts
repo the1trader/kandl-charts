@@ -78,6 +78,8 @@ export interface AlertLogEntry {
   direction: "above" | "below";
   label: string;
   timestamp: number;
+  /** True when a Telegram send was reserved for this firing (daily-cap accounting). */
+  telegramSent?: boolean;
 }
 
 export interface TelegramLinkRecord {
@@ -307,6 +309,8 @@ export class SqliteStore {
         `UPDATE users SET email_verified_at = created_at WHERE email_verified_at IS NULL`,
       );
     }
+    // Telegram daily-cap accounting: persisted so the cap survives restarts.
+    this.addColumnIfMissing("alert_logs", "telegram_sent", "INTEGER NOT NULL DEFAULT 0");
     this.db.exec(
       `CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username
          ON users(username COLLATE NOCASE) WHERE username IS NOT NULL`,
@@ -473,6 +477,15 @@ export class SqliteStore {
       .all(key) as Array<{ userId: string; value: string }>;
   }
 
+  /** All synced drawing blobs (for per-user alert-enabled drawing caps). */
+  listAllDrawingStorage(): Array<{ userId: string; key: string; value: string }> {
+    return this.db
+      .prepare(
+        `SELECT user_id AS userId, key, value FROM kv_storage WHERE key LIKE 'oc_drawings_%' ORDER BY user_id, key`,
+      )
+      .all() as Array<{ userId: string; key: string; value: string }>;
+  }
+
   listAlerts(userId?: string): PriceAlert[] {
     const sql = userId
       ? `SELECT * FROM alerts WHERE user_id = ? ORDER BY created_at DESC`
@@ -574,8 +587,8 @@ export class SqliteStore {
   recordAlertLog(entry: AlertLogEntry): void {
     this.db
       .prepare(
-        `INSERT INTO alert_logs (id, user_id, source, symbol, price, target, direction, label, timestamp)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO alert_logs (id, user_id, source, symbol, price, target, direction, label, timestamp, telegram_sent)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         entry.id,
@@ -587,6 +600,7 @@ export class SqliteStore {
         entry.direction,
         entry.label,
         entry.timestamp,
+        entry.telegramSent ? 1 : 0,
       );
   }
 
@@ -606,6 +620,7 @@ export class SqliteStore {
       direction: String(r.direction) as AlertLogEntry["direction"],
       label: String(r.label ?? ""),
       timestamp: Number(r.timestamp),
+      telegramSent: Number(r.telegram_sent ?? 0) === 1,
     }));
   }
 
@@ -627,6 +642,32 @@ export class SqliteStore {
   countAlertsCreatedSince(userId: string, sinceMs: number): number {
     const row = this.db
       .prepare(`SELECT COUNT(*) AS cnt FROM alerts WHERE user_id = ? AND created_at >= ?`)
+      .get(userId, sinceMs) as { cnt?: number } | undefined;
+    return Number(row?.cnt ?? 0);
+  }
+
+  /** Concurrently enabled price alerts (one-shot fired/disabled excluded). */
+  countActiveAlerts(userId: string): number {
+    const row = this.db
+      .prepare(`SELECT COUNT(*) AS cnt FROM alerts WHERE user_id = ? AND enabled = 1`)
+      .get(userId) as { cnt?: number } | undefined;
+    return Number(row?.cnt ?? 0);
+  }
+
+  getAlert(id: string, userId: string): PriceAlert | null {
+    const row = this.db
+      .prepare(`SELECT * FROM alerts WHERE id = ? AND user_id = ?`)
+      .get(id, userId) as Record<string, unknown> | undefined;
+    return row ? mapAlertRow(row) : null;
+  }
+
+  /** Telegram alert sends reserved since `sinceMs` (restart-safe daily cap). */
+  countTelegramSendsSince(userId: string, sinceMs: number): number {
+    const row = this.db
+      .prepare(
+        `SELECT COUNT(*) AS cnt FROM alert_logs
+         WHERE user_id = ? AND telegram_sent = 1 AND timestamp >= ?`,
+      )
       .get(userId, sinceMs) as { cnt?: number } | undefined;
     return Number(row?.cnt ?? 0);
   }

@@ -41,6 +41,9 @@ export interface HubPlanResponse {
     label: string;
     maxActiveTabs: number;
     alertsPerDay: number;
+    maxActiveAlerts: number;
+    telegramNotificationsPerDay: number;
+    alertCooldownSec: number;
     maxBuiltInIndicators: number | null;
     maxCustomIndicators: number | null;
     maxTotalIndicators: number | null;
@@ -50,6 +53,8 @@ export interface HubPlanResponse {
   };
   usage: {
     alertsToday: number;
+    activeAlerts?: number;
+    telegramToday?: number;
     activeTabs: number;
   };
 }

@@ -125,10 +125,10 @@ function CreateAlertModalInner({
               Create Alert on {selectedSymbol}
             </h2>
             <span
-              title={`${plan.limits.label}: ${plan.limits.alertsPerDay} alerts per day`}
+              title={`${plan.limits.label}: ${plan.limits.maxActiveAlerts} active alerts, ${plan.limits.telegramNotificationsPerDay} Telegram notifications/day, ${plan.limits.alertCooldownSec}s repeat cooldown`}
               className="shrink-0 rounded bg-secondary px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground"
             >
-              {plan.alertsToday}/{plan.limits.alertsPerDay}
+              {plan.activeAlerts}/{plan.limits.maxActiveAlerts} active
             </span>
           </div>
           <button
@@ -283,7 +283,7 @@ function CreateAlertModalInner({
               <div className="space-y-3">
                 <TvCheckbox
                   label="Telegram Bot notification"
-                  hint="24/7 server-side delivery even when browser is closed"
+                  hint={`24/7 server-side delivery even when browser is closed · ${plan.telegramToday}/${plan.limits.telegramNotificationsPerDay} Telegram notifications today on ${plan.limits.label}`}
                   checked={telegramEnabled}
                   onChange={setTelegramEnabled}
                   right={<Send className="h-3.5 w-3.5 text-sky-400" />}

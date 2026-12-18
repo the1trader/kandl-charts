@@ -20,6 +20,7 @@ import {
 } from "./services/intervals.ts";
 import {
   getPlanLimits,
+  resolveAlertTier,
   startOfUtcDayMs,
   type PlanTier,
 } from "./services/entitlements.ts";
@@ -312,6 +313,18 @@ export function createHubServer(deps: HubServerDeps) {
 
   const getLimitsForUser = (userId: string) =>
     getPlanLimits(resolveUserTier(userId), config.maxActiveTabsPerUser);
+
+  // Alert-abuse limits: owner/admin identities are premium-equivalent.
+  const getAlertLimitsForUser = (userId: string) =>
+    getPlanLimits(
+      resolveAlertTier(userId, {
+        userTiers: config.userTiers,
+        defaultPlanTier: config.defaultPlanTier,
+        adminUsers: config.adminUsers,
+        username: store.getUserById(userId)?.username ?? null,
+      }),
+      config.maxActiveTabsPerUser,
+    );
 
   const server = http.createServer(async (req, res) => {
     const reqUrl = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
@@ -837,9 +850,11 @@ export function createHubServer(deps: HubServerDeps) {
       }
 
       if (pathname === "/api/plan" && req.method === "GET") {
-        const tier = resolveUserTier(userId);
-        const limits = getLimitsForUser(userId);
+        const limits = getAlertLimitsForUser(userId);
+        const tier = limits.tier;
         const alertsToday = store.countAlertsCreatedSince(userId, startOfUtcDayMs());
+        const activeAlerts = store.countActiveAlerts(userId);
+        const telegramToday = store.countTelegramSendsSince(userId, startOfUtcDayMs());
         const activeTabs = bus.getUserConnectionCount(userId);
         sendJsonTracked(res, 200, {
           userId,
@@ -847,6 +862,8 @@ export function createHubServer(deps: HubServerDeps) {
           limits,
           usage: {
             alertsToday,
+            activeAlerts,
+            telegramToday,
             activeTabs,
           },
         });
@@ -1012,8 +1029,20 @@ export function createHubServer(deps: HubServerDeps) {
           sendJsonTracked(res, 400, { error: "Invalid condition" });
           return;
         }
-        // Enforce daily alert creation limit per plan (Free: 30, Pro: 100, Premium: 200)
-        const limits = getLimitsForUser(userId);
+        // Enforce concurrent active-alert cap (Free: 10, Pro: 50, Premium: 200)
+        // plus daily creation limit per plan (Free: 30, Pro: 100, Premium: 200).
+        const limits = getAlertLimitsForUser(userId);
+        const activeAlerts = store.countActiveAlerts(userId);
+        if (activeAlerts >= limits.maxActiveAlerts) {
+          sendJsonTracked(res, 403, {
+            error: `Active alert limit reached (${activeAlerts}/${limits.maxActiveAlerts} on ${limits.label}). Delete or disable an alert, or upgrade your plan for more.`,
+            code: "ALERT_ACTIVE_LIMIT",
+            limit: limits.maxActiveAlerts,
+            used: activeAlerts,
+            tier: limits.tier,
+          });
+          return;
+        }
         const alertsToday = store.countAlertsCreatedSince(userId, startOfUtcDayMs());
         if (alertsToday >= limits.alertsPerDay) {
           sendJsonTracked(res, 403, {
@@ -1063,6 +1092,23 @@ export function createHubServer(deps: HubServerDeps) {
         if (body.targetPrice !== undefined && (!Number.isFinite(body.targetPrice) || body.targetPrice <= 0)) {
           sendJsonTracked(res, 400, { error: "Invalid targetPrice" });
           return;
+        }
+        if (body.enabled === true) {
+          const existing = store.getAlert(id, userId);
+          if (existing && !existing.enabled) {
+            const limits = getAlertLimitsForUser(userId);
+            const activeAlerts = store.countActiveAlerts(userId);
+            if (activeAlerts >= limits.maxActiveAlerts) {
+              sendJsonTracked(res, 403, {
+                error: `Active alert limit reached (${activeAlerts}/${limits.maxActiveAlerts} on ${limits.label}). Delete or disable an alert, or upgrade your plan for more.`,
+                code: "ALERT_ACTIVE_LIMIT",
+                limit: limits.maxActiveAlerts,
+                used: activeAlerts,
+                tier: limits.tier,
+              });
+              return;
+            }
+          }
         }
         const updated = store.updateAlert(id, userId, {
           ...(body.condition !== undefined ? { condition: body.condition } : {}),
