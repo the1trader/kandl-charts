@@ -1,42 +1,22 @@
-import {
-  Bell,
-  CheckCircle2,
-  Clock,
-  Megaphone,
-  Pause,
-  Play,
-  Plus,
-  RotateCcw,
-  Send,
-  Trash2,
-  Volume2,
-  VolumeX,
-  Wifi,
-} from "lucide-react";
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { Bell, CheckCircle2, Clock, Pause, Pencil, Play, Plus, Trash2 } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ALERTS_CHANGED_EVENT,
-  getHubFeedStatus,
   kandlAlertsApi,
-  subscribeHubFeedStatus,
   type AlertLogItem,
   type PriceAlertItem,
 } from "../../adapter/kandl-hub.ts";
-import { useTelegramAccount } from "../../hooks/useTelegramAccount.ts";
-import {
-  ALERT_SOUND_OPTIONS,
-  getAlertSoundPreference,
-  getAlertSoundVolume,
-  isAlertSoundMuted,
-  playAlertSound,
-  setAlertSoundMuted,
-  setAlertSoundPreference,
-  setAlertSoundVolume,
-  type AlertSoundId,
-} from "../../lib/alertSounds.ts";
+import { getAlertSoundPreference } from "../../lib/alertSounds.ts";
 import { toast } from "../../services/toast.ts";
+import { alertsPanelCache } from "./alertsPanelCache.ts";
 import type { DrawingLine } from "./constants.ts";
-import { TelegramBotSetup } from "./TelegramBotSetup.tsx";
+
+/**
+ * Alerts panel = alert MANAGEMENT only (Thomas, 2026-12-19).
+ * Telegram setup/settings live behind the top-of-chart Telegram button;
+ * sound preferences live in Chart Settings → Alerts (per-alert sound in
+ * the create/edit modal). This panel is just: Active / Paused / Done.
+ */
 
 export interface TelegramAlertsPanelProps {
   symbol: string;
@@ -44,6 +24,18 @@ export interface TelegramAlertsPanelProps {
   pipDigits?: number;
   drawings: DrawingLine[];
   onOpenCreateModal?: () => void;
+  onEditAlert?: (alert: PriceAlertItem) => void;
+}
+
+type AlertsTab = "active" | "paused" | "done";
+
+
+function distanceLabel(alert: PriceAlertItem, symbol: string, currentPrice?: number): string | null {
+  if (alert.symbol !== symbol || currentPrice == null || !(currentPrice > 0)) return null;
+  const diff = alert.targetPrice - currentPrice;
+  const pct = (diff / currentPrice) * 100;
+  const sign = diff > 0 ? "+" : "";
+  return `${sign}${diff.toFixed(2)} (${sign}${pct.toFixed(2)}%) away`;
 }
 
 export function TelegramAlertsPanel({
@@ -52,64 +44,65 @@ export function TelegramAlertsPanel({
   pipDigits = 2,
   drawings,
   onOpenCreateModal,
+  onEditAlert,
 }: TelegramAlertsPanelProps) {
-  const [subTab, setSubTab] = useState<"active" | "log">("active");
-  const [alerts, setAlerts] = useState<PriceAlertItem[]>([]);
-  const [logs, setLogs] = useState<AlertLogItem[]>([]);
-  const feedStatus = useSyncExternalStore(subscribeHubFeedStatus, getHubFeedStatus);
-  const { status: tgStatus, refresh: refreshTelegram } = useTelegramAccount();
-  const [telegramReady, setTelegramReady] = useState<boolean | null>(null);
-  const [broadcastOpen, setBroadcastOpen] = useState(false);
-  const [broadcastMsg, setBroadcastMsg] = useState("");
-  const [broadcastTier, setBroadcastTier] = useState<"all" | "free" | "pro" | "premium">("all");
-  const [broadcastPreviewCount, setBroadcastPreviewCount] = useState<number | null>(null);
+  const [tab, setTab] = useState<AlertsTab>("active");
+  const [alerts, setAlerts] = useState<PriceAlertItem[]>(() => alertsPanelCache.alerts ?? []);
+  const [logs, setLogs] = useState<AlertLogItem[]>(() => alertsPanelCache.logs ?? []);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [targetPrice, setTargetPrice] = useState("");
   const [condition, setCondition] = useState<"above" | "below" | "cross">("cross");
   const [oneShot, setOneShot] = useState(true);
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
-
-  const [soundId, setSoundId] = useState<AlertSoundId>(() => getAlertSoundPreference());
-  const [muted, setMuted] = useState(() => isAlertSoundMuted());
-  const [volume, setVolume] = useState(() => getAlertSoundVolume());
+  const retryTimer = useRef<number | null>(null);
+  const refreshRef = useRef<() => void>(() => {});
 
   const refreshData = useCallback(() => {
-    void refreshTelegram();
-    void Promise.allSettled([
-      kandlAlertsApi.list(),
-      kandlAlertsApi.history(60),
-      kandlAlertsApi.health(),
-    ]).then(([listRes, histRes, healthRes]) => {
-      if (listRes.status === "fulfilled") setAlerts(listRes.value);
-      if (histRes.status === "fulfilled") setLogs(histRes.value);
-      if (healthRes.status === "fulfilled") {
-        setTelegramReady(healthRes.value.telegramConfigured);
-      }
-    });
-  }, [refreshTelegram]);
+    void Promise.allSettled([kandlAlertsApi.list(), kandlAlertsApi.history(60)]).then(
+      ([listRes, histRes]) => {
+        let failed = false;
+        if (listRes.status === "fulfilled") {
+          alertsPanelCache.alerts = listRes.value;
+          setAlerts(listRes.value);
+        } else {
+          failed = true; // keep last-known alerts on screen
+        }
+        if (histRes.status === "fulfilled") {
+          alertsPanelCache.logs = histRes.value;
+          setLogs(histRes.value);
+        } else {
+          failed = true;
+        }
+        if (failed) {
+          setLoadError("Couldn't refresh alerts — showing last known. Retrying…");
+          if (retryTimer.current != null) window.clearTimeout(retryTimer.current);
+          retryTimer.current = window.setTimeout(() => refreshRef.current(), 6000);
+        } else {
+          setLoadError(null);
+        }
+      },
+    );
+  }, []);
 
   useEffect(() => {
-    let active = true;
-    void Promise.allSettled([
-      kandlAlertsApi.list(),
-      kandlAlertsApi.history(60),
-      kandlAlertsApi.health(),
-    ]).then(([listRes, histRes, healthRes]) => {
-      if (!active) return;
-      if (listRes.status === "fulfilled") setAlerts(listRes.value);
-      if (histRes.status === "fulfilled") setLogs(histRes.value);
-      if (healthRes.status === "fulfilled") {
-        setTelegramReady(healthRes.value.telegramConfigured);
-      }
-    });
+    refreshRef.current = refreshData;
+  }, [refreshData]);
 
+  useEffect(() => {
+    refreshData();
     const onChanged = () => refreshData();
     window.addEventListener(ALERTS_CHANGED_EVENT, onChanged);
     return () => {
-      active = false;
       window.removeEventListener(ALERTS_CHANGED_EVENT, onChanged);
+      if (retryTimer.current != null) window.clearTimeout(retryTimer.current);
     };
   }, [refreshData]);
+
+  const applyAlerts = (next: PriceAlertItem[]) => {
+    alertsPanelCache.alerts = next;
+    setAlerts(next);
+  };
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -126,13 +119,14 @@ export function TelegramAlertsPanel({
         targetPrice: priceNum,
         note: note.trim(),
         oneShot,
-        sound: soundId,
+        sound: getAlertSoundPreference(),
         telegramEnabled: true,
       });
-      setAlerts((prev) => [created, ...prev]);
+      applyAlerts([created, ...alerts]);
       setTargetPrice("");
       setNote("");
-      toast.success("Alert added", `${symbol} @ ${priceNum} synced to Telegram`);
+      setTab("active");
+      toast.success("Alert added", `${symbol} @ ${priceNum}`);
     } catch (err) {
       toast.error("Alert failed", err instanceof Error ? err.message : "Failed to create alert");
     } finally {
@@ -143,7 +137,7 @@ export function TelegramAlertsPanel({
   const handleToggleEnabled = async (alert: PriceAlertItem) => {
     try {
       const updated = await kandlAlertsApi.update(alert.id, { enabled: !alert.enabled });
-      setAlerts((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
+      applyAlerts(alerts.map((a) => (a.id === updated.id ? updated : a)));
       toast.info(
         updated.enabled ? "Alert armed" : "Alert paused",
         `${updated.symbol} @ ${updated.targetPrice}`,
@@ -153,320 +147,160 @@ export function TelegramAlertsPanel({
     }
   };
 
-  const handleDelete = async (id: string) => {
+  const handleDelete = async (alert: PriceAlertItem) => {
     try {
-      await kandlAlertsApi.remove(id);
-      setAlerts((prev) => prev.filter((a) => a.id !== id));
+      await kandlAlertsApi.remove(alert.id);
+      applyAlerts(alerts.filter((a) => a.id !== alert.id));
+      toast.withAction(
+        "info",
+        "Alert deleted",
+        `${alert.symbol} @ ${alert.targetPrice}`,
+        {
+          label: "Undo",
+          onAction: () => {
+            void kandlAlertsApi
+              .create({
+                symbol: alert.symbol,
+                condition: alert.condition,
+                targetPrice: alert.targetPrice,
+                note: alert.note,
+                oneShot: alert.oneShot,
+                sound: alert.sound,
+                telegramEnabled: alert.telegramEnabled !== false,
+              })
+              .then(async (created) => {
+                const restored = alert.enabled
+                  ? created
+                  : await kandlAlertsApi.update(created.id, { enabled: false });
+                applyAlerts([restored, ...alerts.filter((a) => a.id !== alert.id)]);
+              })
+              .catch(() => toast.error("Undo failed", "Could not restore the alert"));
+          },
+        },
+      );
     } catch {
       toast.error("Delete failed", "Failed to remove alert");
     }
   };
 
-  const handleToggleAlertTelegram = async (alert: PriceAlertItem) => {
-    const nextEnabled = alert.telegramEnabled === false;
-    try {
-      const updated = await kandlAlertsApi.update(alert.id, { telegramEnabled: nextEnabled });
-      setAlerts((prev) => prev.map((a) => (a.id === updated.id ? updated : a)));
-      toast.info(
-        nextEnabled ? "Telegram delivery ON" : "Telegram delivery OFF",
-        `${updated.symbol} @ ${updated.targetPrice}`,
-      );
-    } catch {
-      toast.error("Update failed", "Could not update Telegram setting for alert");
-    }
-  };
-
-  const handleTestTelegram = async () => {
-    setBusy(true);
-    try {
-      playAlertSound(soundId, { force: true });
-      const res = await kandlAlertsApi.sendTest();
-      if (res.ok) toast.success("Telegram connected", "Test message sent only to your verified chat!");
-      else toast.error("Telegram failed", res.error || "Telegram test failed");
-    } catch (err) {
-      toast.error("Telegram failed", err instanceof Error ? err.message : "Telegram test failed");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handlePreviewBroadcast = async () => {
-    if (!broadcastMsg.trim()) {
-      toast.error("Empty message", "Type an announcement message first.");
-      return;
-    }
-    setBusy(true);
-    try {
-      const res = await kandlAlertsApi.sendBroadcast({
-        message: broadcastMsg.trim(),
-        targetTier: broadcastTier,
-        dryRun: true,
-      });
-      setBroadcastPreviewCount(res.totalTargets);
-    } catch (err) {
-      toast.error("Preview failed", err instanceof Error ? err.message : "Broadcast preview failed");
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleConfirmBroadcast = async () => {
-    if (!broadcastMsg.trim()) return;
-    setBusy(true);
-    try {
-      const res = await kandlAlertsApi.sendBroadcast({
-        message: broadcastMsg.trim(),
-        targetTier: broadcastTier,
-        dryRun: false,
-      });
-      if (res.ok) {
-        toast.success(
-          "Broadcast sent",
-          `Delivered to ${res.sentCount}/${res.totalTargets} subscribers (${res.failedCount} failed).`,
-        );
-        setBroadcastMsg("");
-        setBroadcastPreviewCount(null);
-        refreshData();
-      } else {
-        toast.error("Broadcast failed", res.error || "Could not send broadcast");
-      }
-    } catch (err) {
-      toast.error("Broadcast failed", err instanceof Error ? err.message : "Could not send broadcast");
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const drawingAlerts = drawings.filter((d) => d.alertEnabled);
+  const activeAlerts = alerts.filter((a) => a.enabled);
+  const pausedAlerts = alerts.filter((a) => !a.enabled);
 
-  return (
-    <div className="flex flex-col h-full text-xs">
-      {/* Header + Feed Status */}
-      <div className="p-3 border-b border-border space-y-2">
-        <div className="flex items-center justify-between gap-1">
-          <span className="font-semibold text-foreground flex items-center gap-1.5">
-            <Bell className="h-3.5 w-3.5 text-primary" />
-            Alerts
-          </span>
-          <div className="flex items-center gap-1">
-            {onOpenCreateModal && (
-              <button
-                type="button"
-                onClick={onOpenCreateModal}
-                title="Create alert (Alt+A)"
-                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-primary text-primary-foreground text-[11px] font-medium hover:opacity-90"
-              >
-                <Plus className="h-3 w-3" />
-                New
-              </button>
-            )}
-            <button
-              type="button"
-              disabled={busy}
-              onClick={() => void handleTestTelegram()}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-secondary hover:bg-secondary/80 text-[11px] font-medium"
-            >
-              <Send className="h-3 w-3" />
-              Test
-            </button>
+  const tabs: Array<{ id: AlertsTab; label: string; count: number }> = [
+    { id: "active", label: "Active", count: activeAlerts.length + drawingAlerts.length },
+    { id: "paused", label: "Paused", count: pausedAlerts.length },
+    { id: "done", label: "Done", count: logs.length },
+  ];
+
+  const renderAlertRow = (a: PriceAlertItem) => {
+    const dist = distanceLabel(a, symbol, currentPrice);
+    return (
+      <div
+        key={a.id}
+        className="flex items-center justify-between gap-2 px-2 py-1.5 rounded border bg-secondary/30 border-border/50"
+      >
+        <div className="min-w-0">
+          <div className="font-medium truncate flex items-center gap-1.5">
+            <span>{a.symbol}</span>
+            <span className="text-[10px] uppercase text-muted-foreground">{a.condition}</span>
+            <span className="font-mono">{a.targetPrice.toFixed(pipDigits)}</span>
+            <span className="text-[9px] px-1 rounded bg-secondary text-muted-foreground">
+              {a.oneShot ? "1×" : "∞"}
+            </span>
+          </div>
+          <div className="text-[10px] text-muted-foreground truncate">
+            {[a.note, dist].filter(Boolean).join(" · ") || (a.enabled ? "Active" : "Paused")}
           </div>
         </div>
-
-        <div className="flex items-center justify-between text-[11px] text-muted-foreground bg-secondary/40 rounded px-2 py-1.5">
-          <span className="flex items-center gap-1.5 truncate">
-            <Wifi
-              className={`h-3 w-3 shrink-0 ${
-                feedStatus.feedSource === "live" ||
-                feedStatus.feedSource === "exness-mt5" ||
-                feedStatus.feedSource === "ctrader"
-                  ? "text-emerald-400"
-                  : feedStatus.feedSource === "simulated"
-                    ? "text-amber-400"
-                    : "text-rose-400"
-              }`}
-            />
-            <span className="truncate">
-              {feedStatus.feedSource === "live" ||
-              feedStatus.feedSource === "ctrader" ||
-              feedStatus.feedSource === "exness-mt5"
-                ? "Market Stream Live"
-                : feedStatus.feedSource === "simulated"
-                  ? "Simulated Feed"
-                  : "Waiting for Stream"}
-            </span>
-          </span>
-          {telegramReady !== null && (
-            <span
-              className={
-                telegramReady ? "text-emerald-400 font-medium shrink-0" : "text-amber-400 font-medium shrink-0"
-              }
+        <div className="flex items-center gap-0.5 shrink-0">
+          {onEditAlert && (
+            <button
+              type="button"
+              onClick={() => onEditAlert(a)}
+              className="p-1 text-muted-foreground hover:text-foreground"
+              title="Edit alert"
             >
-              {telegramReady ? `@${tgStatus?.botUsername || "kandlchartsbot"}` : "No Bot"}
-            </span>
+              <Pencil className="h-3 w-3" />
+            </button>
           )}
-        </div>
-
-        {/* Per-User Verified Telegram Bot Connection & Preferences */}
-        <TelegramBotSetup variant="compact" />
-
-        {/* Owner-only Broadcast / Promo Drawer */}
-        {tgStatus?.botConfigured && tgStatus.isAdmin && (
-          <div className="rounded-lg border border-border/70 bg-secondary/20 px-2.5 py-2 space-y-1.5">
-            <button
-              type="button"
-              onClick={() => {
-                setBroadcastOpen((v) => !v);
-                setBroadcastPreviewCount(null);
-              }}
-              className="w-full flex items-center justify-between text-[11px] text-muted-foreground hover:text-foreground"
-            >
-              <span className="flex items-center gap-1 font-medium">
-                <Megaphone className="h-3 w-3 text-primary" />
-                Admin Broadcast
-              </span>
-              <span className="text-[10px]">
-                {tgStatus.subscriberStats?.totalReachable ?? 0} subscribers
-              </span>
-            </button>
-            {broadcastOpen && (
-              <div className="space-y-1.5 pt-0.5">
-                <select
-                  value={broadcastTier}
-                  onChange={(e) => {
-                    setBroadcastTier(e.target.value as "all" | "free" | "pro" | "premium");
-                    setBroadcastPreviewCount(null);
-                  }}
-                  className="w-full bg-background border border-border rounded px-1.5 py-1 text-[11px]"
-                >
-                  <option value="all">All opted-in subscribers</option>
-                  <option value="free">Free tier only</option>
-                  <option value="pro">Pro tier only</option>
-                  <option value="premium">Premium tier only</option>
-                </select>
-                <textarea
-                  rows={3}
-                  placeholder="Promo or announcement text..."
-                  value={broadcastMsg}
-                  onChange={(e) => {
-                    setBroadcastMsg(e.target.value);
-                    setBroadcastPreviewCount(null);
-                  }}
-                  className="w-full bg-background border border-border rounded px-2 py-1 text-[11px] resize-none"
-                />
-                {broadcastPreviewCount === null ? (
-                  <button
-                    type="button"
-                    disabled={busy || !broadcastMsg.trim()}
-                    onClick={() => void handlePreviewBroadcast()}
-                    className="w-full py-1 rounded bg-secondary hover:bg-secondary/80 text-[11px] font-medium"
-                  >
-                    Preview Recipients
-                  </button>
-                ) : (
-                  <div className="flex gap-1">
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => setBroadcastPreviewCount(null)}
-                      className="px-2 py-1 rounded bg-secondary text-[11px]"
-                    >
-                      Cancel
-                    </button>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      onClick={() => void handleConfirmBroadcast()}
-                      className="flex-1 py-1 rounded bg-primary text-primary-foreground text-[11px] font-medium hover:opacity-90"
-                    >
-                      Confirm & Send ({broadcastPreviewCount})
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* In-App Sound Controls */}
-        <div className="flex items-center gap-1.5 pt-0.5">
           <button
             type="button"
-            onClick={() => {
-              const next = !muted;
-              setMuted(next);
-              setAlertSoundMuted(next);
-            }}
-            title={muted ? "Unmute in-app alert sounds" : "Mute in-app alert sounds"}
-            className="p-1 rounded text-muted-foreground hover:text-foreground"
+            onClick={() => void handleToggleEnabled(a)}
+            className="p-1 text-muted-foreground hover:text-foreground"
+            title={a.enabled ? "Pause alert" : "Resume alert"}
           >
-            {muted ? <VolumeX className="h-3.5 w-3.5 text-rose-400" /> : <Volume2 className="h-3.5 w-3.5 text-emerald-400" />}
-          </button>
-          <select
-            value={soundId}
-            onChange={(e) => {
-              const next = e.target.value as AlertSoundId;
-              setSoundId(next);
-              setAlertSoundPreference(next);
-              playAlertSound(next, { force: true });
-            }}
-            className="flex-1 min-w-0 rounded bg-transparent px-1 py-1 text-[11px] text-foreground outline-none hover:bg-secondary/60"
-          >
-            {ALERT_SOUND_OPTIONS.map((opt) => (
-              <option key={opt.id} value={opt.id}>
-                {opt.label}
-              </option>
-            ))}
-          </select>
-          <input
-            type="range"
-            min={0}
-            max={1}
-            step={0.05}
-            value={volume}
-            onChange={(e) => {
-              const v = Number(e.target.value);
-              setVolume(v);
-              setAlertSoundVolume(v);
-            }}
-            aria-label="Alert sound volume"
-            className="w-12 accent-primary"
-          />
-          <button
-            type="button"
-            onClick={() => playAlertSound(soundId, { force: true })}
-            className="p-1 rounded text-muted-foreground hover:text-foreground"
-            title="Preview sound"
-          >
-            <Play className="h-3 w-3" />
-          </button>
-        </div>
-
-        {/* Sub-tabs: Active vs Log */}
-        <div className="grid grid-cols-2 rounded bg-secondary/50 p-0.5 text-[11px]">
-          <button
-            type="button"
-            onClick={() => setSubTab("active")}
-            className={`rounded py-1 font-medium transition-colors ${
-              subTab === "active" ? "bg-card text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"
-            }`}
-          >
-            Active ({alerts.filter((a) => a.enabled).length + drawingAlerts.length})
+            {a.enabled ? <Pause className="h-3 w-3" /> : <Play className="h-3 w-3" />}
           </button>
           <button
             type="button"
-            onClick={() => setSubTab("log")}
-            className={`rounded py-1 font-medium transition-colors ${
-              subTab === "log" ? "bg-card text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"
-            }`}
+            onClick={() => void handleDelete(a)}
+            className="p-1 text-muted-foreground hover:text-destructive"
+            title="Delete alert"
           >
-            Log ({logs.length})
+            <Trash2 className="h-3.5 w-3.5" />
           </button>
         </div>
       </div>
+    );
+  };
 
-      {subTab === "active" ? (
+  return (
+    <div className="flex flex-col h-full text-xs">
+      <div className="p-3 border-b border-border space-y-2.5">
+        <div className="flex items-center justify-between gap-1">
+          <span className="font-semibold text-foreground flex items-center gap-1.5">
+            <Bell className="h-3.5 w-3.5 text-muted-foreground" />
+            Alerts
+          </span>
+          {onOpenCreateModal && (
+            <button
+              type="button"
+              onClick={onOpenCreateModal}
+              title="Create alert (Alt+A)"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-primary text-primary-foreground text-[11px] font-medium hover:opacity-90"
+            >
+              <Plus className="h-3 w-3" />
+              New
+            </button>
+          )}
+        </div>
+
+        <div className="grid grid-cols-3 rounded bg-secondary/50 p-0.5 text-[11px]" role="tablist">
+          {tabs.map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              role="tab"
+              aria-selected={tab === t.id}
+              onClick={() => setTab(t.id)}
+              className={`rounded py-1 font-medium transition-colors ${
+                tab === t.id
+                  ? "bg-card text-foreground shadow-sm"
+                  : "text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              {t.label} ({t.count})
+            </button>
+          ))}
+        </div>
+
+        {loadError && (
+          <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+            <span>{loadError}</span>
+            <button
+              type="button"
+              onClick={refreshData}
+              className="shrink-0 text-foreground hover:underline"
+            >
+              Retry now
+            </button>
+          </div>
+        )}
+      </div>
+
+      {tab === "active" && (
         <>
-          {/* Quick Inline Add */}
           <form onSubmit={(e) => void handleCreate(e)} className="p-3 border-b border-border space-y-2">
             <div className="flex items-center justify-between text-[11px] text-muted-foreground">
               <span>Quick Alert ({symbol})</span>
@@ -474,7 +308,7 @@ export function TelegramAlertsPanel({
                 <button
                   type="button"
                   onClick={() => setTargetPrice(currentPrice.toFixed(pipDigits))}
-                  className="text-primary hover:underline font-mono"
+                  className="hover:underline font-mono"
                 >
                   Use {currentPrice.toFixed(pipDigits)}
                 </button>
@@ -485,6 +319,7 @@ export function TelegramAlertsPanel({
                 value={condition}
                 onChange={(e) => setCondition(e.target.value as "above" | "below" | "cross")}
                 className="bg-background border border-border rounded px-1.5 py-1.5 text-[11px]"
+                aria-label="Condition"
               >
                 <option value="cross">Cross</option>
                 <option value="above">Above</option>
@@ -526,146 +361,84 @@ export function TelegramAlertsPanel({
             </div>
           </form>
 
-          {/* Active Alerts List */}
           <div className="flex-1 overflow-y-auto p-3 space-y-3">
-            <div>
-              <div className="text-[11px] font-medium text-muted-foreground mb-1.5">
-                Chart Line Alerts ({symbol}) · {drawingAlerts.length}
-              </div>
-              {drawingAlerts.length === 0 ? (
-                <p className="text-[11px] text-muted-foreground/70">
-                  Toggle the bell on any horizontal or trendline drawing — it syncs automatically to
-                  Telegram 24/7 + plays in-app sound.
-                </p>
-              ) : (
+            {drawingAlerts.length > 0 && (
+              <div>
+                <div className="text-[11px] font-medium text-muted-foreground mb-1.5">
+                  Chart line alerts ({symbol}) · {drawingAlerts.length}
+                </div>
                 <div className="space-y-1">
                   {drawingAlerts.map((d) => (
                     <div
                       key={d.id}
-                      className="flex items-center justify-between px-2 py-1.5 rounded bg-secondary/40 border border-border/60"
+                      className="flex items-center justify-between px-2 py-1.5 rounded bg-secondary/30 border border-border/50"
                     >
                       <span className="truncate font-mono">
                         <span className="font-sans font-medium uppercase mr-1">{d.type}</span>@{" "}
                         {Number(d.price).toFixed(pipDigits)}
                       </span>
-                      <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+                      <CheckCircle2 className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
                     </div>
                   ))}
                 </div>
-              )}
-            </div>
-
+              </div>
+            )}
             <div>
               <div className="text-[11px] font-medium text-muted-foreground mb-1.5">
-                Price Alerts · {alerts.length}
+                Price alerts · {activeAlerts.length}
               </div>
-              {alerts.length === 0 ? (
+              {activeAlerts.length === 0 ? (
                 <p className="text-[11px] text-muted-foreground/70">
-                  Press <kbd className="px-1 py-0.5 rounded bg-secondary text-[10px]">Alt+A</kbd> or click{" "}
-                  <strong>+</strong> on the price axis to add an alert.
+                  No active alerts. Press{" "}
+                  <kbd className="px-1 py-0.5 rounded bg-secondary text-[10px]">Alt+A</kbd> or click{" "}
+                  <strong>+</strong> on the price axis.
                 </p>
               ) : (
-                <div className="space-y-1.5">
-                  {alerts.map((a) => (
-                    <div
-                      key={a.id}
-                      className={`flex items-center justify-between gap-2 px-2 py-1.5 rounded border ${
-                        a.enabled
-                          ? "bg-secondary/40 border-border/60"
-                          : "bg-secondary/20 border-border/30 opacity-70"
-                      }`}
-                    >
-                      <div className="min-w-0">
-                        <div className="font-medium truncate flex items-center gap-1">
-                          <span>{a.symbol}</span>
-                          <span className="text-[10px] uppercase text-muted-foreground">
-                            {a.condition}
-                          </span>
-                          <span className="font-mono text-amber-400">{a.targetPrice}</span>
-                          <span className="text-[9px] px-1 rounded bg-secondary text-muted-foreground">
-                            {a.oneShot ? "1×" : "∞"}
-                          </span>
-                        </div>
-                        {a.note && (
-                          <div className="text-[10px] text-muted-foreground truncate">{a.note}</div>
-                        )}
-                      </div>
-                      <div className="flex items-center gap-0.5 shrink-0">
-                        <button
-                          type="button"
-                          onClick={() => void handleToggleAlertTelegram(a)}
-                          className="p-1 text-muted-foreground hover:text-foreground"
-                          title={
-                            a.telegramEnabled === false
-                              ? "Telegram delivery OFF — click to enable"
-                              : "Telegram delivery ON — click to mute for this alert"
-                          }
-                        >
-                          <Send
-                            className={`h-3 w-3 ${
-                              a.telegramEnabled === false
-                                ? "text-muted-foreground/40"
-                                : "text-sky-400"
-                            }`}
-                          />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleToggleEnabled(a)}
-                          className="p-1 text-muted-foreground hover:text-foreground"
-                          title={a.enabled ? "Pause alert" : "Re-arm alert"}
-                        >
-                          {a.enabled ? (
-                            <Pause className="h-3 w-3" />
-                          ) : (
-                            <RotateCcw className="h-3 w-3 text-emerald-400" />
-                          )}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleDelete(a.id)}
-                          className="p-1 text-muted-foreground hover:text-destructive"
-                          title="Delete alert"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
+                <div className="space-y-1.5">{activeAlerts.map(renderAlertRow)}</div>
               )}
             </div>
           </div>
         </>
-      ) : (
+      )}
+
+      {tab === "paused" && (
+        <div className="flex-1 overflow-y-auto p-3">
+          {pausedAlerts.length === 0 ? (
+            <p className="text-[11px] text-muted-foreground/70">
+              No paused alerts. Pause an active alert and it waits here — resume it any time.
+            </p>
+          ) : (
+            <div className="space-y-1.5">{pausedAlerts.map(renderAlertRow)}</div>
+          )}
+        </div>
+      )}
+
+      {tab === "done" && (
         <div className="flex-1 overflow-y-auto p-3 space-y-1.5">
           {logs.length === 0 ? (
             <div className="flex flex-col items-center justify-center py-8 text-center text-muted-foreground/70 gap-1.5">
               <Clock className="h-5 w-5 opacity-50" />
-              <span>No triggered alerts recorded yet.</span>
+              <span>No triggered alerts yet.</span>
             </div>
           ) : (
             logs.map((entry) => (
               <div
                 key={entry.id}
-                className="rounded border border-border/60 bg-secondary/30 px-2.5 py-2 space-y-0.5"
+                className="rounded border border-border/50 bg-secondary/30 px-2.5 py-2 space-y-0.5"
               >
                 <div className="flex items-center justify-between gap-2">
-                  <span className="font-semibold">
+                  <span className="font-medium">
                     {entry.symbol}{" "}
-                    <span
-                      className={
-                        entry.direction === "above" ? "text-emerald-400" : "text-rose-400"
-                      }
-                    >
+                    <span className="text-muted-foreground">
                       {entry.direction === "above" ? "▲" : "▼"} {entry.target}
                     </span>
                   </span>
                   <span className="text-[10px] text-muted-foreground font-mono">
-                    {new Date(entry.timestamp).toLocaleTimeString([], {
+                    {new Date(entry.timestamp).toLocaleString([], {
+                      month: "short",
+                      day: "numeric",
                       hour: "2-digit",
                       minute: "2-digit",
-                      second: "2-digit",
                     })}
                   </span>
                 </div>

@@ -41,10 +41,57 @@ interface BPt {
   y: number;
 }
 
-function hexToRgba(hex: string, alpha: number): string {
-  const m = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex);
-  if (!m) return hex;
-  return `rgba(${parseInt(m[1]!, 16)}, ${parseInt(m[2]!, 16)}, ${parseInt(m[3]!, 16)}, ${alpha})`;
+/**
+ * Colour + alpha → rgba(). Handles #rgb / #rrggbb / #rrggbbaa and
+ * rgb()/rgba() (the colour picker emits rgba() when its opacity < 100).
+ * Embedded alpha MULTIPLIES with `alpha` — previously rgba() inputs fell
+ * through unchanged, so a picked profit/loss colour rendered fully opaque
+ * and position zones became solid blocks covering the candles.
+ */
+export function hexToRgba(color: string, alpha: number): string {
+  const a = Math.max(0, Math.min(1, alpha));
+  const rgba = /^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})(?:\s*,\s*([\d.]+))?\s*\)$/i.exec(color.trim());
+  if (rgba) {
+    const embedded = rgba[4] !== undefined ? Math.max(0, Math.min(1, Number(rgba[4]))) : 1;
+    return `rgba(${rgba[1]}, ${rgba[2]}, ${rgba[3]}, ${embedded * a})`;
+  }
+  const hex = color.trim().replace(/^#/, "");
+  const short = /^([a-f\d])([a-f\d])([a-f\d])$/i.exec(hex);
+  if (short) {
+    const [r, g, b] = [short[1], short[2], short[3]].map((c) => parseInt(c! + c!, 16));
+    return `rgba(${r}, ${g}, ${b}, ${a})`;
+  }
+  const m = /^([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})?$/i.exec(hex);
+  if (!m) return color;
+  const embedded = m[4] ? parseInt(m[4], 16) / 255 : 1;
+  return `rgba(${parseInt(m[1]!, 16)}, ${parseInt(m[2]!, 16)}, ${parseInt(m[3]!, 16)}, ${embedded * a})`;
+}
+
+/** Mix a colour toward white for readable tag text on dark translucent bg. */
+function tintForTag(color: string): string {
+  const rgba = /^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})/i.exec(color.trim());
+  const hex = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})/i.exec(color.trim());
+  const rgb = rgba
+    ? [Number(rgba[1]), Number(rgba[2]), Number(rgba[3])]
+    : hex
+      ? [parseInt(hex[1]!, 16), parseInt(hex[2]!, 16), parseInt(hex[3]!, 16)]
+      : null;
+  if (!rgb) return "#e0e3ea";
+  const mix = (c: number) => Math.round(c + (255 - c) * 0.45);
+  return `rgb(${mix(rgb[0]!)}, ${mix(rgb[1]!)}, ${mix(rgb[2]!)})`;
+}
+
+/**
+ * Position zone fill: genuinely translucent, TV-clean. Effective alpha is
+ * clamped to POS_FILL_MAX even for old saved positions with a heavy
+ * fillOpacity, so existing setups clean up without being edited. The
+ * settings slider adjusts within this range (0–12%).
+ */
+export const POS_FILL_MAX = 0.12;
+export function posFillAlpha(fillOpacity: number | undefined): number {
+  const v = fillOpacity ?? 0.07;
+  if (!Number.isFinite(v)) return 0.07;
+  return Math.max(0, Math.min(POS_FILL_MAX, v));
 }
 
 function toBitmap(scope: BitmapCoordinatesRenderingScope, x: number, y: number): BPt {
@@ -619,17 +666,15 @@ function renderPosition(
   const xb = Math.max(x1, x2);
   const profit = d.profitColor ?? POS_GREEN;
   const loss = d.lossColor ?? POS_RED;
-  const fillAlpha = d.fillOpacity ?? 0.07;
+  const fillAlpha = posFillAlpha(d.fillOpacity);
   posZone(scope, xa, xb, y1, yTarget, profit, fillAlpha);
   posZone(scope, xa, xb, y1, yStop, loss, fillAlpha);
   strokeLine(
     scope,
     toBitmap(scope, xa, y1),
     toBitmap(scope, xb, y1),
-    (d.opacity ?? 100) < 100
-      ? hexToRgba(d.posEntryColor ?? "#d1d4dc", Math.max(0, (d.opacity ?? 100) / 100))
-      : (d.posEntryColor ?? "#d1d4dc"),
-    d.width ?? 1.5,
+    hexToRgba(d.posEntryColor ?? "#d1d4dc", 0.75 * Math.max(0, Math.min(1, (d.opacity ?? 100) / 100))),
+    Math.min(d.width ?? 1.5, 1.5),
     dashFor(d.lineStyle ?? "dashed"),
   );
   if (showHandles(e)) renderPositionHandles(scope, e, xa, xb, y1);
@@ -645,8 +690,8 @@ function renderPosition(
       drawStatsPill(scope, xb - 6, y1, compactPositionLines(d, calc, info), d.color);
     } else {
       // Full mode: TV-like tags — target, stop, and the center RR/qty tag.
-      drawStatsPill(scope, xb - 6, yTarget, [levelTag("TP", d.targetPrice!, calc, d, info, true)], profit);
-      drawStatsPill(scope, xb - 6, yStop, [levelTag("SL", d.stopPrice!, calc, d, info, false)], loss);
+      drawStatsPill(scope, xb - 6, yTarget, [levelTag("TP", d.targetPrice!, calc, d, info, true)], profit, tintForTag(profit));
+      drawStatsPill(scope, xb - 6, yStop, [levelTag("SL", d.stopPrice!, calc, d, info, false)], loss, tintForTag(loss));
       drawStatsPill(scope, xb - 6, y1, fullCenterLines(d, calc), d.color);
     }
   }
@@ -674,7 +719,7 @@ function posZone(
   ctx.save();
   ctx.fillStyle = hexToRgba(color, Math.max(0, Math.min(1, fillAlpha)));
   ctx.fillRect(a.x, a.y, b.x - a.x, b.y - a.y);
-  ctx.strokeStyle = hexToRgba(color, 0.55);
+  ctx.strokeStyle = hexToRgba(color, 0.45);
   ctx.lineWidth = scope.verticalPixelRatio;
   ctx.strokeRect(a.x, a.y, b.x - a.x, b.y - a.y);
   ctx.restore();
@@ -765,6 +810,7 @@ function drawStatsPill(
   yMedia: number,
   lines: string[],
   accent: string,
+  textColor = "#e0e3ea",
 ): void {
   if (lines.length === 0) return;
   const ctx = scope.context;
@@ -786,14 +832,14 @@ function drawStatsPill(
     Math.max(yMedia * vpr - height / 2, 0),
     Math.max(0, scope.bitmapSize.height - height),
   );
-  ctx.fillStyle = "rgba(20, 24, 35, 0.72)";
+  ctx.fillStyle = "rgba(19, 23, 34, 0.58)";
   ctx.beginPath();
   ctx.roundRect(bx, by, width, height, 6 * hpr);
   ctx.fill();
-  ctx.strokeStyle = hexToRgba(accent, 0.35);
+  ctx.strokeStyle = hexToRgba(accent, 0.28);
   ctx.lineWidth = hpr;
   ctx.stroke();
-  ctx.fillStyle = "#e0e3ea";
+  ctx.fillStyle = textColor;
   ctx.textBaseline = "top";
   lines.forEach((l, i) => ctx.fillText(l, bx + padX, by + padY + i * lineH));
   ctx.restore();

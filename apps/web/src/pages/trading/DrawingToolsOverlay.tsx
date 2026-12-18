@@ -593,24 +593,26 @@ function OpacityRow({
   label,
   valuePct,
   onChange,
+  max = 100,
 }: {
   label: string;
   valuePct: number;
   onChange: (pct: number) => void;
+  max?: number;
 }) {
   return (
     <DialogRow label={label}>
       <input
         type="range"
         min={0}
-        max={100}
-        value={Math.round(valuePct)}
+        max={max}
+        value={Math.min(max, Math.round(valuePct))}
         onChange={(e) => onChange(Number(e.target.value))}
         className="h-1.5 flex-1 cursor-pointer accent-primary"
         aria-label={label}
       />
       <span className="w-9 text-right font-mono text-[11px] text-muted-foreground">
-        {Math.round(valuePct)}%
+        {Math.min(max, Math.round(valuePct))}%
       </span>
     </DialogRow>
   );
@@ -973,6 +975,7 @@ function DrawingSettingsDialogInner({
                   </DialogRow>
                   <OpacityRow
                     label="Zone fill"
+                    max={12}
                     valuePct={(drawing.fillOpacity ?? 0.07) * 100}
                     onChange={(pct) => patch({ fillOpacity: pct / 100 })}
                   />

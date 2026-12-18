@@ -104,7 +104,7 @@ export function TimeframeSelector({
     <div ref={rootRef} className="relative flex min-w-0 shrink items-center">
       {/* Favorites row — horizontally scrollable on narrow screens */}
       <div
-        className="flex min-w-0 items-center gap-0.5 overflow-x-auto no-scrollbar"
+        className="flex min-w-0 items-center gap-0 overflow-x-auto no-scrollbar"
         role="group"
         aria-label="Favorite intervals"
       >
@@ -123,7 +123,7 @@ export function TimeframeSelector({
                   : `${intervalLongLabel(tf)} (not a favorite)`
             }
             className={cn(
-              "min-h-9 shrink-0 rounded-md px-1.5 py-1 text-[13px] transition-colors sm:px-2",
+              "min-h-7 shrink-0 rounded px-1.5 py-0.5 text-[13px] leading-none transition-colors",
               isActive
                 ? "bg-secondary font-medium text-foreground"
                 : "text-muted-foreground hover:bg-secondary/60 hover:text-foreground",
@@ -144,7 +144,7 @@ export function TimeframeSelector({
         aria-label="All intervals"
         title="All intervals"
         className={cn(
-          "min-h-9 shrink-0 rounded-md px-1 py-1 text-muted-foreground transition-colors hover:bg-secondary/60 hover:text-foreground",
+          "min-h-7 shrink-0 rounded px-0.5 py-0.5 text-muted-foreground transition-colors hover:bg-secondary/60 hover:text-foreground",
           open && "bg-secondary text-foreground",
           disabled && "cursor-default opacity-40",
         )}

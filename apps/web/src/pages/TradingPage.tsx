@@ -87,6 +87,8 @@ import { OrderPanel } from "./trading/OrderPanel.tsx";
 import { ReplayScrubber } from "./trading/ReplayScrubber.tsx";
 import { ShortcutsDialog } from "./trading/ShortcutsDialog.tsx";
 import { TelegramAlertsPanel } from "./trading/TelegramAlertsPanel.tsx";
+import { TelegramSetupDialog } from "./trading/TelegramSetupDialog.tsx";
+import type { PriceAlertItem } from "../adapter/kandl-hub.ts";
 import { WatchlistPanel } from "./trading/WatchlistPanel.tsx";
 import {
   loadCustomSymbols,
@@ -575,6 +577,8 @@ export function TradingPage() {
   const [mobilePanelOpen, setMobilePanelOpen] = useState(false);
   const [mobileAlertsOpen, setMobileAlertsOpen] = useState(false);
   const [showAlertModal, setShowAlertModal] = useState(false);
+  const [editingAlert, setEditingAlert] = useState<PriceAlertItem | null>(null);
+  const [showTelegramSetup, setShowTelegramSetup] = useState(false);
   const [alertModalPrice, setAlertModalPrice] = useState<number | undefined>(undefined);
   const [showShortcuts, setShowShortcuts] = useState(false);
   const [quickTfInput, setQuickTfInput] = useState("");
@@ -714,16 +718,13 @@ export function TradingPage() {
   );
 
   const openTelegramAlerts = useCallback(() => {
-    if (typeof window !== "undefined" && window.innerWidth < 768) {
-      setMobileAlertsOpen((v) => !v);
-      return;
-    }
-    handleSelectRightPanel("alerts");
-  }, [handleSelectRightPanel]);
+    setShowTelegramSetup(true);
+  }, []);
 
   const openCreateAlert = useCallback(
     (price?: number) => {
       requireAuth("Sign up to create alerts", () => {
+        setEditingAlert(null);
         setAlertModalPrice(price ?? tick?.bid);
         setShowAlertModal(true);
       });
@@ -1372,6 +1373,10 @@ export function TradingPage() {
                   pipDigits={pipDigits}
                   drawings={drawings}
                   onOpenCreateModal={() => openCreateAlert()}
+                  onEditAlert={(a) => {
+                    setEditingAlert(a);
+                    setShowAlertModal(true);
+                  }}
                 />
               )}
               {rightPanel === "news" && (
@@ -1482,12 +1487,20 @@ export function TradingPage() {
       {showAlertModal && (
         <CreateAlertModal
           open={showAlertModal}
-          onClose={() => setShowAlertModal(false)}
-          symbol={selectedSymbol}
+          onClose={() => {
+            setShowAlertModal(false);
+            setEditingAlert(null);
+          }}
+          symbol={editingAlert?.symbol ?? selectedSymbol}
           symbols={symbols}
           defaultPrice={alertModalPrice ?? tick?.bid}
           pipDigits={pipDigits}
+          editingAlert={editingAlert}
         />
+      )}
+
+      {showTelegramSetup && (
+        <TelegramSetupDialog onClose={() => setShowTelegramSetup(false)} />
       )}
 
       {/* Keyboard Shortcuts Reference Dialog (?) */}
@@ -1576,7 +1589,7 @@ export function TradingPage() {
           <div className="flex flex-col max-h-[85vh] bg-card border-t border-border rounded-t-2xl shadow-2xl overflow-hidden safe-area-bottom">
             <div className="flex items-center justify-between px-4 py-2 border-b border-border/70 shrink-0">
               <span className="text-xs font-semibold text-foreground">
-                Alerts &amp; Telegram Bot
+                Alerts
               </span>
               <button
                 type="button"
@@ -1596,6 +1609,11 @@ export function TradingPage() {
                 onOpenCreateModal={() => {
                   setMobileAlertsOpen(false);
                   openCreateAlert();
+                }}
+                onEditAlert={(a) => {
+                  setMobileAlertsOpen(false);
+                  setEditingAlert(a);
+                  setShowAlertModal(true);
                 }}
               />
             </div>
