@@ -160,6 +160,29 @@ export function isOriginAllowed(origin: string, allowedOrigins: readonly string[
 }
 
 /** Per-minute /api rate caps (fixed window). Exported for tests. */
+/**
+ * HTTP server timeouts (ms). Exported for tests.
+ *
+ * Production path is Cloudflare -> Fly proxy -> this server, and both
+ * proxies pool/reuse origin connections. The old values
+ * (headers 10s < keepAlive 30s, request 15s) broke that chain:
+ * Node advertised `Keep-Alive: timeout=30` while the headers timer
+ * could reap a reused socket far sooner, and requestTimeout destroyed
+ * sockets whose handler (scrypt / sync SQLite on a 256MB shared-cpu
+ * machine) stalled past 15s — clients on the Cloudflare path saw
+ * mid-response resets (IncompleteRead after partial/full body, writes
+ * landing server-side despite the client error), while direct
+ * fly.dev requests mostly survived. Keep the ordering
+ * keepAlive < headers < request, keepAlive above the proxies' 60s
+ * idle-reuse window, and request below Cloudflare's ~100s origin
+ * timeout so a genuinely stuck handler still dies here first.
+ */
+export const HUB_HTTP_TIMEOUTS = {
+  keepAliveTimeoutMs: 65_000,
+  headersTimeoutMs: 70_000,
+  requestTimeoutMs: 90_000,
+} as const;
+
 export const HUB_RATE_LIMITS = {
   /** Authenticated reads (polling/candles/alerts list): generous, per user. */
   userReadPerMin: 600,
@@ -221,8 +244,17 @@ export function createHubServer(deps: HubServerDeps) {
 
   const sendJsonTracked = (res: http.ServerResponse, status: number, body: unknown): void => {
     const serialized = JSON.stringify(body);
-    egress.record(Buffer.byteLength(serialized, "utf8"));
-    res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
+    const byteLength = Buffer.byteLength(serialized, "utf8");
+    egress.record(byteLength);
+    // Explicit Content-Length (never chunked): through the
+    // Cloudflare -> Fly proxy chain a chunked response whose final
+    // 0-chunk is lost to a socket reset reads as a truncated body
+    // even when every payload byte arrived. A known length lets
+    // proxies/clients frame the response exactly.
+    res.writeHead(status, {
+      "Content-Type": "application/json; charset=utf-8",
+      "Content-Length": String(byteLength),
+    });
     res.end(serialized);
   };
 
@@ -1435,10 +1467,12 @@ export function createHubServer(deps: HubServerDeps) {
     serveStatic(config.webDistDir, pathname, res);
   });
 
-  // Harden Node HTTP timeouts against Slowloris / slow-body attacks
-  server.headersTimeout = 10_000;
-  server.requestTimeout = 15_000;
-  server.keepAliveTimeout = 30_000;
+  // Proxy-safe HTTP timeouts (see HUB_HTTP_TIMEOUTS): ordered
+  // keepAlive < headers < request so pooled Cloudflare/Fly origin
+  // connections are never reaped mid-reuse or mid-response.
+  server.keepAliveTimeout = HUB_HTTP_TIMEOUTS.keepAliveTimeoutMs;
+  server.headersTimeout = HUB_HTTP_TIMEOUTS.headersTimeoutMs;
+  server.requestTimeout = HUB_HTTP_TIMEOUTS.requestTimeoutMs;
 
   // Hard cap inbound WS frames to 4 KB (client only sends small ping/subscribe JSON)
   const wss = new WebSocketServer({
@@ -1706,8 +1740,12 @@ function sendAuthError(res: http.ServerResponse, err: unknown): void {
 }
 
 function sendJson(res: http.ServerResponse, status: number, body: unknown): void {
-  res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
-  res.end(JSON.stringify(body));
+  const serialized = JSON.stringify(body);
+  res.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Content-Length": String(Buffer.byteLength(serialized, "utf8")),
+  });
+  res.end(serialized);
 }
 
 async function readBodyJson<T>(req: http.IncomingMessage, maxBytes = 64_000): Promise<T | null> {
@@ -1729,8 +1767,12 @@ async function readBodyJson<T>(req: http.IncomingMessage, maxBytes = 64_000): Pr
 
 function serveStatic(distDir: string, reqPath: string, res: http.ServerResponse): void {
   if (!fs.existsSync(distDir)) {
-    res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
-    res.end("Kandl Hub is running. Build apps/web or run Vite dev server on :5173.");
+    const text = "Kandl Hub is running. Build apps/web or run Vite dev server on :5173.";
+    res.writeHead(200, {
+      "Content-Type": "text/plain; charset=utf-8",
+      "Content-Length": String(Buffer.byteLength(text, "utf8")),
+    });
+    res.end(text);
     return;
   }
   const resolvedDist = path.resolve(distDir);
@@ -1744,6 +1786,18 @@ function serveStatic(distDir: string, reqPath: string, res: http.ServerResponse)
     filePath = path.join(resolvedDist, "index.html");
   }
   const ext = path.extname(filePath);
-  res.writeHead(200, { "Content-Type": MIME_TYPES[ext] || "application/octet-stream" });
+  // Content-Length from stat (never chunked) — same proxy-framing
+  // reason as sendJsonTracked; a lost final chunk otherwise reads
+  // as a truncated page/asset through Cloudflare -> Fly.
+  let size: number | null = null;
+  try {
+    size = fs.statSync(filePath).size;
+  } catch {
+    size = null;
+  }
+  res.writeHead(200, {
+    "Content-Type": MIME_TYPES[ext] || "application/octet-stream",
+    ...(size != null ? { "Content-Length": String(size) } : {}),
+  });
   fs.createReadStream(filePath).pipe(res);
 }
