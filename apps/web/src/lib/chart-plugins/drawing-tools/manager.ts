@@ -9,7 +9,6 @@ import { DrawingsPrimitive } from "./drawings-primitive";
 import { dist, type Pt, snapAngle } from "./geometry";
 import { hitTest } from "./hit-test";
 import { makeResolveCtx, type ResolveCtx, resolveEntry, timeToX, xToTime } from "./resolve";
-import { rightClickAction } from "./right-click";
 import type { DataPoint, DrawingCallbacks, Hit, ResolvedEntry } from "./types";
 
 // Releasing the pointer farther than this from the first anchor commits the
@@ -130,8 +129,6 @@ export interface DrawingToolsManagerOptions {
   timeframe: string;
   /** Account equity — drives the position tool's $-risk / size readout. */
   accountEquity?: number;
-  /** Symbol contract size (units per 1.0 lot) for position quantity. */
-  contractSize?: number;
   callbacks: DrawingCallbacks;
 }
 
@@ -193,7 +190,6 @@ export class DrawingToolsManager {
     this.primitive = new DrawingsPrimitive();
     this.primitive.setIntervalSec(opts.intervalSec);
     this.primitive.setAccountEquity(opts.accountEquity ?? 0);
-    this.primitive.setContractSize(opts.contractSize ?? 0);
     this.series.attachPrimitive(this.primitive);
     this.container.addEventListener("mousedown", this.handleMouseDown, true);
     this.container.addEventListener("dblclick", this.handleDblClick);
@@ -251,10 +247,6 @@ export class DrawingToolsManager {
 
   setAccountEquity(equity: number): void {
     this.primitive.setAccountEquity(equity);
-  }
-
-  setContractSize(contractSize: number): void {
-    this.primitive.setContractSize(contractSize);
   }
 
   /**
@@ -433,29 +425,12 @@ export class DrawingToolsManager {
       targetPrice: target,
       stopPrice: entry - (target - entry),
       riskPct: 1,
-      // Clean compact stats by default for new setups; saved defaults can
-      // override. Positions saved before compact mode have no flag and keep
-      // the full readout.
-      compactStats: true,
-      // Hidden at rest so zones don't cover candles; hover/select reveals.
-      posStatsMode: "hover",
-      width: 2,
     };
   }
 
   // ── Mouse handlers ─────────────────────────────────────────────────
 
   private handleMouseDown = (e: MouseEvent): void => {
-    if (e.button === 2) {
-      // Right-button press with a tool in hand on the plot: stop the chart
-      // panning under it, but do NOT put the tool down yet — that happens on
-      // contextmenu, otherwise the menu would open on the same click.
-      if (this.tool !== "none" && this.eventPos(e)) {
-        e.preventDefault();
-        e.stopPropagation();
-      }
-      return;
-    }
     if (e.button !== 0) return;
     const pos = this.eventPos(e);
     if (!pos) return;
@@ -570,41 +545,13 @@ export class DrawingToolsManager {
 
   private handleContextMenu = (e: MouseEvent): void => {
     const pos = this.eventPos(e);
-    // Outside the plot (price/time axis): the axis menu opens and an armed
-    // tool stays armed — TradingView behavior, handled by ChartPanel.
     if (!pos) return;
-    const hit = this.tool === "none" ? hitTest(this.resolveAll(), pos) : null;
-    const action = rightClickAction({
-      tool: this.tool,
-      placing: this.placing !== null,
-      pathPoints: this.tool === "path" ? (this.placing?.pathPoints?.length ?? 0) : 0,
-      keepDrawing: this.stayInMode,
-      onAxis: false,
-      hitDrawing: hit !== null,
-    });
-    if (action === "chart-menu" || action === "axis-menu") return;
+    const hit = hitTest(this.resolveAll(), pos);
+    if (!hit) return;
     e.preventDefault();
     e.stopPropagation();
-    if (action === "drawing-menu") {
-      if (!hit) return;
-      if (!this.selectedIds.includes(hit.id)) this.select([hit.id]);
-      this.cb.onContextMenu?.(hit.id, e.clientX, e.clientY);
-      return;
-    }
-    // Tool in hand takes this right-click: put it down, open no menu. The
-    // parent suppresses its chart menu for this click via the callback.
-    this.cb.onRightClickPutDown?.();
-    this.clearMeasure();
-    if (action === "put-down-finish-path") {
-      this.finishPath(true);
-      return;
-    }
-    // Abandon a half-placed drawing (position included — nothing drops) or
-    // simply deselect the armed tool. Keep-drawing mode does not save it.
-    this.cancelPlacement();
-    this.tool = "none";
-    this.applyCursor(null);
-    this.cb.onToolFinished();
+    if (!this.selectedIds.includes(hit.id)) this.select([hit.id]);
+    this.cb.onContextMenu?.(hit.id, e.clientX, e.clientY);
   };
 
   // ── Touch handlers ─────────────────────────────────────────────────
@@ -809,12 +756,6 @@ export class DrawingToolsManager {
       this.applyCursor(null);
     }
     if (this.tool !== "none") {
-      // Esc is the same put-down as right-click: a path with 2+ vertices
-      // finishes, anything half-placed is abandoned.
-      if (this.tool === "path" && (this.placing?.pathPoints?.length ?? 0) >= 2) {
-        this.finishPath(true);
-        return;
-      }
       this.tool = "none";
       this.cancelPlacement();
       this.applyCursor(null);
@@ -885,21 +826,16 @@ export class DrawingToolsManager {
     this.primitive.setPreview(this.makePath(points));
   }
 
-  private finishPath(forcePutDown = false): void {
+  private finishPath(): void {
     const points = this.placing?.pathPoints;
     if (!points || points.length < 2) {
       this.cancelPlacement();
-      if (forcePutDown) {
-        this.tool = "none";
-        this.applyCursor(null);
-        this.cb.onToolFinished();
-      }
       return;
     }
     // Style defaults for path drawings, like every other tool.
     const d = this.makePath(points);
     const def = this.styleDefaults[d.type];
-    this.commitDrawing(def ? { ...d, ...definedOnly(def), points: d.points } : d, forcePutDown);
+    this.commitDrawing(def ? { ...d, ...definedOnly(def), points: d.points } : d);
   }
 
   // Branches the measure tool (a throwaway readout) away from the persist path.
@@ -973,15 +909,13 @@ export class DrawingToolsManager {
     if (pt) this.commitPlacement(placing.p1, pt);
   }
 
-  private commitDrawing(d: DrawingLine, forcePutDown = false): void {
+  private commitDrawing(d: DrawingLine): void {
     this.placing = null;
     this.primitive.setPreview(null);
     this.drawings = [...this.drawings, d];
     this.primitive.setDrawings(this.drawings);
     this.cb.onAdd({ ...d });
-    // Keep-drawing keeps the tool armed — except a right-click/Esc finish,
-    // which puts it down even in keep-drawing mode (TradingView).
-    if (!forcePutDown && this.stayInMode && this.tool !== "none") return;
+    if (this.stayInMode && this.tool !== "none") return; // keep tool armed
     this.select([d.id]);
     this.tool = "none";
     this.applyCursor(null);

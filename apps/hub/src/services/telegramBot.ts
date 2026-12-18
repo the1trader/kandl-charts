@@ -1,7 +1,6 @@
 import crypto from "node:crypto";
 import type { HubConfig } from "../config.ts";
 import type { PlanTier } from "./entitlements.ts";
-import { InviteService } from "./invites.ts";
 import type {
   SqliteStore,
   TelegramBroadcastRecord,
@@ -510,58 +509,6 @@ export class TelegramBotService {
 
     // Owner-only Telegram commands from configured TELEGRAM_CHAT_ID
     const isOwnerChat = Boolean(this.config.telegramChatId && chatId === this.config.telegramChatId);
-
-    // Club invite generation (owner chat only): /invite [email], /allow <email>, /invites
-    if (isOwnerChat && (text === "/invite" || text.startsWith("/invite "))) {
-      const arg = text.slice("/invite".length).trim().toLowerCase();
-      const email = arg || null;
-      if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
-        await this.sendMessage(chatId, "Usage: <code>/invite</code> or <code>/invite member@email.com</code>");
-        return;
-      }
-      const created = new InviteService(this.store, this.config.appBaseUrl).createInvite({
-        email,
-        createdBy: "telegram-owner",
-      });
-      const expiry = new Date(created.expiresAt).toISOString().slice(0, 10);
-      await this.sendMessage(
-        chatId,
-        `🎟️ One-time club invite${email ? ` for <code>${escapeHtml(email)}</code>` : ""} (expires ${expiry}):\n${created.link}`,
-      );
-      return;
-    }
-
-    if (isOwnerChat && text.startsWith("/allow ")) {
-      const email = text.slice("/allow ".length).trim().toLowerCase();
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) {
-        await this.sendMessage(chatId, "Usage: <code>/allow member@email.com</code>");
-        return;
-      }
-      new InviteService(this.store, this.config.appBaseUrl).addAllowlist(email, "", "telegram-owner");
-      await this.sendMessage(
-        chatId,
-        `✅ <code>${escapeHtml(email)}</code> can now sign up directly at kandl.one — no invite link needed.`,
-      );
-      return;
-    }
-
-    if (isOwnerChat && text === "/invites") {
-      const svc = new InviteService(this.store, this.config.appBaseUrl);
-      const c = svc.counts();
-      const recent = svc
-        .listInvites(5)
-        .map(
-          (i) =>
-            `• ${i.status}${i.email ? ` · ${escapeHtml(i.email)}` : ""} · by ${escapeHtml(i.createdBy)} · ${new Date(i.createdAt).toISOString().slice(0, 10)}`,
-        )
-        .join("\n");
-      await this.sendMessage(
-        chatId,
-        `🎟️ Invites — active ${c.active} · used ${c.used} · revoked ${c.revoked} · expired ${c.expired} · allowlisted emails ${c.allowlisted}` +
-          (recent ? `\nRecent:\n${recent}` : ""),
-      );
-      return;
-    }
     if (isOwnerChat && text.startsWith("/broadcast_preview")) {
       const body = text.slice("/broadcast_preview".length).trim();
       const res = await this.sendBroadcast({

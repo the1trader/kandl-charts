@@ -1,5 +1,4 @@
 import { dist, distToSegment, type Pt, pointInBox } from "./geometry";
-import { alignedBlockOrigin, resolveTextAlign } from "./text-align";
 import type { Hit, HitCursor, PriceKey, ResolvedEntry, TimeKey } from "./types";
 
 const HANDLE_TOLERANCE = 8;
@@ -108,16 +107,11 @@ function hitText(e: ResolvedEntry, p: Pt, tol: Tol): Hit | null {
   const longest = lines.reduce((m, l) => Math.max(m, l.length), 4);
   const w = longest * size * 0.6;
   const h = lines.length * size * 1.3;
-  const origin = alignedBlockOrigin(
-    { x: e.x1, y: e.y1, width: 0, height: 0 },
-    { width: w, height: h },
-    resolveTextAlign(e.d),
-  );
   const inside =
-    p.x >= origin.x - tol.line &&
-    p.x <= origin.x + w + tol.line &&
-    p.y >= origin.y - tol.line &&
-    p.y <= origin.y + h + tol.line;
+    p.x >= e.x1 - tol.line &&
+    p.x <= e.x1 + w + tol.line &&
+    p.y >= e.y1 - tol.line &&
+    p.y <= e.y1 + h + tol.line;
   return inside
     ? { id: e.d.id, region: { kind: "point", timeKey: "time", priceKey: "price" } }
     : null;

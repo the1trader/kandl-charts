@@ -191,7 +191,7 @@ export class TcpBridgeServer {
           const bid = Number(msg.bid);
           const ask = Number(msg.ask);
           const ts = Number(msg.ts) || Date.now();
-          if (!symbol || !Number.isFinite(bid) || !Number.isFinite(ask)) continue;
+          if (!symbol || !Number.isFinite(bid) || !Number.isFinite(ask) || bid <= 0 || ask < bid) continue;
           this.status.lastTickAt = Date.now();
           this.callbacks.onTick({ symbol, bid, ask, timestamp: ts });
         } else if (msgType === "bars") {

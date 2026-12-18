@@ -2,9 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
   activePane,
   cycleActivePane,
-  DEFAULT_LAYOUT_SYNC,
-  shouldPropagateCrosshair,
-  shouldPropagateRange,
   parseLayout,
   serializeLayout,
   singleLayout,
@@ -103,46 +100,6 @@ describe("sync propagation", () => {
   });
 });
 
-describe("scroll & zoom (time) sync", () => {
-  it("defaults OFF for new layouts", () => {
-    expect(DEFAULT_LAYOUT_SYNC.time).toBe(false);
-    expect(singleLayout(seed).sync.time).toBe(false);
-  });
-
-  it("off: pan/zoom on one pane never propagates range to another", () => {
-    const layout = withLayoutKind(singleLayout(seed), "two-cols");
-    const [a, b] = layout.panes;
-    expect(shouldPropagateRange(layout.sync, a!.id, b!.id)).toBe(false);
-    expect(shouldPropagateRange(layout.sync, b!.id, a!.id)).toBe(false);
-  });
-
-  it("on: range propagates to other panes, never back to the source", () => {
-    let layout = withLayoutKind(singleLayout(seed), "two-cols");
-    layout = withSyncPref(layout, "time", true);
-    const [a, b] = layout.panes;
-    expect(shouldPropagateRange(layout.sync, a!.id, b!.id)).toBe(true);
-    expect(shouldPropagateRange(layout.sync, a!.id, a!.id)).toBe(false);
-  });
-
-  it("crosshair on + scroll&zoom off: cursor syncs, range does not", () => {
-    const layout = withLayoutKind(singleLayout(seed), "two-cols");
-    const [a, b] = layout.panes;
-    expect(layout.sync.crosshair).toBe(true);
-    expect(shouldPropagateCrosshair(layout.sync, a!.id, b!.id)).toBe(true);
-    expect(shouldPropagateRange(layout.sync, a!.id, b!.id)).toBe(false);
-    const off = withSyncPref(layout, "crosshair", false);
-    expect(shouldPropagateCrosshair(off.sync, a!.id, b!.id)).toBe(false);
-  });
-
-  it("toggle persists through serialize/parse (reload / account copy)", () => {
-    let layout = withLayoutKind(singleLayout(seed), "two-cols");
-    layout = withSyncPref(layout, "time", true);
-    expect(parseLayout(serializeLayout(layout), seed).sync.time).toBe(true);
-    layout = withSyncPref(layout, "time", false);
-    expect(parseLayout(serializeLayout(layout), seed).sync.time).toBe(false);
-  });
-});
-
 describe("pane cycling", () => {
   it("Tab wraps forward, Shift+Tab wraps backward", () => {
     let layout = withLayoutKind(singleLayout(seed), "three-cols");
@@ -176,68 +133,6 @@ describe("persistence shape", () => {
       expect(layout.panes.length).toBeGreaterThanOrEqual(1);
       expect(activePane(layout).symbol).toBe("XAUUSD");
     }
-  });
-
-  it("reload-then-split: restored pane-1 never collides with the new pane", () => {
-    // Pre-fix persisted blob: single pane with counter id. After reload
-    // the module counter restarted, so splitting reissued pane-1 and
-    // both panes shared one identity (sync-off changes hit both).
-    const restored = parseLayout(
-      JSON.stringify({
-        kind: "single",
-        panes: [{ id: "pane-1", symbol: "XAUUSD", timeframe: "15m" }],
-        activePaneId: "pane-1",
-        sync: { symbol: false, interval: false, crosshair: true, time: true },
-      }),
-      seed,
-    );
-    const split = withLayoutKind(restored, "two-cols");
-    expect(split.panes).toHaveLength(2);
-    expect(new Set(split.panes.map((p) => p.id)).size).toBe(2);
-    // Sync off: timeframe/symbol changes touch only the targeted pane.
-    const tfChanged = withPaneTimeframe(split, split.activePaneId, "5m");
-    expect(tfChanged.panes.map((p) => p.timeframe)).toEqual(["5m", "1h"]);
-    const symChanged = withPaneSymbol(split, split.panes[1]!.id, "EURUSD");
-    expect(symChanged.panes.map((p) => p.symbol)).toEqual(["XAUUSD", "EURUSD"]);
-    // Second pane is independently activatable.
-    const activated = withActivePane(split, split.panes[1]!.id);
-    expect(activated.activePaneId).toBe(split.panes[1]!.id);
-    expect(activePane(activated).timeframe).toBe("1h");
-  });
-
-  it("duplicate-id blob heals to unique ids on parse", () => {
-    const healed = parseLayout(
-      JSON.stringify({
-        kind: "two-cols",
-        panes: [
-          { id: "pane-1", symbol: "XAUUSD", timeframe: "15m" },
-          { id: "pane-1", symbol: "XAUUSD", timeframe: "15m" },
-        ],
-        activePaneId: "pane-1",
-        sync: { symbol: false, interval: false, crosshair: true, time: true },
-      }),
-      seed,
-    );
-    expect(new Set(healed.panes.map((p) => p.id)).size).toBe(2);
-    const changed = withPaneTimeframe(healed, healed.activePaneId, "5m");
-    expect(changed.panes.map((p) => p.timeframe)).toEqual(["5m", "15m"]);
-  });
-
-  it("sync-on still propagates after split from a restored layout", () => {
-    const restored = parseLayout(
-      JSON.stringify({
-        kind: "single",
-        panes: [{ id: "pane-1", symbol: "XAUUSD", timeframe: "15m" }],
-        activePaneId: "pane-1",
-        sync: { symbol: true, interval: true, crosshair: true, time: false },
-      }),
-      seed,
-    );
-    let split = withLayoutKind(restored, "two-cols");
-    split = withPaneSymbol(split, split.activePaneId, "GBPUSD");
-    expect(split.panes.map((p) => p.symbol)).toEqual(["GBPUSD", "GBPUSD"]);
-    split = withPaneTimeframe(split, split.activePaneId, "4h");
-    expect(split.panes.map((p) => p.timeframe)).toEqual(["4h", "4h"]);
   });
 
   it("invalid pane fields are repaired, pane count matches kind", () => {

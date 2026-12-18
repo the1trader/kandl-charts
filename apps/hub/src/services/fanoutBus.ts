@@ -11,12 +11,6 @@ export interface SubscriberClient {
   lastSeenAt: number;
   congestedSince: number | null;
   symbols: Set<string> | null;
-  /**
-   * Explicit `"SYMBOL:timeframe"` candle subscriptions (e.g. `"XAUUSD:15m"`).
-   * `null` = legacy unfiltered client (receives all candle timeframes for its
-   * subscribed symbols); non-null Set = strictly receives only active chart panes.
-   */
-  candleTopics: Set<string> | null;
   pending: Map<string, string>;
 }
 
@@ -87,6 +81,15 @@ export interface FanoutBusOptions {
 const DEFAULT_COALESCE_MS = 100;
 const DEFAULT_MAX_BUFFERED_BYTES = 64 * 1024;
 const DEFAULT_MAX_CONGESTED_MS = 10_000;
+/** Defense-in-depth caps (server also caps subscribe lists): a single
+ * connection must never grow hub memory without bound, whatever it asks for. */
+export const MAX_INTEREST_SYMBOLS = 50;
+export const MAX_PENDING_KEYS = 256;
+/** Non-coalesced sends (alert/status) bypass the soft coalesce ceiling so
+ * they are never delayed — but a consumer buffered past this hard multiple
+ * is stalled/dead; drop it instead of buffering without bound (OOM guard
+ * on the 256MB hub). */
+export const HARD_BUFFERED_MULTIPLE = 4;
 
 /**
  * Single-stream fan-out: one upstream feeds every connected device.
@@ -155,7 +158,6 @@ export class FanoutBus {
       lastSeenAt: Date.now(),
       congestedSince: null,
       symbols: null,
-      candleTopics: null,
       pending: new Map(),
     };
     this.clients.add(client);
@@ -265,36 +267,12 @@ export class FanoutBus {
       client.symbols = null;
       return;
     }
-    client.symbols = new Set(symbols.map((s) => s.toUpperCase()));
+    client.symbols = new Set(
+      symbols.slice(0, MAX_INTEREST_SYMBOLS).map((s) => s.toUpperCase()),
+    );
     for (const key of [...client.pending.keys()]) {
       const symbol = key.split(":")[1];
       if (symbol && !client.symbols.has(symbol)) client.pending.delete(key);
-    }
-  }
-
-  /**
-   * Restrict `type: "candle"` frames for `client` to active `"SYMBOL:timeframe"`
-   * topics (preserving timeframe case: `"1m"` vs `"1M"`). Pass `null` to revert
-   * to unfiltered mode; pass `[]` to mute candle frames while keeping ticks.
-   */
-  setCandleInterest(client: SubscriberClient, topics: string[] | null): void {
-    if (topics === null) {
-      client.candleTopics = null;
-      return;
-    }
-    const normalized = new Set<string>();
-    for (const raw of topics) {
-      const idx = raw.indexOf(":");
-      if (idx <= 0 || idx >= raw.length - 1) continue;
-      const sym = raw.slice(0, idx).trim().toUpperCase();
-      const tf = raw.slice(idx + 1).trim();
-      if (sym && tf) normalized.add(`${sym}:${tf}`);
-    }
-    client.candleTopics = normalized;
-    for (const key of [...client.pending.keys()]) {
-      if (!key.startsWith("candle:")) continue;
-      const topic = key.slice("candle:".length);
-      if (!normalized.has(topic)) client.pending.delete(key);
     }
   }
 
@@ -305,6 +283,15 @@ export class FanoutBus {
   }
 
   private sendRaw(client: SubscriberClient, raw: string): void {
+    if ((client.ws.bufferedAmount ?? 0) > this.maxBufferedBytes * HARD_BUFFERED_MULTIPLE) {
+      this.remove(client);
+      try {
+        client.ws.terminate();
+      } catch {
+        /* already closed */
+      }
+      return;
+    }
     try {
       client.ws.send(raw);
       this.onBytesSent?.(Buffer.byteLength(raw, "utf8"));
@@ -315,27 +302,23 @@ export class FanoutBus {
 
   broadcast(payload: FanoutPayload): void {
     if (this.clients.size === 0) return;
+    this.seq += 1;
+    const raw = JSON.stringify({ ...payload, seq: this.seq });
     const symbol = "symbol" in payload ? payload.symbol.toUpperCase() : null;
-    const candleTopic =
-      payload.type === "candle" && symbol ? `${symbol}:${payload.timeframe}` : null;
     const key = this.coalesceMs > 0 ? this.coalesceKey(payload) : null;
-    // Lazy-serialize: skip JSON.stringify and seq bump completely when no
-    // connected client subscribes to this symbol / candle timeframe.
-    let raw: string | null = null;
-    let matched = false;
     for (const client of this.clients) {
       if (client.ws.readyState !== WebSocket.OPEN) continue;
       if (symbol && client.symbols && !client.symbols.has(symbol)) continue;
-      if (candleTopic && client.candleTopics && !client.candleTopics.has(candleTopic)) continue;
-      if (raw === null) {
-        this.seq += 1;
-        raw = JSON.stringify({ ...payload, seq: this.seq });
+      if (key) {
+        if (!client.pending.has(key) && client.pending.size >= MAX_PENDING_KEYS) {
+          const oldest = client.pending.keys().next().value;
+          if (oldest !== undefined) client.pending.delete(oldest);
+        }
+        client.pending.set(key, raw);
       }
-      matched = true;
-      if (key) client.pending.set(key, raw);
       else this.sendRaw(client, raw);
     }
-    if (key && matched) this.scheduleFlush();
+    if (key) this.scheduleFlush();
   }
 
   broadcastCandle(candle: Extract<FanoutPayload, { type: "candle" }>): void {

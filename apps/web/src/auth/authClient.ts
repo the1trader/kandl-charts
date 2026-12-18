@@ -1,5 +1,6 @@
 import { getHubBaseUrl } from "../adapter/kandl-hub.ts";
 import { safeStorage } from "../lib/safe-storage.ts";
+import { getAccessToken, getRefreshToken, refreshSessionTokens } from "./sessionTokens.ts";
 
 /**
  * Client for the hub account API (apps/hub/src/services/auth.ts).
@@ -25,17 +26,27 @@ export interface AuthUser {
 
 export interface AuthSession {
   token: string;
+  accessToken?: string;
   expiresAt: number;
+  accessExpiresAt?: number;
+  refreshToken?: string;
+  refreshExpiresAt?: number;
   user: AuthUser;
+  emailVerificationRequired?: boolean;
 }
 
-/** Register may or may not sign the user in: when email confirmation is
- *  required the hub can withhold the session until the link is clicked. */
+/** Register may or may not sign the user in: with email confirmation
+ *  required (hub flag on) the hub withholds the session — and the user
+ *  record, enumeration-safe — until the link is clicked. Flag off
+ *  (default): auto-verified, session + user returned immediately. */
 export interface RegisterResult {
-  user: AuthUser;
+  user?: AuthUser;
   token?: string;
   sessionToken?: string;
   accessToken?: string;
+  refreshToken?: string;
+  refreshExpiresAt?: number;
+  accessExpiresAt?: number;
   expiresAt?: number;
   emailVerificationRequired?: boolean;
   mailerConfigured?: boolean;
@@ -44,8 +55,6 @@ export interface RegisterResult {
 export interface OkResult {
   ok?: boolean;
   user?: AuthUser;
-  /** Verify-email only: link was already redeemed and email is confirmed. */
-  alreadyVerified?: boolean;
   emailVerificationRequired?: boolean;
   mailerConfigured?: boolean;
   [key: string]: unknown;
@@ -55,37 +64,8 @@ export interface MeResponse {
   user: AuthUser | null;
   identity: string;
   via: "access-token" | "session" | "loopback" | "open-access";
-  isAdmin?: boolean;
   expiresAt?: number;
-}
-
-export interface CreatedInvite {
-  id: string;
-  code: string;
-  link: string;
-  email: string | null;
-  note: string;
-  expiresAt: number;
-}
-
-export interface InviteMetadata {
-  id: string;
-  email: string | null;
-  note: string;
-  createdBy: string;
-  createdAt: number;
-  expiresAt: number;
-  usedAt: number | null;
-  usedBy: string | null;
-  revokedAt: number | null;
-  status: "active" | "used" | "revoked" | "expired";
-}
-
-export interface AllowlistEntry {
-  email: string;
-  note: string;
-  addedBy: string;
-  createdAt: number;
+  emailVerificationRequired?: boolean;
 }
 
 export const HUB_UNAVAILABLE_MESSAGE =
@@ -106,7 +86,7 @@ export class AuthApiError extends Error {
 
 const REQUEST_TIMEOUT_MS = 10_000;
 
-async function authFetch<T>(path: string, init?: RequestInit): Promise<T> {
+async function authFetch<T>(path: string, init?: RequestInit, retried = false): Promise<T> {
   const base = getHubBaseUrl();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
@@ -122,6 +102,26 @@ async function authFetch<T>(path: string, init?: RequestInit): Promise<T> {
 
   const body: unknown = await res.json().catch(() => null);
   if (!res.ok) {
+    // Access token expired mid-flight: silent refresh, retry exactly once.
+    const headers = (init?.headers ?? {}) as Record<string, string>;
+    const sentAuth = headers.Authorization ?? "";
+    if (
+      res.status === 401 &&
+      !retried &&
+      sentAuth.startsWith("Bearer ") &&
+      path !== "/api/auth/refresh" &&
+      path !== "/api/auth/logout" &&
+      getRefreshToken()
+    ) {
+      const stale = sentAuth.slice(7).trim();
+      if (await refreshSessionTokens(stale)) {
+        return authFetch<T>(
+          path,
+          { ...init, headers: { ...headers, Authorization: `Bearer ${getAccessToken()}` } },
+          true,
+        );
+      }
+    }
     const err = (body ?? {}) as { error?: string; code?: string };
     // Static hosting (Vercel preview) answers /api/auth/* with an HTML
     // 404/405 — that is "no hub here", not a credentials problem.
@@ -174,7 +174,6 @@ export const authClient = {
     password: string;
     username?: string;
     name?: string;
-    inviteCode?: string;
   }): Promise<RegisterResult> {
     return authFetch<RegisterResult>("/api/auth/register", jsonPost(input));
   },
@@ -232,52 +231,14 @@ export const authClient = {
     });
   },
 
-  // ── Admin invites (session must be an ADMIN_USERS account) ──
-
-  createInvite(
-    token: string,
-    input: { email?: string; note?: string; expiresDays?: number },
-  ): Promise<CreatedInvite> {
-    return authFetch<CreatedInvite>("/api/admin/invites", jsonPost(input, token));
+  refresh(refreshToken: string): Promise<AuthSession> {
+    return authFetch<AuthSession>("/api/auth/refresh", jsonPost({ refreshToken }));
   },
 
-  listInvites(token: string): Promise<{ invites: InviteMetadata[] }> {
-    return authFetch<{ invites: InviteMetadata[] }>("/api/admin/invites", {
-      headers: { Authorization: `Bearer ${token}` },
-    });
-  },
-
-  revokeInvite(token: string, id: string): Promise<OkResult> {
-    return authFetch<OkResult>(`/api/admin/invites/${encodeURIComponent(id)}`, {
-      method: "DELETE",
-      headers: { Authorization: `Bearer ${token}` },
-    });
-  },
-
-  addAllowlist(
-    token: string,
-    input: { email: string; note?: string },
-  ): Promise<{ ok: boolean; entry: AllowlistEntry }> {
-    return authFetch<{ ok: boolean; entry: AllowlistEntry }>(
-      "/api/admin/allowlist",
-      jsonPost(input, token),
+  async logout(token: string, refreshToken?: string): Promise<void> {
+    await authFetch<{ ok: boolean }>(
+      "/api/auth/logout",
+      jsonPost(refreshToken ? { refreshToken } : {}, token),
     );
-  },
-
-  listAllowlist(token: string): Promise<{ allowlist: AllowlistEntry[] }> {
-    return authFetch<{ allowlist: AllowlistEntry[] }>("/api/admin/allowlist", {
-      headers: { Authorization: `Bearer ${token}` },
-    });
-  },
-
-  removeAllowlist(token: string, email: string): Promise<OkResult> {
-    return authFetch<OkResult>(`/api/admin/allowlist/${encodeURIComponent(email)}`, {
-      method: "DELETE",
-      headers: { Authorization: `Bearer ${token}` },
-    });
-  },
-
-  async logout(token: string): Promise<void> {
-    await authFetch<{ ok: boolean }>("/api/auth/logout", jsonPost({}, token));
   },
 };

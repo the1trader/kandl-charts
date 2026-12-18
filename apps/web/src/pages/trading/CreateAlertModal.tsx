@@ -1,6 +1,6 @@
 import { Bell, CheckCircle2, Send, ShieldAlert, Volume2, X } from "lucide-react";
 import { useEffect, useState } from "react";
-import { kandlAlertsApi, type PriceAlertItem } from "../../adapter/kandl-hub.ts";
+import { kandlAlertsApi } from "../../adapter/kandl-hub.ts";
 import { useTelegramAccount } from "../../hooks/useTelegramAccount.ts";
 import {
   ALERT_SOUND_OPTIONS,
@@ -22,8 +22,6 @@ export interface CreateAlertModalProps {
   defaultPrice?: number;
   defaultNote?: string;
   pipDigits?: number;
-  /** When set, the dialog edits this alert in place (never creates a copy). */
-  editingAlert?: PriceAlertItem | null;
 }
 
 type AlertTab = "settings" | "notifications";
@@ -32,11 +30,7 @@ export function CreateAlertModal(props: CreateAlertModalProps) {
   if (!props.open) return null;
   return (
     <CreateAlertModalInner
-      key={
-        props.editingAlert
-          ? `edit-${props.editingAlert.id}-${props.editingAlert.targetPrice}`
-          : `${props.symbol}-${props.defaultPrice ?? ""}-${props.defaultNote ?? ""}`
-      }
+      key={`${props.symbol}-${props.defaultPrice ?? ""}-${props.defaultNote ?? ""}`}
       {...props}
     />
   );
@@ -49,24 +43,19 @@ function CreateAlertModalInner({
   defaultPrice,
   defaultNote,
   pipDigits = 2,
-  editingAlert = null,
 }: CreateAlertModalProps) {
   const [tab, setTab] = useState<AlertTab>("settings");
-  const [selectedSymbol, setSelectedSymbol] = useState(editingAlert?.symbol ?? symbol);
-  const [condition, setCondition] = useState<"cross" | "above" | "below">(editingAlert?.condition ?? "cross");
+  const [selectedSymbol, setSelectedSymbol] = useState(symbol);
+  const [condition, setCondition] = useState<"cross" | "above" | "below">("cross");
   const [targetPrice, setTargetPrice] = useState(() =>
-    editingAlert
-      ? editingAlert.targetPrice.toFixed(pipDigits)
-      : defaultPrice != null && Number.isFinite(defaultPrice)
-        ? defaultPrice.toFixed(pipDigits)
-        : "",
+    defaultPrice != null && Number.isFinite(defaultPrice)
+      ? defaultPrice.toFixed(pipDigits)
+      : "",
   );
-  const [oneShot, setOneShot] = useState(editingAlert?.oneShot ?? true);
-  const [note, setNote] = useState(editingAlert?.note ?? defaultNote ?? "");
-  const [telegramEnabled, setTelegramEnabled] = useState(editingAlert?.telegramEnabled ?? true);
-  const [sound, setSound] = useState<AlertSoundId>(
-    () => (editingAlert?.sound as AlertSoundId | undefined) ?? getAlertSoundPreference(),
-  );
+  const [oneShot, setOneShot] = useState(true);
+  const [note, setNote] = useState(defaultNote ?? "");
+  const [telegramEnabled, setTelegramEnabled] = useState(true);
+  const [sound, setSound] = useState<AlertSoundId>(() => getAlertSoundPreference());
   const [busy, setBusy] = useState(false);
   const [showTgSetup, setShowTgSetup] = useState(false);
   const plan = usePlanState();
@@ -89,38 +78,23 @@ function CreateAlertModalInner({
     }
     setBusy(true);
     try {
-      if (editingAlert) {
-        await kandlAlertsApi.update(editingAlert.id, {
-          condition,
-          targetPrice: num,
-          note: note.trim(),
-          oneShot,
-          sound,
-          telegramEnabled,
-        });
-        toast.success(
-          "Alert updated",
-          `${selectedSymbol} ${condition.toUpperCase()} ${num.toFixed(pipDigits)}`,
-        );
-      } else {
-        await kandlAlertsApi.create({
-          symbol: selectedSymbol,
-          condition,
-          targetPrice: num,
-          note: note.trim(),
-          oneShot,
-          sound,
-          telegramEnabled,
-        });
-        toast.success(
-          "Alert created",
-          `${selectedSymbol} ${condition.toUpperCase()} ${num.toFixed(pipDigits)}`,
-        );
-      }
+      await kandlAlertsApi.create({
+        symbol: selectedSymbol,
+        condition,
+        targetPrice: num,
+        note: note.trim(),
+        oneShot,
+        sound,
+        telegramEnabled,
+      });
+      toast.success(
+        "Alert created",
+        `${selectedSymbol} ${condition.toUpperCase()} ${num.toFixed(pipDigits)}`,
+      );
       void refreshPlanState();
       onClose();
     } catch (err) {
-      toast.error("Alert failed", err instanceof Error ? err.message : editingAlert ? "Could not update alert" : "Could not create alert");
+      toast.error("Alert failed", err instanceof Error ? err.message : "Could not create alert");
     } finally {
       setBusy(false);
     }
@@ -140,7 +114,7 @@ function CreateAlertModalInner({
     >
       <div
         role="dialog"
-        aria-label={editingAlert ? "Edit Alert" : "Create Alert"}
+        aria-label="Create Alert"
         className="w-full max-w-[420px] rounded-xl border border-border/90 bg-card shadow-2xl overflow-hidden"
       >
         {/* Clean TradingView Header */}
@@ -148,13 +122,13 @@ function CreateAlertModalInner({
           <div className="flex items-center gap-2 min-w-0">
             <Bell className="h-4 w-4 shrink-0 text-muted-foreground" />
             <h2 className="truncate text-[15px] font-semibold tracking-tight text-foreground">
-              {editingAlert ? "Edit Alert on" : "Create Alert on"} {selectedSymbol}
+              Create Alert on {selectedSymbol}
             </h2>
             <span
-              title={`${plan.limits.label}: ${plan.limits.maxActiveAlerts} active alerts, ${plan.limits.telegramNotificationsPerDay} Telegram notifications/day, ${plan.limits.alertCooldownSec}s repeat cooldown`}
+              title={`${plan.limits.label}: ${plan.limits.alertsPerDay} alerts per day`}
               className="shrink-0 rounded bg-secondary px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground"
             >
-              {plan.activeAlerts}/{plan.limits.maxActiveAlerts} active
+              {plan.alertsToday}/{plan.limits.alertsPerDay}
             </span>
           </div>
           <button
@@ -200,18 +174,12 @@ function CreateAlertModalInner({
               <>
                 <div className="grid grid-cols-[100px_1fr] items-center gap-3">
                   <span className="text-[12.5px] text-muted-foreground">Symbol</span>
-                  {editingAlert ? (
-                    <div className="flex h-8 items-center rounded-md border border-border/60 bg-background/40 px-2.5 text-xs font-medium text-muted-foreground">
-                      {selectedSymbol}
-                    </div>
-                  ) : (
-                    <TvSelect
-                      value={selectedSymbol}
-                      options={symbolOptions}
-                      onChange={setSelectedSymbol}
-                      className="w-full h-8"
-                    />
-                  )}
+                  <TvSelect
+                    value={selectedSymbol}
+                    options={symbolOptions}
+                    onChange={setSelectedSymbol}
+                    className="w-full h-8"
+                  />
                 </div>
 
                 <div className="grid grid-cols-[100px_1fr] items-center gap-3">
@@ -315,7 +283,7 @@ function CreateAlertModalInner({
               <div className="space-y-3">
                 <TvCheckbox
                   label="Telegram Bot notification"
-                  hint={`24/7 server-side delivery even when browser is closed · ${plan.telegramToday}/${plan.limits.telegramNotificationsPerDay} Telegram notifications today on ${plan.limits.label}`}
+                  hint="24/7 server-side delivery even when browser is closed"
                   checked={telegramEnabled}
                   onChange={setTelegramEnabled}
                   right={<Send className="h-3.5 w-3.5 text-sky-400" />}
@@ -415,7 +383,7 @@ function CreateAlertModalInner({
               disabled={busy}
               className="h-8 rounded-md bg-foreground px-5 text-xs font-semibold text-background hover:opacity-90 disabled:opacity-50 transition-opacity"
             >
-              {busy ? (editingAlert ? "Saving…" : "Creating…") : editingAlert ? "Save" : "Create"}
+              {busy ? "Creating…" : "Create"}
             </button>
           </div>
         </form>

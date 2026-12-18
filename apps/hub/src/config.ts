@@ -66,6 +66,10 @@ export interface HubConfig {
   mailFrom?: string;
   /** Public app base URL for email links (default https://kandl.one). */
   appBaseUrl?: string;
+  /** Require email confirmation before login (EMAIL_VERIFICATION_REQUIRED=1).
+   *  Default OFF: sign-up auto-verifies and signs in immediately. Turn on
+   *  only once the mailer (Resend) is configured, or sign-ups lock out. */
+  emailVerificationRequired?: boolean;
   /** Allow anonymous visitors to watch default live prices/charts without sign-up (mutations stay 401 hard-gated). */
   publicWatchEnabled?: boolean;
   /** Hard global ceiling on concurrent WebSocket viewers (protects 256MB Fly VM & billing). */
@@ -82,10 +86,6 @@ export interface HubConfig {
   trustCloudflareHeaders?: boolean;
   /** Trust Fly.io's Fly-Client-IP header (defaults to true when FLY_APP_NAME is set). */
   trustFlyHeaders?: boolean;
-  /** Sign-up gate: `invite` (club members only, default) or `open`. */
-  signupMode?: "invite" | "open";
-  /** Optional shared secret for agent invite generation via `x-admin-token` header. */
-  inviteAdminToken?: string;
 }
 
 /** Parse `ACCESS_TOKENS=alice:secret1,bob:secret2` or legacy bare tokens. */
@@ -168,9 +168,6 @@ export function loadConfig(): HubConfig {
       wsUrl: process.env.CTRADER_WS_URL?.trim() || undefined,
     },
     simFallback: process.env.SIM_FALLBACK === "1",
-    // US2000 (Russell) and XCUUSD (copper) are intentionally absent: the
-    // broker catalog carries neither under any known spelling (verified live
-    // 2026-12-18). Their metadata/aliases remain for dynamic subscribe.
     symbols: parseList(process.env.SYMBOLS, [
       "XAUUSD",
       "XAGUSD",
@@ -184,18 +181,6 @@ export function loadConfig(): HubConfig {
       "US500",
       "US30",
       "XTIUSD",
-      "GER40",
-      "UK100",
-      "JP225",
-      "AUS200",
-      "FRA40",
-      "EU50",
-      "NZDUSD",
-      "USDCAD",
-      "USDCHF",
-      "EURGBP",
-      "XBRUSD",
-      "XNGUSD",
     ]),
     binanceCryptoEnabled: process.env.BINANCE_CRYPTO_ENABLED !== "0",
     cryptoSymbols: parseList(process.env.CRYPTO_SYMBOLS, [
@@ -250,6 +235,9 @@ export function loadConfig(): HubConfig {
     resendApiKey: process.env.RESEND_API_KEY?.trim() || "",
     mailFrom: process.env.MAIL_FROM?.trim() || "",
     appBaseUrl: (process.env.APP_BASE_URL?.trim() || "https://kandl.one").replace(/\/+$/, ""),
+    emailVerificationRequired:
+      process.env.EMAIL_VERIFICATION_REQUIRED === "1" ||
+      process.env.EMAIL_VERIFICATION_REQUIRED === "true",
     publicWatchEnabled: process.env.PUBLIC_WATCH_ENABLED === "1",
     maxTotalWs: Math.max(10, Number(process.env.MAX_TOTAL_WS || 120)),
     maxAnonWs: Math.max(5, Number(process.env.MAX_ANON_WS || 80)),
@@ -261,8 +249,5 @@ export function loadConfig(): HubConfig {
       process.env.TRUST_FLY_HEADERS !== undefined
         ? process.env.TRUST_FLY_HEADERS === "1"
         : Boolean(process.env.FLY_APP_NAME),
-    // Club-members-only by default; only an explicit SIGNUP_MODE=open opens it.
-    signupMode: process.env.SIGNUP_MODE?.trim().toLowerCase() === "open" ? "open" : "invite",
-    inviteAdminToken: process.env.INVITE_ADMIN_TOKEN?.trim() || "",
   };
 }

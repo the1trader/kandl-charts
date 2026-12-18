@@ -36,7 +36,6 @@ import {
 import {
   copyChartSnapshotToClipboard,
   downloadChartSnapshot,
-  resolveSnapshotUsername,
 } from "../../lib/chartSnapshot.ts";
 import { applyPaneMargins } from "../../lib/custom-indicators/pane-layout.ts";
 import { BandsIndicator } from "../../lib/chart-plugins/bands-indicator/bands-indicator.ts";
@@ -45,11 +44,6 @@ import {
   detectCrossings,
   playAlertBeep,
 } from "../../lib/chart-plugins/drawing-tools/line-alerts.ts";
-import { plusButtonLaneShift, stackMarkerYs } from "./alertMarkerLayout.ts";
-import { isPriceAxisX, isTimeAxisY, nextAxisTag, roundToTick } from "./axisPrice.ts";
-import { CreateAlertModal } from "./CreateAlertModal.tsx";
-import { applyOpacity } from "./settings/colorAlpha.ts";
-import { isDrawingVisibleOnTf } from "../../lib/chart-plugins/drawing-tools/drawing-visibility.ts";
 import { DrawingToolsManager } from "../../lib/chart-plugins/drawing-tools/manager.ts";
 import { CrosshairHighlightPrimitive } from "../../lib/chart-plugins/highlight-bar-crosshair/highlight-bar-crosshair.ts";
 import { SessionBreaks } from "../../lib/chart-plugins/session-breaks/session-breaks.ts";
@@ -58,13 +52,10 @@ import { TooltipPrimitive } from "../../lib/chart-plugins/tooltip/tooltip.ts";
 import type { IndicatorType } from "../../lib/indicators.ts";
 import { cn } from "../../lib/utils.ts";
 import { useAuthGate } from "../../auth/index.ts";
-import { getAuthState } from "../../auth/authStore.ts";
 import { api } from "../../services/api.ts";
-import { saveCachedCandles } from "../../services/candleCache.ts";
 import { queryKeys } from "../../services/queries.ts";
 import type { Candle, Order, Position, Symbol } from "../../services/schemas.ts";
 import { toast } from "../../services/toast.ts";
-import { wsClient } from "../../services/ws.ts";
 import {
   CHART_COLORS,
   type DrawingLine,
@@ -127,7 +118,6 @@ import { formatPositionPnlLabel } from "./positionPnlLabel.ts";
 import { useSlTpDrag } from "./useSlTpDrag.ts";
 import {
   getHubFeedStatus,
-  kandlAlertsApi,
   subscribeHubFeedStatus,
   type PriceAlertItem,
 } from "../../adapter/kandl-hub.ts";
@@ -208,7 +198,7 @@ function fetchOlderRange(
   timeframe: string,
   toMs: number,
   state: LoadMoreState,
-  onLoaded: (bars: Candle[], loadedTimeframe: string) => void,
+  onLoaded: (bars: Candle[]) => void,
 ): void {
   const windowMs = LOAD_MORE_WINDOW * timeframeMs(timeframe);
   api
@@ -228,9 +218,7 @@ function fetchOlderRange(
         }
       } else {
         state.emptyWindows = 0;
-        const typed = bars as Candle[];
-        saveCachedCandles(symbol, timeframe, typed, 0);
-        onLoaded(typed, timeframe);
+        onLoaded(bars as Candle[]);
       }
     })
     .catch(() => {
@@ -250,7 +238,7 @@ function makeHistoryLoader(
   timeframeRef: { current: string },
   seriesRef: { current: ISeriesApi<"Candlestick"> | null },
   stateRef: { current: LoadMoreState },
-  onLoaded: (bars: Candle[], loadedTimeframe: string) => void,
+  onLoaded: (bars: Candle[]) => void,
 ): (range: LogicalRange | null) => void {
   return (range) => {
     const series = seriesRef.current;
@@ -1153,27 +1141,26 @@ function useHiddenAlertMarkers(
   selectedSymbol: string,
   chartEpoch: number,
   priceTickKey: number | null,
-): { markers: HiddenAlertMarkerItem[]; scaleWidth: number; paneHeight: number } {
-  const [state, setState] = useState<{
-    markers: HiddenAlertMarkerItem[];
-    scaleWidth: number;
-    paneHeight: number;
-  }>({
+): { markers: HiddenAlertMarkerItem[]; scaleWidth: number } {
+  const [state, setState] = useState<{ markers: HiddenAlertMarkerItem[]; scaleWidth: number }>({
     markers: [],
     scaleWidth: 68,
-    paneHeight: 0,
   });
 
   const combined = useMemo(() => {
     if (!enabled) return [];
-    const list: Array<Omit<HiddenAlertMarkerItem, "y" | "displayY">> = alerts.map((a) => ({
+    const list: Array<{
+      id: string;
+      symbol: string;
+      price: number;
+      condition: "above" | "below" | "cross";
+      note?: string;
+    }> = alerts.map((a) => ({
       id: a.id,
       symbol: a.symbol,
       price: a.targetPrice,
       condition: a.condition,
       note: a.note || undefined,
-      enabled: a.enabled,
-      source: "hub" as const,
     }));
 
     // Also include alert-enabled horizontal line/ray drawings not already matched by a Hub alert
@@ -1189,8 +1176,6 @@ function useHiddenAlertMarkers(
         price: d.price,
         condition: "cross",
         note: d.text || undefined,
-        enabled: true,
-        source: "drawing" as const,
       });
     }
     return list;
@@ -1225,7 +1210,7 @@ function useHiddenAlertMarkers(
           next.push({ ...item, y: coord });
         }
       }
-      setState({ markers: next, scaleWidth: sw, paneHeight: height });
+      setState({ markers: next, scaleWidth: sw });
     };
     const schedule = () => {
       if (rafId) return;
@@ -1251,9 +1236,7 @@ function useHiddenAlertMarkers(
     };
   }, [chartRef, candleSeriesRef, containerRef, enabled, combined, chartEpoch, priceTickKey]);
 
-  return enabled && combined.length > 0
-    ? state
-    : { markers: [], scaleWidth: state.scaleWidth, paneHeight: state.paneHeight };
+  return enabled && combined.length > 0 ? state : { markers: [], scaleWidth: state.scaleWidth };
 }
 
 // Floating toolbar / settings dialog for the currently selected drawing.
@@ -1263,8 +1246,6 @@ function DrawingOverlays({
   selectedCount = 1,
   showSettings,
   currentTf,
-  accountEquity,
-  symbolContractSize,
   onPatchAll,
   onUpdate,
   onClone,
@@ -1277,8 +1258,6 @@ function DrawingOverlays({
   selectedCount?: number;
   showSettings: boolean;
   currentTf: string;
-  accountEquity?: number;
-  symbolContractSize?: number;
   onPatchAll?: (patch: Partial<DrawingLine>) => void;
   onUpdate: (d: DrawingLine) => void;
   onClone: () => void;
@@ -1293,8 +1272,6 @@ function DrawingOverlays({
       <DrawingSettingsDialog
         drawing={drawing}
         currentTf={currentTf}
-        accountEquity={accountEquity}
-        symbolContractSize={symbolContractSize}
         onUpdate={onUpdate}
         onRemove={onRemove}
         onClose={onCloseSettings}
@@ -1476,10 +1453,7 @@ export function ChartPanel({
   // ── Refs for smooth real-time streaming ────────────────
   const lastCandleRef = useRef<CandlestickData<Time> | null>(null);
   const lastLoadKeyRef = useRef<string>("");
-  const latestLiveCandleRef = useRef<{
-    key: string;
-    candle: typeof liveCandle | undefined;
-  }>({ key: "", candle: undefined });
+  const latestLiveCandleRef = useRef<typeof liveCandle | undefined>(undefined);
   // Authoritative server candle timestamp, normalised to unix MILLISECONDS —
   // used to ignore ticks that pre-date the latest server CandleUpdate.
   const liveCandleTsRef = useRef<number>(0);
@@ -1672,7 +1646,7 @@ export function ChartPanel({
   const visibleDrawings = useMemo(() => {
     if (chartPrefs.hideAllDrawings) return [];
     return drawings
-      .filter((d) => !d.hidden && isDrawingVisibleOnTf(d, timeframe))
+      .filter((d) => !d.hidden && (d.visibility !== "tf" || d.createdTf === timeframe))
       .map((d) => (chartPrefs.lockAllDrawings ? { ...d, locked: true } : d));
   }, [drawings, timeframe, chartPrefs.hideAllDrawings, chartPrefs.lockAllDrawings]);
 
@@ -1701,7 +1675,6 @@ export function ChartPanel({
   const magnetRef = useRef(magnetMode);
   const stayInModeRef = useRef(stayInDrawingMode);
   const accountEquityRef = useRef(accountEquity);
-  const symbolInfoRef = useRef(symbolInfo);
   const styleDefaultsRef = useRef(getStyleDefaults());
   const onAddDrawingRef = useRef(onAddDrawing);
   const onUpdateDrawingRef = useRef(onUpdateDrawing);
@@ -1726,10 +1699,6 @@ export function ChartPanel({
     accountEquityRef.current = accountEquity;
     drawingManagerRef.current?.setAccountEquity(accountEquity);
   }, [accountEquity]);
-  useEffect(() => {
-    symbolInfoRef.current = symbolInfo;
-    drawingManagerRef.current?.setContractSize(symbolInfo?.contractSize ?? 0);
-  }, [symbolInfo]);
   useEffect(() => {
     const refresh = () => {
       styleDefaultsRef.current = getStyleDefaults();
@@ -1934,7 +1903,6 @@ export function ChartPanel({
     if (!chart) return;
     chart.timeScale().resetTimeScale();
     chart.priceScale("right").applyOptions({ autoScale: true });
-    chart.priceScale("left").applyOptions({ autoScale: true });
     chart.timeScale().scrollToRealTime();
   }, []);
 
@@ -2011,7 +1979,7 @@ export function ChartPanel({
         onOpenCreateAlert(price);
         return;
       }
-      const rounded = roundToTick(price, symbolInfo?.tickSize ?? 0, effectiveDigits);
+      const rounded = parseFloat(price.toFixed(effectiveDigits));
       onAddDrawing({
         id: crypto.randomUUID(),
         type: "horizontal",
@@ -2022,12 +1990,12 @@ export function ChartPanel({
       });
       toast.info("Alert set", `${selectedSymbol} at ${rounded}`);
     },
-    [onOpenCreateAlert, onAddDrawing, effectiveDigits, timeframe, selectedSymbol, symbolInfo?.tickSize],
+    [onOpenCreateAlert, onAddDrawing, effectiveDigits, timeframe, selectedSymbol],
   );
 
   const handleDrawHorizontalLine = useCallback(
     (price: number) => {
-      const rounded = roundToTick(price, symbolInfo?.tickSize ?? 0, effectiveDigits);
+      const rounded = parseFloat(price.toFixed(effectiveDigits));
       const defaults = getStyleDefaults().horizontal;
       onAddDrawing({
         id: crypto.randomUUID(),
@@ -2041,12 +2009,12 @@ export function ChartPanel({
       });
       toast.info("Horizontal line", `${selectedSymbol} @ ${rounded.toFixed(effectiveDigits)}`);
     },
-    [onAddDrawing, effectiveDigits, timeframe, selectedSymbol, symbolInfo?.tickSize],
+    [onAddDrawing, effectiveDigits, timeframe, selectedSymbol],
   );
 
   const handleDrawHorizontalAlertLine = useCallback(
     (price: number) => {
-      const rounded = roundToTick(price, symbolInfo?.tickSize ?? 0, effectiveDigits);
+      const rounded = parseFloat(price.toFixed(effectiveDigits));
       onAddDrawing({
         id: crypto.randomUUID(),
         type: "horizontal",
@@ -2058,7 +2026,7 @@ export function ChartPanel({
       });
       toast.info("Alert line set", `${selectedSymbol} @ ${rounded.toFixed(effectiveDigits)}`);
     },
-    [onAddDrawing, effectiveDigits, timeframe, selectedSymbol, symbolInfo?.tickSize],
+    [onAddDrawing, effectiveDigits, timeframe, selectedSymbol],
   );
 
   const handleToggleIndicatorVisibility = useCallback(
@@ -2279,196 +2247,12 @@ export function ChartPanel({
     chartRef,
     candleSeriesRef,
     containerRef,
-    true,
+    !chartPrefs.showAlertLines,
     activeSymbolAlerts,
     drawings,
     selectedSymbol,
     chartEpoch,
     countdownAnchorPrice,
-  );
-
-  // ── Alert marker actions (TV: click → Edit / Pause / Delete popover) ──
-  const [editingAlert, setEditingAlert] = useState<PriceAlertItem | null>(null);
-  // Lines hidden → every alert is a bell; lines shown → only paused bells
-  // (active alerts already have their line + axis label).
-  const visibleAlertMarkers = useMemo(() => {
-    const list = chartPrefs.showAlertLines
-      ? hiddenAlertMarkers.markers.filter((m) => m.enabled === false)
-      : hiddenAlertMarkers.markers;
-    const stacked = stackMarkerYs(list);
-    return list.map((m) => ({ ...m, displayY: stacked.get(m.id) ?? m.y }));
-  }, [hiddenAlertMarkers.markers, chartPrefs.showAlertLines]);
-  const plusLaneShift = axisQuickAdd
-    ? plusButtonLaneShift(
-        axisQuickAdd.y,
-        visibleAlertMarkers.map((m) => m.displayY ?? m.y),
-      )
-    : 0;
-  const alertPriceFromY = useCallback((y: number): number | null => {
-    const price = candleSeriesRef.current?.coordinateToPrice(y);
-    return typeof price === "number" && Number.isFinite(price) && price > 0 ? price : null;
-  }, []);
-  const drawingForMarker = useCallback(
-    (marker: HiddenAlertMarkerItem) =>
-      marker.source === "drawing"
-        ? drawings.find((d) => `drawing-${d.id}` === marker.id)
-        : undefined,
-    [drawings],
-  );
-  const handleEditAlertMarker = useCallback(
-    (marker: HiddenAlertMarkerItem) => {
-      if (marker.source === "drawing") {
-        const d = drawingForMarker(marker);
-        if (d) {
-          setSelectedDrawingIds([d.id]);
-          setShowDrawingSettings(true);
-        }
-        return;
-      }
-      const alert = activeSymbolAlerts.find((a) => a.id === marker.id);
-      if (alert) setEditingAlert(alert);
-    },
-    [activeSymbolAlerts, drawingForMarker],
-  );
-  const handleToggleAlertMarker = useCallback(
-    (marker: HiddenAlertMarkerItem) => {
-      const paused = marker.enabled === false;
-      if (marker.source === "drawing") {
-        const d = drawingForMarker(marker);
-        if (!d) return;
-        onUpdateDrawing?.({ ...d, alertEnabled: false });
-        toast.withAction(
-          "info",
-          "Alert paused",
-          `${marker.symbol} alert line at ${marker.price.toFixed(effectiveDigits)}`,
-          {
-            label: "Undo",
-            onAction: () => onUpdateDrawing?.({ ...d, alertEnabled: true }),
-          },
-        );
-        return;
-      }
-      void kandlAlertsApi
-        .update(marker.id, { enabled: paused })
-        .then(() => {
-          toast.withAction(
-            "info",
-            paused ? "Alert resumed" : "Alert paused",
-            `${marker.symbol} at ${marker.price.toFixed(effectiveDigits)}`,
-            {
-              label: "Undo",
-              onAction: () => {
-                void kandlAlertsApi.update(marker.id, { enabled: !paused }).catch(() => {
-                  toast.error("Undo failed", "Could not restore the alert state");
-                });
-              },
-            },
-          );
-        })
-        .catch((err: unknown) => {
-          toast.error(
-            paused ? "Resume failed" : "Pause failed",
-            err instanceof Error ? err.message : "Could not update the alert",
-          );
-        });
-    },
-    [drawingForMarker, effectiveDigits, onUpdateDrawing],
-  );
-  const handleDeleteAlertMarker = useCallback(
-    (marker: HiddenAlertMarkerItem) => {
-      if (marker.source === "drawing") {
-        const d = drawingForMarker(marker);
-        if (!d) return;
-        onRemoveDrawing?.(d.id);
-        toast.withAction(
-          "info",
-          "Alert line deleted",
-          `${marker.symbol} at ${marker.price.toFixed(effectiveDigits)}`,
-          { label: "Undo", onAction: () => onAddDrawing(d) },
-        );
-        return;
-      }
-      const alert = activeSymbolAlerts.find((a) => a.id === marker.id);
-      void kandlAlertsApi
-        .remove(marker.id)
-        .then(() => {
-          toast.withAction(
-            "info",
-            "Alert deleted",
-            `${marker.symbol} at ${marker.price.toFixed(effectiveDigits)}`,
-            {
-              label: "Undo",
-              onAction: () => {
-                if (!alert) return;
-                void kandlAlertsApi
-                  .create({
-                    symbol: alert.symbol,
-                    condition: alert.condition,
-                    targetPrice: alert.targetPrice,
-                    note: alert.note,
-                    oneShot: alert.oneShot,
-                    sound: alert.sound,
-                    telegramEnabled: alert.telegramEnabled,
-                  })
-                  .then(async (created) => {
-                    // Recreate preserves every user field; a paused alert
-                    // is re-paused so Undo restores the exact prior state.
-                    if (!alert.enabled) {
-                      await kandlAlertsApi.update(created.id, { enabled: false });
-                    }
-                    toast.success("Alert restored", `${alert.symbol} at ${alert.targetPrice}`);
-                  })
-                  .catch(() => {
-                    toast.error("Undo failed", "Could not recreate the alert");
-                  });
-              },
-            },
-          );
-        })
-        .catch((err: unknown) => {
-          toast.error(
-            "Delete failed",
-            err instanceof Error ? err.message : "Could not delete the alert",
-          );
-        });
-    },
-    [activeSymbolAlerts, drawingForMarker, effectiveDigits, onAddDrawing, onRemoveDrawing],
-  );
-  const handleMoveAlertMarker = useCallback(
-    (marker: HiddenAlertMarkerItem, rawPrice: number) => {
-      const newPrice = roundToTick(rawPrice, symbolInfo?.tickSize ?? 0, effectiveDigits);
-      if (newPrice === marker.price) return;
-      const label = `${marker.symbol} ${marker.price.toFixed(effectiveDigits)} → ${newPrice.toFixed(effectiveDigits)}`;
-      if (marker.source === "drawing") {
-        const d = drawingForMarker(marker);
-        if (!d) return;
-        onUpdateDrawing?.({ ...d, price: newPrice });
-        toast.withAction("info", "Alert moved", label, {
-          label: "Undo",
-          onAction: () => onUpdateDrawing?.({ ...d, price: marker.price }),
-        });
-        return;
-      }
-      void kandlAlertsApi
-        .update(marker.id, { targetPrice: newPrice })
-        .then(() => {
-          toast.withAction("info", "Alert moved", label, {
-            label: "Undo",
-            onAction: () => {
-              void kandlAlertsApi
-                .update(marker.id, { targetPrice: marker.price })
-                .catch(() => toast.error("Undo failed", "Could not move the alert back"));
-            },
-          });
-        })
-        .catch((err: unknown) => {
-          toast.error(
-            "Move failed",
-            err instanceof Error ? err.message : "Could not move the alert",
-          );
-        });
-    },
-    [drawingForMarker, effectiveDigits, onUpdateDrawing, symbolInfo?.tickSize],
   );
 
   // Global toolbar / hotkey command bridge (snapshot, settings, reset view, object tree)
@@ -2479,9 +2263,6 @@ export function ChartPanel({
       timeframe,
       priceText: tick ? tick.bid.toFixed(effectiveDigits) : undefined,
       isDark,
-      // "@username" watermark when signed in; undefined = logo-only stamp.
-      username: resolveSnapshotUsername(getAuthState().user),
-      pixelRatio: window.devicePixelRatio,
     });
     const onSnapshotCopy = () => {
       const chart = chartRef.current;
@@ -2617,15 +2398,15 @@ export function ChartPanel({
         mode:
           initPrefs.crosshairMode === "magnet" ? CrosshairMode.Magnet : CrosshairMode.Normal,
         vertLine: {
-          color: applyOpacity(initColors.crosshair, initPrefs.crosshairOpacity),
-          width: initPrefs.crosshairWidth as 1 | 2 | 3 | 4,
+          color: initColors.crosshair,
+          width: 1,
           style: toLineStyle(initPrefs.crosshairStyle),
           labelBackgroundColor: "#363a45",
           labelVisible: initPrefs.showCrosshairLabels,
         },
         horzLine: {
-          color: applyOpacity(initColors.crosshair, initPrefs.crosshairOpacity),
-          width: initPrefs.crosshairWidth as 1 | 2 | 3 | 4,
+          color: initColors.crosshair,
+          width: 1,
           style: toLineStyle(initPrefs.crosshairStyle),
           labelBackgroundColor: "#363a45",
           labelVisible: initPrefs.showCrosshairLabels,
@@ -2730,9 +2511,7 @@ export function ChartPanel({
           const p = candleSeries.coordinateToPrice(param.point.y);
           if (typeof p === "number" && Number.isFinite(p) && p > 0) {
             const scaleWidth = Math.max(56, Math.round(chart.priceScale("right").width() || 68));
-            // Whole-pixel tag + dedupe: no re-render jitter between the
-            // crosshair y and the wrapper mousemove y sources.
-            setAxisQuickAdd((prev) => nextAxisTag(prev, param.point!.y, p, scaleWidth));
+            setAxisQuickAdd({ y: param.point.y, price: p, scaleWidth });
           }
         }
       }
@@ -2779,7 +2558,6 @@ export function ChartPanel({
       intervalSec: (timeframeMs(timeframeRef.current)) / 1000,
       timeframe: timeframeRef.current,
       accountEquity: accountEquityRef.current,
-      contractSize: symbolInfoRef.current?.contractSize ?? 0,
       callbacks: {
         onAdd: (d) => onAddDrawingRef.current(d),
         onUpdate: (d) => onUpdateDrawingRef.current?.(d),
@@ -2797,13 +2575,6 @@ export function ChartPanel({
           drawingMenuOpenedRef.current = true;
           setSelectedDrawingIds([id]);
           setContextMenu({ id, x: clientX, y: clientY });
-        },
-        // Right-click put an armed tool down (TV): suppress the chart menu
-        // for this click; the next right-click opens it.
-        onRightClickPutDown: () => {
-          drawingMenuOpenedRef.current = true;
-          setChartMenu(null);
-          setPriceScaleMenu(null);
         },
         onSelectTool: (t) => onDrawingToolSelectRef.current?.(t),
         onUndo: () => onUndoDrawingRef.current?.(),
@@ -2828,9 +2599,9 @@ export function ChartPanel({
       timeframeRef,
       candleSeriesRef,
       loadMoreRef,
-      (bars, loadedTimeframe) => {
-        if (historyLoadCancelled || loadedTimeframe !== timeframeRef.current) return;
-        const view = `${selectedSymbol}:${loadedTimeframe}`;
+      (bars) => {
+        if (historyLoadCancelled) return;
+        const view = `${selectedSymbol}:${timeframeRef.current}`;
         setHistoricalExtra((prev) =>
           prev.view === view
             ? { view, bars: [...bars, ...prev.bars] }
@@ -3073,14 +2844,12 @@ export function ChartPanel({
       crosshair: {
         mode: chartPrefs.crosshairMode === "magnet" ? CrosshairMode.Magnet : CrosshairMode.Normal,
         vertLine: {
-          color: applyOpacity(colors.crosshair, chartPrefs.crosshairOpacity),
-          width: chartPrefs.crosshairWidth as 1 | 2 | 3 | 4,
+          color: colors.crosshair,
           style: chLineStyle,
           labelVisible: chartPrefs.showCrosshairLabels,
         },
         horzLine: {
-          color: applyOpacity(colors.crosshair, chartPrefs.crosshairOpacity),
-          width: chartPrefs.crosshairWidth as 1 | 2 | 3 | 4,
+          color: colors.crosshair,
           style: chLineStyle,
           labelVisible: chartPrefs.showCrosshairLabels,
         },
@@ -3129,8 +2898,6 @@ export function ChartPanel({
     chartPrefs.gridStyle,
     chartPrefs.crosshairMode,
     chartPrefs.crosshairStyle,
-    chartPrefs.crosshairWidth,
-    chartPrefs.crosshairOpacity,
     chartPrefs.showCrosshairLabels,
     chartPrefs.priceScaleMode,
     chartPrefs.priceScaleInverted,
@@ -3152,11 +2919,6 @@ export function ChartPanel({
       (timeframeMs(timeframe)) / 1000,
     );
   }, [timeframe]);
-
-  // Narrow live WS candle stream strictly to active chart pane(s) (+ base TF).
-  useEffect(() => {
-    return wsClient.retainCandleTopic(selectedSymbol, timeframe);
-  }, [selectedSymbol, timeframe]);
 
   // Bundle the refs/config the real-time helpers need. Reads colors & prefs from
   // refs so toggling preferences never changes `makeRtCtx` identity or triggers
@@ -3189,14 +2951,10 @@ export function ChartPanel({
     [timeframe, sessionAlignment, selectedSymbol, queryClient, syncAltLiveBar],
   );
 
-  // Keep latest live candle tagged with its symbol:timeframe key (avoids stale
-  // closure AND prevents replaying a previous timeframe's live bar on TF switch).
+  // Keep latest live candle in a ref (avoids stale closure in setData effect)
   useEffect(() => {
-    latestLiveCandleRef.current = {
-      key: `${selectedSymbol}:${timeframe}`,
-      candle: liveCandle,
-    };
-  }, [liveCandle, selectedSymbol, timeframe]);
+    latestLiveCandleRef.current = liveCandle;
+  }, [liveCandle]);
 
   // Update candle data from server (historical fetch / periodic sync / style change)
   useEffect(() => {
@@ -3248,8 +3006,7 @@ export function ChartPanel({
 
     setLegend(legendFromSeries(rawChartData, volumeData));
 
-    const buffered =
-      latestLiveCandleRef.current.key === loadKey ? latestLiveCandleRef.current.candle : undefined;
+    const buffered = latestLiveCandleRef.current;
     const lastHistBarSec = (rawChartData[rawChartData.length - 1]?.time as number) ?? 0;
     if (!isNewChart) {
       // Periodic refetch / prepend / style update — preserve viewport, re-apply live bar.
@@ -3276,11 +3033,8 @@ export function ChartPanel({
   useEffect(() => {
     const series = candleSeriesRef.current;
     if (!series || !liveCandle || !lastCandleRef.current) return;
-    // Never paint a live candle for a new symbol/timeframe onto the previous
-    // series while the new timeframe's candles are still loading.
-    if (lastLoadKeyRef.current !== `${selectedSymbol}:${timeframe}`) return;
     applyServerCandle(liveCandle, makeRtCtx(series));
-  }, [liveCandle, makeRtCtx, selectedSymbol, timeframe]);
+  }, [liveCandle, makeRtCtx]);
 
   // Secondary: tick-based smoothing between server CandleUpdate pulses.
   // Server CandleUpdate is authoritative — when it arrives next it will
@@ -3288,11 +3042,8 @@ export function ChartPanel({
   useEffect(() => {
     const series = candleSeriesRef.current;
     if (!series || !tick) return;
-    // Never paint ticks for a new symbol/timeframe onto the previous series
-    // before setData() has loaded the active view's candles.
-    if (lastLoadKeyRef.current !== `${selectedSymbol}:${timeframe}`) return;
     applyTick(tick, makeRtCtx(series));
-  }, [tick, makeRtCtx, selectedSymbol, timeframe]);
+  }, [tick, makeRtCtx]);
 
   // ── Line-cross price alerts (client-side, in-session) ──────────
   // Fire a toast + beep when the live mid price crosses an alert-enabled
@@ -3458,7 +3209,11 @@ export function ChartPanel({
             56,
             Math.round(chartRef.current?.priceScale("right").width() || 68),
           );
-          setAxisQuickAdd((prev) => nextAxisTag(prev, y, p, scaleWidth));
+          setAxisQuickAdd((prev) =>
+            prev && Math.abs(prev.y - y) < 0.5 && prev.scaleWidth === scaleWidth
+              ? prev
+              : { y, price: p, scaleWidth },
+          );
         }
       }
     },
@@ -3564,8 +3319,6 @@ export function ChartPanel({
         selectedCount={selectedDrawings.length}
         showSettings={showDrawingSettings}
         currentTf={timeframe}
-        accountEquity={accountEquity}
-        symbolContractSize={symbolInfo?.contractSize ?? 0}
         onPatchAll={handleBulkPatchDrawings}
         onUpdate={(d) => onUpdateDrawing?.(d)}
         onClone={handleCloneDrawing}
@@ -3706,26 +3459,7 @@ export function ChartPanel({
         ref={containerRef}
         className="w-full h-full cursor-crosshair"
         onContextMenu={handleChartContextMenu}
-        onDoubleClick={(e) => {
-          const chart = chartRef.current;
-          const rect = e.currentTarget.getBoundingClientRect();
-          const x = e.clientX - rect.left;
-          const y = e.clientY - rect.top;
-          // TradingView: double-click the price bar = fit/reset view.
-          // Distinguished by the actual price-scale width, so plot
-          // double-click (settings / drawing settings) is untouched.
-          const side = chartPrefs.scalesPlacement === "left" ? "left" : "right";
-          const scaleWidth = chart?.priceScale(side).width() ?? 0;
-          if (chart && isPriceAxisX(x, rect.width, scaleWidth, side)) {
-            handleResetView();
-            return;
-          }
-          const axisHeight = chart?.timeScale().height() ?? 0;
-          if (chart && isTimeAxisY(y, rect.height, axisHeight)) {
-            chart.timeScale().resetTimeScale();
-            chart.timeScale().scrollToRealTime();
-            return;
-          }
+        onDoubleClick={() => {
           if (drawingTool === "none" && selectedDrawingIds.length === 0) {
             openChartSettings();
           }
@@ -3788,31 +3522,13 @@ export function ChartPanel({
       )}
 
       {/* TradingView-style side-arrow alert markers when alert lines are hidden (hover expands + shows preview line) */}
-      {visibleAlertMarkers.length > 0 && (
+      {!chartPrefs.showAlertLines && hiddenAlertMarkers.markers.length > 0 && (
         <PriceAxisAlertMarkers
-          markers={visibleAlertMarkers}
+          markers={hiddenAlertMarkers.markers}
           pipDigits={effectiveDigits}
           priceScaleWidth={hiddenAlertMarkers.scaleWidth}
           alertColor={chartPrefs.colorAlertLine || "#f59e0b"}
-          lastPrice={countdownAnchorPrice}
-          lastPriceY={lastPriceY}
-          paneHeight={hiddenAlertMarkers.paneHeight}
-          priceFromY={alertPriceFromY}
-          onEditAlert={handleEditAlertMarker}
-          onToggleAlert={handleToggleAlertMarker}
-          onDeleteAlert={handleDeleteAlertMarker}
-          onMoveAlert={handleMoveAlertMarker}
-        />
-      )}
-
-      {editingAlert && (
-        <CreateAlertModal
-          open
-          onClose={() => setEditingAlert(null)}
-          symbol={editingAlert.symbol}
-          symbols={[{ name: editingAlert.symbol }]}
-          pipDigits={effectiveDigits}
-          editingAlert={editingAlert}
+          onClickAlert={(marker) => onOpenCreateAlert?.(marker.price)}
         />
       )}
 
@@ -3823,7 +3539,6 @@ export function ChartPanel({
           price={axisQuickAdd.price}
           pipDigits={effectiveDigits}
           priceScaleWidth={axisQuickAdd.scaleWidth}
-          laneShift={plusLaneShift}
           symbol={selectedSymbol}
           tick={tick}
           menuOpen={axisMenuOpen}

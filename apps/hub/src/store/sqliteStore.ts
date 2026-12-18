@@ -66,6 +66,22 @@ export interface StoredSession {
   createdAt: number;
   expiresAt: number;
   lastSeenAt: number;
+  /** Token family (one login/device). Null = legacy 30-day session issued
+   *  before refresh tokens; those keep working until natural expiry. */
+  familyId: string | null;
+}
+
+export interface StoredRefreshToken {
+  /** SHA-256 hex of the refresh token — the raw token is never stored. */
+  tokenHash: string;
+  familyId: string;
+  userId: string;
+  createdAt: number;
+  /** Absolute family expiry; rotation never extends past this. */
+  expiresAt: number;
+  /** Set when this token was exchanged for a successor. A rotated token
+   *  presented again after the multi-tab grace window = theft signal. */
+  rotatedAt: number | null;
 }
 
 export interface AlertLogEntry {
@@ -78,8 +94,6 @@ export interface AlertLogEntry {
   direction: "above" | "below";
   label: string;
   timestamp: number;
-  /** True when a Telegram send was reserved for this firing (daily-cap accounting). */
-  telegramSent?: boolean;
 }
 
 export interface TelegramLinkRecord {
@@ -115,28 +129,6 @@ export interface TelegramBotUserRecord {
   deletedAt: number | null;
   startedAt: number;
   updatedAt: number;
-}
-
-export interface StoredInvite {
-  id: string;
-  /** SHA-256 hex of the one-time code — plaintext is returned once, never stored. */
-  codeHash: string;
-  /** Bound email (lowercase) or null = any email may redeem. */
-  email: string | null;
-  note: string;
-  createdBy: string;
-  createdAt: number;
-  expiresAt: number;
-  usedAt: number | null;
-  usedBy: string | null;
-  revokedAt: number | null;
-}
-
-export interface AllowlistEntry {
-  email: string; // lowercase PK
-  note: string;
-  addedBy: string;
-  createdAt: number;
 }
 
 export interface TelegramBroadcastRecord {
@@ -243,6 +235,22 @@ export class SqliteStore {
       CREATE INDEX IF NOT EXISTS idx_auth_sessions_expiry
         ON auth_sessions(expires_at);
 
+      CREATE TABLE IF NOT EXISTS refresh_tokens (
+        token_hash TEXT PRIMARY KEY,
+        family_id TEXT NOT NULL,
+        user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL,
+        rotated_at INTEGER
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_refresh_tokens_family
+        ON refresh_tokens(family_id);
+      CREATE INDEX IF NOT EXISTS idx_refresh_tokens_user
+        ON refresh_tokens(user_id);
+      CREATE INDEX IF NOT EXISTS idx_refresh_tokens_expiry
+        ON refresh_tokens(expires_at);
+
       CREATE TABLE IF NOT EXISTS auth_tokens (
         token_hash TEXT PRIMARY KEY,
         user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -294,40 +302,6 @@ export class SqliteStore {
         updated_at INTEGER NOT NULL
       );
 
-      CREATE TABLE IF NOT EXISTS invites (
-        id TEXT PRIMARY KEY,
-        code_hash TEXT NOT NULL UNIQUE,
-        email TEXT,
-        note TEXT NOT NULL DEFAULT '',
-        created_by TEXT NOT NULL DEFAULT '',
-        created_at INTEGER NOT NULL,
-        expires_at INTEGER NOT NULL,
-        used_at INTEGER,
-        used_by TEXT,
-        revoked_at INTEGER
-      );
-
-      CREATE INDEX IF NOT EXISTS idx_invites_created
-        ON invites(created_at DESC);
-
-      CREATE TABLE IF NOT EXISTS signup_allowlist (
-        email TEXT PRIMARY KEY,
-        note TEXT NOT NULL DEFAULT '',
-        added_by TEXT NOT NULL DEFAULT '',
-        created_at INTEGER NOT NULL
-      );
-
-      CREATE TABLE IF NOT EXISTS auth_rate_events (
-        id INTEGER PRIMARY KEY AUTOINCREMENT,
-        bucket TEXT NOT NULL,
-        created_at INTEGER NOT NULL
-      );
-
-      CREATE INDEX IF NOT EXISTS idx_auth_rate_bucket
-        ON auth_rate_events(bucket, created_at);
-      CREATE INDEX IF NOT EXISTS idx_auth_rate_created
-        ON auth_rate_events(created_at);
-
       CREATE TABLE IF NOT EXISTS telegram_broadcasts (
         id TEXT PRIMARY KEY,
         sender_user_id TEXT NOT NULL,
@@ -365,8 +339,12 @@ export class SqliteStore {
         `UPDATE users SET email_verified_at = created_at WHERE email_verified_at IS NULL`,
       );
     }
-    // Telegram daily-cap accounting: persisted so the cap survives restarts.
-    this.addColumnIfMissing("alert_logs", "telegram_sent", "INTEGER NOT NULL DEFAULT 0");
+    // Refresh-token upgrade: access sessions gain a family id. Legacy
+    // rows stay NULL and remain valid until their 30-day expiry.
+    this.addColumnIfMissing("auth_sessions", "family_id", "TEXT");
+    this.db.exec(
+      `CREATE INDEX IF NOT EXISTS idx_auth_sessions_family ON auth_sessions(family_id)`,
+    );
     this.db.exec(
       `CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username
          ON users(username COLLATE NOCASE) WHERE username IS NOT NULL`,
@@ -533,15 +511,6 @@ export class SqliteStore {
       .all(key) as Array<{ userId: string; value: string }>;
   }
 
-  /** All synced drawing blobs (for per-user alert-enabled drawing caps). */
-  listAllDrawingStorage(): Array<{ userId: string; key: string; value: string }> {
-    return this.db
-      .prepare(
-        `SELECT user_id AS userId, key, value FROM kv_storage WHERE key LIKE 'oc_drawings_%' ORDER BY user_id, key`,
-      )
-      .all() as Array<{ userId: string; key: string; value: string }>;
-  }
-
   listAlerts(userId?: string): PriceAlert[] {
     const sql = userId
       ? `SELECT * FROM alerts WHERE user_id = ? ORDER BY created_at DESC`
@@ -643,8 +612,8 @@ export class SqliteStore {
   recordAlertLog(entry: AlertLogEntry): void {
     this.db
       .prepare(
-        `INSERT INTO alert_logs (id, user_id, source, symbol, price, target, direction, label, timestamp, telegram_sent)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO alert_logs (id, user_id, source, symbol, price, target, direction, label, timestamp)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
       .run(
         entry.id,
@@ -656,7 +625,6 @@ export class SqliteStore {
         entry.direction,
         entry.label,
         entry.timestamp,
-        entry.telegramSent ? 1 : 0,
       );
   }
 
@@ -676,7 +644,6 @@ export class SqliteStore {
       direction: String(r.direction) as AlertLogEntry["direction"],
       label: String(r.label ?? ""),
       timestamp: Number(r.timestamp),
-      telegramSent: Number(r.telegram_sent ?? 0) === 1,
     }));
   }
 
@@ -702,32 +669,6 @@ export class SqliteStore {
     return Number(row?.cnt ?? 0);
   }
 
-  /** Concurrently enabled price alerts (one-shot fired/disabled excluded). */
-  countActiveAlerts(userId: string): number {
-    const row = this.db
-      .prepare(`SELECT COUNT(*) AS cnt FROM alerts WHERE user_id = ? AND enabled = 1`)
-      .get(userId) as { cnt?: number } | undefined;
-    return Number(row?.cnt ?? 0);
-  }
-
-  getAlert(id: string, userId: string): PriceAlert | null {
-    const row = this.db
-      .prepare(`SELECT * FROM alerts WHERE id = ? AND user_id = ?`)
-      .get(id, userId) as Record<string, unknown> | undefined;
-    return row ? mapAlertRow(row) : null;
-  }
-
-  /** Telegram alert sends reserved since `sinceMs` (restart-safe daily cap). */
-  countTelegramSendsSince(userId: string, sinceMs: number): number {
-    const row = this.db
-      .prepare(
-        `SELECT COUNT(*) AS cnt FROM alert_logs
-         WHERE user_id = ? AND telegram_sent = 1 AND timestamp >= ?`,
-      )
-      .get(userId, sinceMs) as { cnt?: number } | undefined;
-    return Number(row?.cnt ?? 0);
-  }
-
   // ── Accounts + sessions (auth) ──────────────────────────────
 
   createUser(user: StoredUser): void {
@@ -748,161 +689,6 @@ export class SqliteStore {
       );
   }
 
-  /**
-   * Create a user and consume a one-time invite in ONE transaction.
-   * The invite UPDATE is conditional (unused, unrevoked, unexpired,
-   * email-bound match), so a race for the same code has exactly one
-   * winner. Returns false when the invite could not be consumed
-   * (nothing is written); throws on user uniqueness conflicts.
-   */
-  createUserWithInvite(user: StoredUser, codeHash: string, nowMs: number): boolean {
-    this.db.exec("BEGIN IMMEDIATE");
-    try {
-      const res = this.db
-        .prepare(
-          `UPDATE invites SET used_at = ?, used_by = ?
-           WHERE code_hash = ? AND used_at IS NULL AND revoked_at IS NULL
-             AND expires_at > ? AND (email IS NULL OR email = ?)`,
-        )
-        .run(nowMs, user.id, codeHash, nowMs, user.email);
-      if (res.changes !== 1) {
-        this.db.exec("ROLLBACK");
-        return false;
-      }
-      this.createUser(user);
-      this.db.exec("COMMIT");
-      return true;
-    } catch (err) {
-      try {
-        this.db.exec("ROLLBACK");
-      } catch {
-        /* transaction already closed */
-      }
-      throw err;
-    }
-  }
-
-  // ── Invites + sign-up allowlist (club-members gate) ───────
-
-  createInvite(invite: StoredInvite): void {
-    this.db
-      .prepare(
-        `INSERT INTO invites (id, code_hash, email, note, created_by, created_at, expires_at, used_at, used_by, revoked_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      )
-      .run(
-        invite.id,
-        invite.codeHash,
-        invite.email,
-        invite.note,
-        invite.createdBy,
-        invite.createdAt,
-        invite.expiresAt,
-        invite.usedAt,
-        invite.usedBy,
-        invite.revokedAt,
-      );
-  }
-
-  getInviteByCodeHash(codeHash: string): StoredInvite | null {
-    const row = this.db
-      .prepare(`SELECT * FROM invites WHERE code_hash = ?`)
-      .get(codeHash) as Record<string, unknown> | undefined;
-    return row ? mapInviteRow(row) : null;
-  }
-
-  listInvites(limit = 100): StoredInvite[] {
-    const rows = this.db
-      .prepare(`SELECT * FROM invites ORDER BY created_at DESC LIMIT ?`)
-      .all(Math.max(1, Math.min(500, limit))) as Array<Record<string, unknown>>;
-    return rows.map(mapInviteRow);
-  }
-
-  revokeInvite(id: string, nowMs: number): "revoked" | "not-found" | "used" {
-    const row = this.db
-      .prepare(`SELECT used_at, revoked_at FROM invites WHERE id = ?`)
-      .get(id) as { used_at?: number | null; revoked_at?: number | null } | undefined;
-    if (!row) return "not-found";
-    if (row.used_at != null) return "used";
-    if (row.revoked_at == null) {
-      this.db.prepare(`UPDATE invites SET revoked_at = ? WHERE id = ?`).run(nowMs, id);
-    }
-    return "revoked";
-  }
-
-  addAllowlist(entry: AllowlistEntry): void {
-    this.db
-      .prepare(
-        `INSERT INTO signup_allowlist (email, note, added_by, created_at) VALUES (?, ?, ?, ?)
-         ON CONFLICT(email) DO UPDATE SET note = excluded.note, added_by = excluded.added_by`,
-      )
-      .run(entry.email, entry.note, entry.addedBy, entry.createdAt);
-  }
-
-  isAllowlisted(email: string): boolean {
-    const row = this.db
-      .prepare(`SELECT email FROM signup_allowlist WHERE email = ?`)
-      .get(email) as { email?: string } | undefined;
-    return Boolean(row);
-  }
-
-  listAllowlist(): AllowlistEntry[] {
-    const rows = this.db
-      .prepare(`SELECT * FROM signup_allowlist ORDER BY created_at DESC`)
-      .all() as Array<Record<string, unknown>>;
-    return rows.map((row) => ({
-      email: String(row.email),
-      note: String(row.note ?? ""),
-      addedBy: String(row.added_by ?? ""),
-      createdAt: Number(row.created_at),
-    }));
-  }
-
-  removeAllowlist(email: string): boolean {
-    const res = this.db.prepare(`DELETE FROM signup_allowlist WHERE email = ?`).run(email);
-    return res.changes > 0;
-  }
-
-  // ── Persisted auth rate-limit events (survive hub restart) ──
-  // Buckets arrive pre-hashed from AuthService (no raw email/IP at rest).
-
-  countRateEvents(bucket: string, sinceMs: number): number {
-    const row = this.db
-      .prepare(`SELECT COUNT(*) AS cnt FROM auth_rate_events WHERE bucket = ? AND created_at > ?`)
-      .get(bucket, sinceMs) as { cnt?: number } | undefined;
-    return Number(row?.cnt ?? 0);
-  }
-
-  oldestRateEventAt(bucket: string, sinceMs: number): number | null {
-    const row = this.db
-      .prepare(
-        `SELECT MIN(created_at) AS at FROM auth_rate_events WHERE bucket = ? AND created_at > ?`,
-      )
-      .get(bucket, sinceMs) as { at?: number | null } | undefined;
-    return row?.at != null ? Number(row.at) : null;
-  }
-
-  lastRateEventAt(bucket: string): number | null {
-    const row = this.db
-      .prepare(`SELECT MAX(created_at) AS at FROM auth_rate_events WHERE bucket = ?`)
-      .get(bucket) as { at?: number | null } | undefined;
-    return row?.at != null ? Number(row.at) : null;
-  }
-
-  recordRateEvent(bucket: string, nowMs: number): void {
-    this.db
-      .prepare(`INSERT INTO auth_rate_events (bucket, created_at) VALUES (?, ?)`)
-      .run(bucket, nowMs);
-    // Opportunistic prune: windows never exceed 24h.
-    this.db
-      .prepare(`DELETE FROM auth_rate_events WHERE created_at <= ?`)
-      .run(nowMs - 25 * 60 * 60 * 1000);
-  }
-
-  clearRateEvents(bucket: string): void {
-    this.db.prepare(`DELETE FROM auth_rate_events WHERE bucket = ?`).run(bucket);
-  }
-
   getUserByEmail(email: string): StoredUser | null {
     const row = this.db
       .prepare(`SELECT * FROM users WHERE email = ?`)
@@ -920,10 +706,17 @@ export class SqliteStore {
   createSession(session: StoredSession): void {
     this.db
       .prepare(
-        `INSERT INTO auth_sessions (token_hash, user_id, created_at, expires_at, last_seen_at)
-         VALUES (?, ?, ?, ?, ?)`,
+        `INSERT INTO auth_sessions (token_hash, user_id, created_at, expires_at, last_seen_at, family_id)
+         VALUES (?, ?, ?, ?, ?, ?)`,
       )
-      .run(session.tokenHash, session.userId, session.createdAt, session.expiresAt, session.lastSeenAt);
+      .run(
+        session.tokenHash,
+        session.userId,
+        session.createdAt,
+        session.expiresAt,
+        session.lastSeenAt,
+        session.familyId,
+      );
   }
 
   getSessionByTokenHash(tokenHash: string): StoredSession | null {
@@ -937,6 +730,7 @@ export class SqliteStore {
       createdAt: Number(row.created_at),
       expiresAt: Number(row.expires_at),
       lastSeenAt: Number(row.last_seen_at),
+      familyId: row.family_id != null ? String(row.family_id) : null,
     };
   }
 
@@ -999,13 +793,79 @@ export class SqliteStore {
     this.db.prepare(`UPDATE users SET password_hash = ? WHERE id = ?`).run(passwordHash, userId);
   }
 
-  /** Revoke sessions for a user, optionally keeping one (current device). */
+  /**
+   * Revoke sessions for a user, optionally keeping one (current device).
+   * Refresh tokens follow the same rule: keeping an access token keeps
+   * its whole family; everything else (other families + legacy rows)
+   * loses access AND refresh, so a revoked device cannot refresh back in.
+   */
   deleteSessionsForUser(userId: string, exceptTokenHash?: string): number {
+    let keepFamilyId: string | null = null;
+    if (exceptTokenHash) {
+      const row = this.db
+        .prepare(`SELECT family_id FROM auth_sessions WHERE token_hash = ? AND user_id = ?`)
+        .get(exceptTokenHash, userId) as { family_id?: unknown } | undefined;
+      keepFamilyId = row?.family_id != null ? String(row.family_id) : null;
+    }
+    if (keepFamilyId) {
+      this.db
+        .prepare(`DELETE FROM refresh_tokens WHERE user_id = ? AND family_id != ?`)
+        .run(userId, keepFamilyId);
+    } else {
+      this.db.prepare(`DELETE FROM refresh_tokens WHERE user_id = ?`).run(userId);
+    }
     const res = exceptTokenHash
       ? this.db
-          .prepare(`DELETE FROM auth_sessions WHERE user_id = ? AND token_hash != ?`)
-          .run(userId, exceptTokenHash)
+          .prepare(
+            keepFamilyId
+              ? `DELETE FROM auth_sessions WHERE user_id = ? AND (family_id IS NULL OR family_id != ?)`
+              : `DELETE FROM auth_sessions WHERE user_id = ? AND token_hash != ?`,
+          )
+          .run(userId, keepFamilyId ?? exceptTokenHash)
       : this.db.prepare(`DELETE FROM auth_sessions WHERE user_id = ?`).run(userId);
+    return Number(res.changes);
+  }
+
+  createRefreshToken(token: StoredRefreshToken): void {
+    this.db
+      .prepare(
+        `INSERT INTO refresh_tokens (token_hash, family_id, user_id, created_at, expires_at, rotated_at)
+         VALUES (?, ?, ?, ?, ?, ?)`,
+      )
+      .run(token.tokenHash, token.familyId, token.userId, token.createdAt, token.expiresAt, token.rotatedAt);
+  }
+
+  getRefreshToken(tokenHash: string): StoredRefreshToken | null {
+    const row = this.db
+      .prepare(`SELECT * FROM refresh_tokens WHERE token_hash = ?`)
+      .get(tokenHash) as Record<string, unknown> | undefined;
+    if (!row) return null;
+    return {
+      tokenHash: String(row.token_hash),
+      familyId: String(row.family_id),
+      userId: String(row.user_id),
+      createdAt: Number(row.created_at),
+      expiresAt: Number(row.expires_at),
+      rotatedAt: row.rotated_at != null ? Number(row.rotated_at) : null,
+    };
+  }
+
+  /** Mark a refresh token rotated. Only succeeds once (active -> rotated). */
+  markRefreshTokenRotated(tokenHash: string, rotatedAt: number): boolean {
+    const res = this.db
+      .prepare(`UPDATE refresh_tokens SET rotated_at = ? WHERE token_hash = ? AND rotated_at IS NULL`)
+      .run(rotatedAt, tokenHash);
+    return res.changes > 0;
+  }
+
+  /** Revoke a whole token family: every access + refresh token in it. */
+  deleteTokenFamily(familyId: string): void {
+    this.db.prepare(`DELETE FROM refresh_tokens WHERE family_id = ?`).run(familyId);
+    this.db.prepare(`DELETE FROM auth_sessions WHERE family_id = ?`).run(familyId);
+  }
+
+  deleteExpiredRefreshTokens(nowMs: number): number {
+    const res = this.db.prepare(`DELETE FROM refresh_tokens WHERE expires_at <= ?`).run(nowMs);
     return Number(res.changes);
   }
 
@@ -1065,20 +925,30 @@ export class SqliteStore {
     return Number(res.changes);
   }
 
+  /**
+   * Session cap: a token family counts as ONE session (its many rotated
+   * access rows must not evict other devices), a legacy row counts as
+   * one. Oldest units by last activity are revoked whole.
+   */
   pruneExcessUserSessions(userId: string, maxSessions: number): void {
     if (maxSessions <= 0) return;
-    this.db
+    const units = this.db
       .prepare(
-        `DELETE FROM auth_sessions
-         WHERE user_id = ?
-           AND token_hash NOT IN (
-             SELECT token_hash FROM auth_sessions
-             WHERE user_id = ?
-             ORDER BY last_seen_at DESC
-             LIMIT ?
-           )`,
+        `SELECT COALESCE(family_id, token_hash) AS unit,
+                MAX(last_seen_at) AS seen
+           FROM auth_sessions WHERE user_id = ?
+          GROUP BY unit ORDER BY seen DESC`,
       )
-      .run(userId, userId, maxSessions);
+      .all(userId) as Array<{ unit?: unknown }>;
+    for (const row of units.slice(maxSessions)) {
+      const unit = String(row.unit);
+      // Family ids are uuids; legacy units are token hashes. Deleting by
+      // both keys is safe: a hash never equals a family id.
+      this.deleteTokenFamily(unit);
+      this.db
+        .prepare(`DELETE FROM auth_sessions WHERE user_id = ? AND token_hash = ?`)
+        .run(userId, unit);
+    }
   }
 
   // ── Verified Telegram user bindings, bot subscribers & broadcast audit ──
@@ -1381,21 +1251,6 @@ function mapUserRow(r: Record<string, unknown>): StoredUser {
     username: r.username != null ? String(r.username) : null,
     emailVerifiedAt: r.email_verified_at != null ? Number(r.email_verified_at) : null,
     pendingEmail: r.pending_email != null ? String(r.pending_email) : null,
-  };
-}
-
-function mapInviteRow(r: Record<string, unknown>): StoredInvite {
-  return {
-    id: String(r.id),
-    codeHash: String(r.code_hash),
-    email: r.email != null ? String(r.email) : null,
-    note: String(r.note ?? ""),
-    createdBy: String(r.created_by ?? ""),
-    createdAt: Number(r.created_at ?? 0),
-    expiresAt: Number(r.expires_at ?? 0),
-    usedAt: r.used_at != null ? Number(r.used_at) : null,
-    usedBy: r.used_by != null ? String(r.used_by) : null,
-    revokedAt: r.revoked_at != null ? Number(r.revoked_at) : null,
   };
 }
 

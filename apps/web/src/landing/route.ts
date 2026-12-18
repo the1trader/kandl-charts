@@ -1,8 +1,6 @@
 /**
  * Route decision for the hosted app: "/" is the public landing page,
- * "/chart" is the terminal, "/verify-email" is the confirmation-link
- * landing page, "/forgot-password" and "/reset-password" are the
- * password-reset pages. Everything else falls back to the landing page
+ * "/chart" is the terminal. Everything else falls back to the landing page
  * (Root normalizes the URL to "/" so unknown paths never render blank).
  *
  * Query params are never dropped on the way into the chart: personal links
@@ -12,13 +10,7 @@
  * query string the visitor arrived with.
  */
 
-export type AppRoute =
-  | "landing"
-  | "chart"
-  | "invite"
-  | "verify-email"
-  | "forgot-password"
-  | "reset-password";
+export type AppRoute = "landing" | "chart";
 
 export const LANDING_TITLE = "Kandl Charts — Live Forex & Metals Charting, Free to Watch";
 export const LANDING_DESCRIPTION =
@@ -28,43 +20,16 @@ export const CHART_TITLE = "Kandl Charts — Live Chart";
 export const CHART_DESCRIPTION =
   "Live Kandl Charts terminal: forex and metals prices with drawing tools, session boxes, alerts and bar replay.";
 
-export const VERIFY_EMAIL_TITLE = "Confirm your email — Kandl Charts";
-export const VERIFY_EMAIL_DESCRIPTION =
-  "Confirm your Kandl Charts account email to start drawing, saving favorites and customizing your chart.";
-
-export const FORGOT_PASSWORD_TITLE = "Forgot your password — Kandl Charts";
-export const FORGOT_PASSWORD_DESCRIPTION =
-  "Request a password-reset link for your Kandl Charts account.";
-
-export const RESET_PASSWORD_TITLE = "Set a new password — Kandl Charts";
-export const RESET_PASSWORD_DESCRIPTION =
-  "Choose a new password for your Kandl Charts account.";
-
-export const INVITE_TITLE = "Club member invite — Kandl Charts";
-export const INVITE_DESCRIPTION =
-  "Kandl Charts is for club members. Use your one-time invite link to create your account.";
-
 export function resolveRoute(pathname: string): AppRoute {
   const path = pathname.replace(/\/+$/, "") || "/";
   if (path === "/chart") return "chart";
-  if (path === "/invite") return "invite";
-  if (path === "/verify-email") return "verify-email";
-  if (path === "/forgot-password") return "forgot-password";
-  if (path === "/reset-password") return "reset-password";
   return "landing";
 }
 
-/** True when the path is no known route and should normalize to "/". */
+/** True when the path is neither "/" nor "/chart" and should normalize to "/". */
 export function isUnknownPath(pathname: string): boolean {
   const path = pathname.replace(/\/+$/, "") || "/";
-  return (
-    path !== "/" &&
-    path !== "/chart" &&
-    path !== "/invite" &&
-    path !== "/verify-email" &&
-    path !== "/forgot-password" &&
-    path !== "/reset-password"
-  );
+  return path !== "/" && path !== "/chart";
 }
 
 /**

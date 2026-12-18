@@ -129,7 +129,6 @@ function shell(heading: string, body: string, ctaLabel: string, link: string, fo
     `<h1 style="font-size:20px;margin:0 0 12px">${escapeHtml(heading)}</h1>`,
     `<p style="font-size:15px;line-height:1.5;margin:0 0 20px">${escapeHtml(body)}</p>`,
     `<p style="margin:0 0 20px"><a href="${escapeHtml(link)}" style="display:inline-block;background:#111;color:#fff;text-decoration:none;padding:10px 18px;border-radius:8px;font-size:15px">${escapeHtml(ctaLabel)}</a></p>`,
-    `<p style="font-size:13px;color:#555;line-height:1.5;margin:0 0 20px">Button not working? Copy this link into your browser:<br><a href="${escapeHtml(link)}" style="color:#111;word-break:break-all">${escapeHtml(link)}</a></p>`,
     `<p style="font-size:13px;color:#555;line-height:1.5;margin:0">${escapeHtml(footer)}</p>`,
     `</div>`,
   ].join("");

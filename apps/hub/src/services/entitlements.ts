@@ -7,19 +7,13 @@ export interface PlanLimits {
   maxActiveTabs: number;
   /** Maximum alerts created per UTC day. */
   alertsPerDay: number;
-  /** Maximum concurrently enabled price alerts (also caps alert-enabled drawings). */
-  maxActiveAlerts: number;
-  /** Maximum Telegram alert notifications sent per UTC day. */
-  telegramNotificationsPerDay: number;
-  /** Minimum seconds between repeat firings of one alert/drawing. */
-  alertCooldownSec: number;
   /** Maximum built-in indicators per chart (null = unlimited). */
   maxBuiltInIndicators: number | null;
   /** Maximum custom script indicators per chart (null = unlimited). */
   maxCustomIndicators: number | null;
   /** Maximum total indicators per chart (null = unlimited). */
   maxTotalIndicators: number | null;
-  /** Maximum saved chart templates (free 2, pro 5, premium 7). */
+  /** Maximum synced saved chart layouts / templates. */
   maxLayoutSyncs: number;
   /** Maximum historical bars available in Bar Replay. */
   replayMaxBars: number;
@@ -33,13 +27,10 @@ export const PLAN_LIMITS: Record<PlanTier, PlanLimits> = {
     label: "Basic Free",
     maxActiveTabs: 3,
     alertsPerDay: 30,
-    maxActiveAlerts: 10,
-    telegramNotificationsPerDay: 20,
-    alertCooldownSec: 300,
     maxBuiltInIndicators: 2,
     maxCustomIndicators: 1,
     maxTotalIndicators: 3,
-    maxLayoutSyncs: 2,
+    maxLayoutSyncs: 1,
     replayMaxBars: 2_000,
     unlimitedDrawings: true,
   },
@@ -48,13 +39,10 @@ export const PLAN_LIMITS: Record<PlanTier, PlanLimits> = {
     label: "Pro",
     maxActiveTabs: 3,
     alertsPerDay: 100,
-    maxActiveAlerts: 50,
-    telegramNotificationsPerDay: 100,
-    alertCooldownSec: 120,
     maxBuiltInIndicators: 10,
     maxCustomIndicators: 5,
     maxTotalIndicators: 15,
-    maxLayoutSyncs: 5,
+    maxLayoutSyncs: 3,
     replayMaxBars: 5_000,
     unlimitedDrawings: true,
   },
@@ -63,9 +51,6 @@ export const PLAN_LIMITS: Record<PlanTier, PlanLimits> = {
     label: "Premium",
     maxActiveTabs: 3,
     alertsPerDay: 200,
-    maxActiveAlerts: 200,
-    telegramNotificationsPerDay: 500,
-    alertCooldownSec: 60,
     maxBuiltInIndicators: null,
     maxCustomIndicators: null,
     maxTotalIndicators: null,
@@ -93,29 +78,4 @@ export function getPlanLimits(tier: PlanTier, maxActiveTabsOverride?: number): P
 export function startOfUtcDayMs(nowMs = Date.now()): number {
   const d = new Date(nowMs);
   return Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), d.getUTCDate());
-}
-
-/**
- * Tier for alert-abuse limits. Owner/admin identities (access-token owner,
- * ADMIN_USERS) are premium-equivalent so the operator is never throttled
- * below the historical flat 60s cooldown. USER_TIERS may key by userId or
- * by account username.
- */
-export function resolveAlertTier(
-  userId: string,
-  opts: {
-    userTiers?: Record<string, PlanTier>;
-    defaultPlanTier?: PlanTier;
-    adminUsers?: Set<string>;
-    username?: string | null;
-  } = {},
-): PlanTier {
-  if (userId === "owner" || opts.adminUsers?.has(userId)) return "premium";
-  if (opts.username && opts.adminUsers?.has(opts.username)) return "premium";
-  return (
-    opts.userTiers?.[userId] ??
-    (opts.username ? opts.userTiers?.[opts.username] : undefined) ??
-    opts.defaultPlanTier ??
-    "free"
-  );
 }

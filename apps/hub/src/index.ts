@@ -82,7 +82,12 @@ async function main() {
   });
 
   const handleTick = (tick: { symbol: string; bid: number; ask: number; timestamp: number }) => {
+    const droppedBefore = aggregator.getDroppedTickCount();
     const candleUpdates = aggregator.onTick(tick);
+    // Integrity-filtered ticks (bad price/spread/jump/replay) must not
+    // reach clients or fire alerts. onTick also returns [] for accepted
+    // exchange-driven ticks, so the dropped counter is the signal.
+    if (aggregator.getDroppedTickCount() > droppedBefore) return;
     bus.broadcast({ type: "tick", ...tick });
     for (const c of candleUpdates) {
       bus.broadcast(c);

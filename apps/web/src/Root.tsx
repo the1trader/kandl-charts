@@ -8,16 +8,8 @@ import { LandingPage } from "./landing/LandingPage.tsx";
 import {
   CHART_DESCRIPTION,
   CHART_TITLE,
-  FORGOT_PASSWORD_DESCRIPTION,
-  INVITE_DESCRIPTION,
-  INVITE_TITLE,
-  FORGOT_PASSWORD_TITLE,
   LANDING_DESCRIPTION,
   LANDING_TITLE,
-  RESET_PASSWORD_DESCRIPTION,
-  RESET_PASSWORD_TITLE,
-  VERIFY_EMAIL_DESCRIPTION,
-  VERIFY_EMAIL_TITLE,
   isUnknownPath,
   openChartHref,
   resolveRoute,
@@ -26,10 +18,6 @@ import {
 } from "./landing/route.ts";
 import { Terminal } from "./terminal/Terminal.tsx";
 import { AuthGateProvider } from "./auth/index.ts";
-import { ForgotPasswordPage } from "./auth/ForgotPasswordPage.tsx";
-import { ResetPasswordPage } from "./auth/ResetPasswordPage.tsx";
-import { VerifyEmailPage } from "./auth/VerifyEmailPage.tsx";
-import { captureInviteCode } from "./auth/invite.ts";
 import { registerAllSyncEntities } from "./sync/registerEntities.ts";
 import { bootstrapUserSync } from "./sync/userSync.ts";
 
@@ -119,9 +107,7 @@ function TerminalRoute() {
 }
 
 /**
- * "/" is the public landing page, "/chart" is the terminal,
- * "/verify-email" is the confirmation-link landing page,
- * "/forgot-password" + "/reset-password" are the password-reset pages.
+ * "/" is the public landing page, "/chart" is the terminal (unchanged).
  * Unknown paths show the landing page and normalize to "/" (query and hash
  * preserved). Query params (?hub=, ?token=, ?auth=signup) are forwarded into
  * the chart through the landing CTAs — see landing/route.ts.
@@ -156,36 +142,14 @@ export function Root() {
   }, []);
 
   useEffect(() => {
-    document.title =
-      route === "chart"
-        ? CHART_TITLE
-        : route === "verify-email"
-          ? VERIFY_EMAIL_TITLE
-          : route === "forgot-password"
-            ? FORGOT_PASSWORD_TITLE
-            : route === "reset-password"
-              ? RESET_PASSWORD_TITLE
-              : route === "invite"
-                ? INVITE_TITLE
-                : LANDING_TITLE;
+    document.title = route === "chart" ? CHART_TITLE : LANDING_TITLE;
     let meta = document.querySelector<HTMLMetaElement>('meta[name="description"]');
     if (!meta) {
       meta = document.createElement("meta");
       meta.name = "description";
       document.head.appendChild(meta);
     }
-    meta.content =
-      route === "chart"
-        ? CHART_DESCRIPTION
-        : route === "verify-email"
-          ? VERIFY_EMAIL_DESCRIPTION
-          : route === "forgot-password"
-            ? FORGOT_PASSWORD_DESCRIPTION
-            : route === "reset-password"
-              ? RESET_PASSWORD_DESCRIPTION
-              : route === "invite"
-                ? INVITE_DESCRIPTION
-                : LANDING_DESCRIPTION;
+    meta.content = route === "chart" ? CHART_DESCRIPTION : LANDING_DESCRIPTION;
   }, [route]);
 
   const navigate = (href: string) => {
@@ -194,48 +158,7 @@ export function Root() {
     setSearch(window.location.search);
   };
 
-  if (route === "invite") {
-    // Capture the one-time code to sessionStorage, strip it from the URL
-    // (never leave it in history/logs), and open sign-up in the terminal.
-    captureInviteCode(window.location.search);
-    const params = new URLSearchParams(window.location.search);
-    params.delete("code");
-    params.set("auth", "signup");
-    window.history.replaceState(null, "", `/chart?${params.toString()}`);
-    return <TerminalRoute />;
-  }
-
   if (route === "chart") return <TerminalRoute />;
-
-  if (route === "forgot-password") {
-    return (
-      <div className="opencharts light" style={{ height: "100%", width: "100%" }}>
-        <ForgotPasswordPage onNavigate={navigate} />
-      </div>
-    );
-  }
-
-  if (route === "reset-password") {
-    return (
-      <div className="opencharts light" style={{ height: "100%", width: "100%" }}>
-        <ResetPasswordPage
-          token={new URLSearchParams(search).get("token")}
-          onNavigate={navigate}
-        />
-      </div>
-    );
-  }
-
-  if (route === "verify-email") {
-    return (
-      <div className="opencharts light" style={{ height: "100%", width: "100%" }}>
-        <VerifyEmailPage
-          token={new URLSearchParams(search).get("token")}
-          onNavigate={navigate}
-        />
-      </div>
-    );
-  }
 
   // Every stylesheet rule is scoped under `.opencharts` at build time
   // (postcss.config.js), and the page shell is overflow:hidden — so the

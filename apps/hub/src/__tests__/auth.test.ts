@@ -51,6 +51,7 @@ function makeConfig(dataDir: string, overrides?: Partial<HubConfig>): HubConfig 
     cryptoSymbols: [],
     telegramPollEnabled: false,
     adminUsers: new Set(["owner", "thomas"]),
+    emailVerificationRequired: true,
     ...overrides,
   };
 }
@@ -81,9 +82,7 @@ class FakeMailer implements Mailer {
   }
   tokenFrom(email: string, param: "verify" | "reset"): string {
     const msg = this.lastTo(email);
-    // Confirmation links land on /verify-email?token=…; reset links on
-    // /reset-password?token=… (old /chart?reset= links still redeem).
-    const match = msg?.text.match(/[?&]token=([A-Za-z0-9_-]+)/);
+    const match = msg?.text.match(new RegExp(`[?&]${param}=([A-Za-z0-9_-]+)`));
     if (!match) throw new Error(`no ${param} link mailed to ${email}`);
     return match[1]!;
   }
@@ -160,7 +159,7 @@ describe("AuthService", () => {
   it("registers unverified, blocks login, verifies via mailed token, then logs in", async () => {
     const store = new SqliteStore(tmpDir());
     const mailer = new FakeMailer();
-    const auth = new AuthService(store, { mailer });
+    const auth = new AuthService(store, { mailer, emailVerificationRequired: true });
 
     const reg = await auth.register({
       email: "  Alice@Example.com ",
@@ -199,14 +198,7 @@ describe("AuthService", () => {
       lastName: "L",
     });
     expect(user.id.startsWith("usr_")).toBe(true);
-    // Second click (or mail-scanner prefetch + human click): already
-    // verified, not an error. The mailed link lands on /verify-email.
-    expect(mailer.lastTo("alice@example.com")?.text).toContain(
-      "https://kandl.one/verify-email?token=",
-    );
-    const again = await auth.verifyEmail({ token });
-    expect(again.alreadyVerified).toBe(true);
-    expect(again.user.emailVerified).toBe(true);
+    await expect(auth.verifyEmail({ token })).rejects.toMatchObject({ status: 400, code: "INVALID_TOKEN" });
 
     const login = await auth.login({ email: "alice@example.com", password: "password-123" });
     expect(isSessionToken(login.token)).toBe(true);
@@ -226,7 +218,7 @@ describe("AuthService", () => {
   it("register/resend/forgot are enumeration-safe; bad input still rejected", async () => {
     const store = new SqliteStore(tmpDir());
     const mailer = new FakeMailer();
-    const auth = new AuthService(store, { mailer });
+    const auth = new AuthService(store, { mailer, emailVerificationRequired: true });
     await registerAndVerify(auth, mailer, "bob@example.com");
     mailer.messages = [];
 
@@ -255,13 +247,6 @@ describe("AuthService", () => {
     // Anti-spam: reset mail ONLY to the verified address.
     expect(mailer.messages.filter((m) => m.subject.includes("Reset"))).toHaveLength(1);
     expect(mailer.lastTo("new@example.com")?.subject).not.toContain("Reset");
-    // Reset mail lands on the dedicated page, with the full link visible
-    // in both text and HTML (fallback under the button).
-    const resetMail = mailer.lastTo("bob@example.com")!;
-    expect(resetMail.text).toContain("https://kandl.one/reset-password?token=");
-    expect(resetMail.html).toContain("https://kandl.one/reset-password?token=");
-    expect(resetMail.html).toContain("Copy this link into your browser");
-    expect(resetMail.text).not.toContain("/chart?reset=");
 
     await expect(auth.register({ email: "not-an-email", password: "password-123" })).rejects.toMatchObject({
       status: 400,
@@ -287,7 +272,7 @@ describe("AuthService", () => {
   it("username validation, reserved names, case-insensitive uniqueness, profile set", async () => {
     const store = new SqliteStore(tmpDir());
     const mailer = new FakeMailer();
-    const auth = new AuthService(store, { mailer });
+    const auth = new AuthService(store, { mailer, emailVerificationRequired: true });
 
     for (const bad of ["ab", "a".repeat(21), "has space", "dash-name", "admin", "Kandl", "support"]) {
       await expect(
@@ -316,70 +301,11 @@ describe("AuthService", () => {
     store.close();
   });
 
-  it("stale unverified username squat expires; fresh unverified and verified holders block", async () => {
-    const store = new SqliteStore(tmpDir());
-    const mailer = new FakeMailer();
-    let now = 1_700_000_000_000;
-    const auth = new AuthService(store, { mailer, now: () => now });
-
-    // Squatter signs up unverified and never confirms.
-    await auth.register({
-      email: "squatter@example.com",
-      password: "password-123",
-      username: "gold_trader",
-    });
-    // Fresh unverified holder still blocks (confirmation link live).
-    await expect(
-      auth.register({
-        email: "claimer@example.com",
-        password: "password-123",
-        username: "GOLD_TRADER",
-      }),
-    ).rejects.toMatchObject({ status: 409, code: "USERNAME_TAKEN" });
-
-    // Past the 24h confirmation window the squat is released and the
-    // claim succeeds; the stale account survives without the username.
-    now += 24 * 60 * 60 * 1000 + 1;
-    await auth.register({
-      email: "claimer@example.com",
-      password: "password-123",
-      username: "gold_trader",
-    });
-    expect(store.getUserByEmail("claimer@example.com")?.username).toBe("gold_trader");
-    expect(store.getUserByEmail("squatter@example.com")?.username).toBeNull();
-
-    // Profile claim releases a stale squat too.
-    await auth.register({
-      email: "squatter2@example.com",
-      password: "password-123",
-      username: "silver_fx",
-    });
-    const heidi = await registerAndVerify(auth, mailer, "heidi@example.com");
-    await expect(
-      Promise.resolve().then(() => auth.updateProfile(heidi.id, { username: "silver_fx" })),
-    ).rejects.toMatchObject({ code: "USERNAME_TAKEN" });
-    now += 24 * 60 * 60 * 1000 + 1;
-    expect(auth.updateProfile(heidi.id, { username: "silver_fx" }).username).toBe("silver_fx");
-    expect(store.getUserByEmail("squatter2@example.com")?.username).toBeNull();
-
-    // Verified holder blocks forever, however old the account is.
-    now += 365 * 24 * 60 * 60 * 1000;
-    await expect(
-      auth.register({
-        email: "late@example.com",
-        password: "password-123",
-        username: "silver_fx",
-      }),
-    ).rejects.toMatchObject({ status: 409, code: "USERNAME_TAKEN" });
-    expect(store.getUserByEmail("heidi@example.com")?.username).toBe("silver_fx");
-    store.close();
-  });
-
   it("confirmation and reset tokens expire and are single-use", async () => {
     const store = new SqliteStore(tmpDir());
     const mailer = new FakeMailer();
     let now = 1_700_000_000_000;
-    const auth = new AuthService(store, { mailer, now: () => now });
+    const auth = new AuthService(store, { mailer, emailVerificationRequired: true, now: () => now });
 
     await auth.register({ email: "fred@example.com", password: "password-123" });
     const verifyToken = mailer.tokenFrom("fred@example.com", "verify");
@@ -404,7 +330,7 @@ describe("AuthService", () => {
   it("reset revokes all sessions; change-password revokes other sessions only", async () => {
     const store = new SqliteStore(tmpDir());
     const mailer = new FakeMailer();
-    const auth = new AuthService(store, { mailer });
+    const auth = new AuthService(store, { mailer, emailVerificationRequired: true });
     const user = await registerAndVerify(auth, mailer, "gina@example.com");
     const s1 = await auth.login({ email: "gina@example.com", password: "password-123" });
     const s2 = await auth.login({ email: "gina@example.com", password: "password-123" });
@@ -442,7 +368,7 @@ describe("AuthService", () => {
   it("change email parks pending address until new address confirms", async () => {
     const store = new SqliteStore(tmpDir());
     const mailer = new FakeMailer();
-    const auth = new AuthService(store, { mailer });
+    const auth = new AuthService(store, { mailer, emailVerificationRequired: true });
     const user = await registerAndVerify(auth, mailer, "hank@example.com");
     await registerAndVerify(auth, mailer, "taken@example.com");
 
@@ -474,7 +400,7 @@ describe("AuthService", () => {
 
   it("unconfigured mailer: register is honest, account saved, resend works once configured", async () => {
     const store = new SqliteStore(tmpDir());
-    const auth = new AuthService(store); // no mailer => not configured
+    const auth = new AuthService(store, { emailVerificationRequired: true }); // no mailer => not configured
     expect(auth.mailerConfigured).toBe(false);
     const res = await auth.register({ email: "ivan@example.com", password: "password-123" });
     expect(res).toMatchObject({ ok: true, confirmationEmailSent: false, mailerConfigured: false });
@@ -482,7 +408,7 @@ describe("AuthService", () => {
     expect(store.getUserByEmail("ivan@example.com")?.emailVerifiedAt).toBeNull();
 
     const mailer = new FakeMailer();
-    const auth2 = new AuthService(store, { mailer });
+    const auth2 = new AuthService(store, { mailer, emailVerificationRequired: true });
     await auth2.resendConfirmation({ email: "ivan@example.com" });
     await auth2.verifyEmail({ token: mailer.tokenFrom("ivan@example.com", "verify") });
     expect((await auth2.login({ email: "ivan@example.com", password: "password-123" })).user.email).toBe(
@@ -497,6 +423,7 @@ describe("AuthService", () => {
     const mailer = new FakeMailer();
     const auth = new AuthService(store, {
       mailer,
+      emailVerificationRequired: true,
       sessionTtlMs: 60_000,
       loginFailureLimit: 3,
       now: () => now,
@@ -524,6 +451,124 @@ describe("AuthService", () => {
   });
 });
 
+describe("email verification gate OFF (default)", () => {
+  it("register auto-verifies, returns session immediately, sends no mail", async () => {
+    const store = new SqliteStore(tmpDir());
+    const mailer = new FakeMailer();
+    const auth = new AuthService(store, { mailer }); // flag omitted = off
+    expect(auth.emailVerificationRequired).toBe(false);
+
+    const reg = await auth.register({
+      email: "demo@kandl.one",
+      password: "password-123",
+      username: "demo",
+    });
+    expect(reg).toMatchObject({
+      ok: true,
+      emailVerificationRequired: false,
+      confirmationEmailSent: false,
+    });
+    if (!("token" in reg)) throw new Error("expected session token");
+    expect(isSessionToken(reg.token)).toBe(true);
+    expect(reg.user).toMatchObject({ email: "demo@kandl.one", emailVerified: true });
+    expect(store.getUserByEmail("demo@kandl.one")?.emailVerifiedAt).not.toBeNull();
+    expect(auth.resolveSession(reg.token)?.user.email).toBe("demo@kandl.one");
+    expect(mailer.messages).toHaveLength(0);
+
+    // Existing email: plain EMAIL_TAKEN (web routes to login), no mail.
+    await expect(
+      auth.register({ email: "demo@kandl.one", password: "password-456" }),
+    ).rejects.toMatchObject({ status: 409, code: "EMAIL_TAKEN" });
+    expect(mailer.messages).toHaveLength(0);
+
+    // Resend is a no-op generic; forgot still works for the verified account.
+    const resend = await auth.resendConfirmation({ email: "demo@kandl.one" });
+    expect(resend).toMatchObject({ emailVerificationRequired: false, confirmationEmailSent: false });
+    expect(mailer.messages).toHaveLength(0);
+    await auth.forgotPassword({ email: "demo@kandl.one" });
+    expect(mailer.lastTo("demo@kandl.one")?.subject).toContain("Reset");
+    store.close();
+  });
+
+  it("unverified account from gate-on era auto-verifies on correct-password login", async () => {
+    const store = new SqliteStore(tmpDir());
+    const mailer = new FakeMailer();
+    const gateOn = new AuthService(store, { mailer, emailVerificationRequired: true });
+    await gateOn.register({ email: "demo@kandl.one", password: "password-123" });
+    expect(store.getUserByEmail("demo@kandl.one")?.emailVerifiedAt).toBeNull();
+    await expect(
+      gateOn.login({ email: "demo@kandl.one", password: "password-123" }),
+    ).rejects.toMatchObject({ status: 403, code: "EMAIL_NOT_VERIFIED" });
+
+    const gateOff = new AuthService(store, { mailer });
+    // Wrong password still rejected and does NOT verify.
+    await expect(
+      gateOff.login({ email: "demo@kandl.one", password: "wrong-password" }),
+    ).rejects.toMatchObject({ status: 401, code: "INVALID_CREDENTIALS" });
+    expect(store.getUserByEmail("demo@kandl.one")?.emailVerifiedAt).toBeNull();
+
+    const login = await gateOff.login({ email: "demo@kandl.one", password: "password-123" });
+    expect(isSessionToken(login.token)).toBe(true);
+    expect(login.user.emailVerified).toBe(true);
+    expect(store.getUserByEmail("demo@kandl.one")?.emailVerifiedAt).not.toBeNull();
+    store.close();
+  });
+
+  it("HTTP: health exposes flag, register signs in, unverified login self-heals", async () => {
+    const mailer = new FakeMailer();
+    const { base, store, stop } = await startServer(
+      { emailVerificationRequired: false },
+      mailer,
+    );
+    try {
+      const health = (await fetch(`${base}/api/health`).then((r) => r.json())) as {
+        mailerConfigured: boolean;
+        emailVerificationRequired: boolean;
+      };
+      expect(health.emailVerificationRequired).toBe(false);
+
+      const regRes = await post(base, "/api/auth/register", {
+        email: "new@example.com",
+        password: "password-123",
+        username: "newfx",
+      });
+      expect(regRes.status).toBe(201);
+      const reg = (await regRes.json()) as {
+        token: string;
+        emailVerificationRequired: boolean;
+        user: { email: string; emailVerified: boolean };
+      };
+      expect(reg.emailVerificationRequired).toBe(false);
+      expect(reg.user).toMatchObject({ email: "new@example.com", emailVerified: true });
+      const me = (await fetch(`${base}/api/auth/me`, {
+        headers: { Authorization: `Bearer ${reg.token}` },
+      }).then((r) => r.json())) as { via: string; emailVerificationRequired: boolean };
+      expect(me).toMatchObject({ via: "session", emailVerificationRequired: false });
+      expect(mailer.messages).toHaveLength(0);
+
+      // Pre-existing unverified row (registered live under gate-on).
+      const gateOn = new AuthService(store, { mailer, emailVerificationRequired: true });
+      await gateOn.register({ email: "demo@kandl.one", password: "password-123" });
+      expect(store.getUserByEmail("demo@kandl.one")?.emailVerifiedAt).toBeNull();
+      const loginRes = await post(base, "/api/auth/login", {
+        email: "demo@kandl.one",
+        password: "password-123",
+      });
+      expect(loginRes.status).toBe(200);
+      const login = (await loginRes.json()) as {
+        token: string;
+        emailVerificationRequired: boolean;
+        user: { emailVerified: boolean };
+      };
+      expect(login.emailVerificationRequired).toBe(false);
+      expect(login.user.emailVerified).toBe(true);
+      expect(store.getUserByEmail("demo@kandl.one")?.emailVerifiedAt).not.toBeNull();
+    } finally {
+      await stop();
+    }
+  });
+});
+
 describe("store migration", () => {
   it("grandfathers pre-confirmation accounts as verified, new sign-ups stay unverified across restart", async () => {
     const dir = tmpDir();
@@ -542,7 +587,7 @@ describe("store migration", () => {
     const mailer = new FakeMailer();
     let store = new SqliteStore(dir);
     expect(store.getUserByEmail("old@example.com")?.emailVerifiedAt).toBe(1_600_000_000_000);
-    const auth = new AuthService(store, { mailer });
+    const auth = new AuthService(store, { mailer, emailVerificationRequired: true });
     expect((await auth.login({ email: "old@example.com", password: "password-123" })).user.email).toBe(
       "old@example.com",
     );
@@ -568,8 +613,10 @@ describe("hub auth routes", () => {
     );
     const health = (await fetch(`${base}/api/health`).then((r) => r.json())) as {
       mailerConfigured: boolean;
+      emailVerificationRequired: boolean;
     };
     expect(health.mailerConfigured).toBe(true);
+    expect(health.emailVerificationRequired).toBe(true);
 
     expect((await fetch(`${base}/api/plan`)).status).toBe(401);
     expect((await fetch(`${base}/api/candles?symbol=XAUUSD&timeframe=15m`)).status).toBe(401);

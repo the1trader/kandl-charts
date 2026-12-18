@@ -1,28 +1,5 @@
 import type { BitmapCoordinatesRenderingScope } from "fancy-canvas";
-import type {
-  DrawingLine,
-  DrawingLineStyle,
-  DrawingTextAlignH,
-} from "../../../pages/trading/constants";
-import {
-  alignedBlockOrigin,
-  alignedLineOffset,
-  lineLabelOrigin,
-  resolveTextAlign,
-  segmentTextAnchor,
-  type AlignBox,
-} from "./text-align";
-import {
-  calcPosition,
-  formatBalance,
-  formatLots,
-  formatMoney,
-  formatPct,
-  positionCalcInput,
-  resolvePosStatsMode,
-  shouldShowPosStats,
-  type PositionCalc,
-} from "./position-calc";
+import type { DrawingLine, DrawingLineStyle } from "../../../pages/trading/constants";
 import type { DrawCtxInfo, ResolvedEntry, ResolvedFibLevel } from "./types";
 
 const HANDLE_RADIUS = 4;
@@ -203,28 +180,6 @@ function renderVertical(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntry
     e.d.width ?? 1.5,
     dashFor(e.d.lineStyle),
   );
-  const block = measureTextBlock(scope, e.d);
-  if (block) {
-    const align = resolveTextAlign(e.d);
-    const gap = 6 * scope.horizontalPixelRatio;
-    const origin = alignedBlockOrigin(
-      { x: 0, y: 0, width: scope.bitmapSize.width, height: scope.bitmapSize.height },
-      block,
-      { h: "left", v: align.v },
-      6 * scope.verticalPixelRatio,
-    );
-    origin.x =
-      align.h === "left"
-        ? x - gap - block.width
-        : align.h === "right"
-          ? x + gap
-          : x - block.width / 2;
-    origin.x = Math.min(
-      Math.max(origin.x, 0),
-      Math.max(0, scope.bitmapSize.width - block.width),
-    );
-    drawTextBlock(scope, origin, block, e.d, align.h);
-  }
   if (showHandles(e)) {
     drawHandle(scope, { x, y: Math.round(scope.bitmapSize.height / 2) }, e.d.color);
   }
@@ -254,16 +209,6 @@ function renderChannel(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntry)
   const dash = dashFor(e.d.lineStyle);
   strokeLine(scope, a1, b1, e.d.color, e.d.width ?? LINE_WIDTH, dash);
   strokeLine(scope, a2, b2, e.d.color, e.d.width ?? LINE_WIDTH, dash);
-  drawBoxLabel(
-    scope,
-    {
-      x: Math.min(a1.x, b1.x),
-      y: Math.min(a1.y, b1.y, a2.y, b2.y),
-      width: Math.abs(b1.x - a1.x),
-      height: Math.max(a1.y, b1.y, a2.y, b2.y) - Math.min(a1.y, b1.y, a2.y, b2.y),
-    },
-    e.d,
-  );
   if (showHandles(e)) {
     drawHandle(scope, a1, e.d.color);
     drawHandle(scope, b1, e.d.color);
@@ -288,16 +233,6 @@ function renderEllipse(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntry)
   applyDash(scope, dashFor(e.d.lineStyle));
   ctx.stroke();
   ctx.restore();
-  drawBoxLabel(
-    scope,
-    {
-      x: Math.min(a.x, b.x),
-      y: Math.min(a.y, b.y),
-      width: Math.abs(b.x - a.x),
-      height: Math.abs(b.y - a.y),
-    },
-    e.d,
-  );
   if (showHandles(e)) drawRectHandles(scope, a, b, e.d.color);
 }
 
@@ -307,7 +242,6 @@ function renderArrow(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntry): 
   const b = toBitmap(scope, e.x2, e.y2);
   strokeLine(scope, a, b, e.d.color, e.d.width ?? LINE_WIDTH, dashFor(e.d.lineStyle));
   drawArrowhead(scope, a, b, e.d.color);
-  drawSegmentLabel(scope, a, b, e.d);
   if (showHandles(e)) {
     drawHandle(scope, a, e.d.color);
     drawHandle(scope, b, e.d.color);
@@ -353,16 +287,6 @@ function renderTriangle(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntry
   applyDash(scope, dashFor(e.d.lineStyle));
   ctx.stroke();
   ctx.restore();
-  drawBoxLabel(
-    scope,
-    {
-      x: Math.min(a.x, b.x),
-      y: Math.min(a.y, b.y),
-      width: Math.abs(b.x - a.x),
-      height: Math.abs(b.y - a.y),
-    },
-    e.d,
-  );
   if (showHandles(e)) {
     drawHandle(scope, a, e.d.color);
     drawHandle(scope, b, e.d.color);
@@ -375,113 +299,6 @@ function textFont(d: ResolvedEntry["d"], sizePx: number): string {
   return `${style}${weight}${Math.round(sizePx)}px sans-serif`;
 }
 
-interface TextBlock {
-  lines: string[];
-  widths: number[];
-  width: number;
-  height: number;
-  lineH: number;
-  size: number;
-}
-
-/** Measure a drawing's text (multi-line) at its font size, bitmap px. */
-function measureTextBlock(
-  scope: BitmapCoordinatesRenderingScope,
-  d: DrawingLine,
-  fallbackSize = 12,
-): TextBlock | null {
-  const raw = d.text?.trim() ? d.text : null;
-  if (!raw) return null;
-  const ctx = scope.context;
-  const size = (d.fontSize ?? fallbackSize) * scope.verticalPixelRatio;
-  const lines = raw.split("\n");
-  ctx.save();
-  ctx.font = textFont(d, size);
-  const widths = lines.map((l) => ctx.measureText(l).width);
-  ctx.restore();
-  const lineH = size * 1.3;
-  return {
-    lines,
-    widths,
-    width: Math.max(...widths),
-    height: lines.length * lineH,
-    lineH,
-    size,
-  };
-}
-
-/** Draw a measured text block with its top-left at `origin`. */
-function drawTextBlock(
-  scope: BitmapCoordinatesRenderingScope,
-  origin: BPt,
-  block: TextBlock,
-  d: DrawingLine,
-  h: DrawingTextAlignH,
-): void {
-  const ctx = scope.context;
-  ctx.save();
-  // Optional text-box background/border (Text tab) behind every label kind.
-  if (d.textBg || d.textBorder) {
-    const pad = 4 * scope.horizontalPixelRatio;
-    if (d.textBg) {
-      ctx.fillStyle = d.textBgColor ?? "#1e222d";
-      ctx.fillRect(origin.x - pad, origin.y - pad, block.width + pad * 2, block.height + pad * 2);
-    }
-    if (d.textBorder) {
-      ctx.strokeStyle = d.textBorderColor ?? d.color;
-      ctx.lineWidth = scope.horizontalPixelRatio;
-      ctx.strokeRect(origin.x - pad, origin.y - pad, block.width + pad * 2, block.height + pad * 2);
-    }
-  }
-  ctx.font = textFont(d, block.size);
-  ctx.fillStyle = lineColor(d);
-  ctx.textAlign = "left";
-  ctx.textBaseline = "top";
-  block.lines.forEach((l, i) => {
-    const dx = alignedLineOffset(block.width, block.widths[i]!, h);
-    ctx.fillText(l, origin.x + dx, origin.y + i * block.lineH);
-  });
-  ctx.restore();
-}
-
-/**
- * Label a line segment a→b: horizontal align picks the point along the
- * line (left end / middle / right end), vertical align puts the text
- * above / on / below the line. `leftInset` shifts the left anchor
- * right (horizontal ray's historical near-anchor label).
- */
-function drawSegmentLabel(
-  scope: BitmapCoordinatesRenderingScope,
-  a: BPt,
-  b: BPt,
-  d: DrawingLine,
-  leftInset = 0,
-): void {
-  const block = measureTextBlock(scope, d);
-  if (!block) return;
-  const align = resolveTextAlign(d);
-  const anchor = segmentTextAnchor(a, b, align.h);
-  if (align.h === "left" && leftInset) anchor.x += leftInset;
-  const origin = lineLabelOrigin(anchor, block, align.v, 6 * scope.verticalPixelRatio, {
-    width: scope.bitmapSize.width,
-    height: scope.bitmapSize.height,
-  });
-  drawTextBlock(scope, origin, block, d, align.h);
-}
-
-/** Label inside a shape's bounding box, aligned per the text settings. */
-function drawBoxLabel(
-  scope: BitmapCoordinatesRenderingScope,
-  box: AlignBox,
-  d: DrawingLine,
-): void {
-  const block = measureTextBlock(scope, d);
-  if (!block) return;
-  const align = resolveTextAlign(d);
-  const origin = alignedBlockOrigin(box, block, align, 6 * scope.horizontalPixelRatio);
-  drawTextBlock(scope, origin, block, d, align.h);
-}
-
 function renderText(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntry): void {
   if (e.x1 === null || e.y1 === null) return;
   const ctx = scope.context;
@@ -491,26 +308,16 @@ function renderText(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntry): v
   const at = toBitmap(scope, e.x1, e.y1);
   const lineH = size * 1.3;
   const pad = 4 * hpr;
-  const align = resolveTextAlign(e.d);
 
   ctx.save();
   ctx.font = textFont(e.d, size);
   ctx.textBaseline = "top";
 
-  const widths = lines.map((l) => ctx.measureText(l).width);
-  const textW = Math.max(...widths);
-  const textH = lines.length * lineH;
+  const textW = Math.max(...lines.map((l) => ctx.measureText(l).width));
   const boxW = textW + pad * 2;
-  const boxH = textH + pad * 2;
-  // The anchor is the aligned edge/corner of the text box: left/top is
-  // the historical behavior, center/right/bottom grow the other way.
-  const origin = alignedBlockOrigin(
-    { x: at.x, y: at.y, width: 0, height: 0 },
-    { width: textW, height: textH },
-    align,
-  );
-  const bx = origin.x - pad;
-  const by = origin.y - pad;
+  const boxH = lines.length * lineH + pad * 2;
+  const bx = at.x - pad;
+  const by = at.y - pad;
 
   if (e.d.textBg) {
     ctx.fillStyle = e.d.textBgColor ?? "#1e222d";
@@ -523,10 +330,7 @@ function renderText(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntry): v
   }
 
   ctx.fillStyle = e.d.color;
-  lines.forEach((l, i) => {
-    const dx = alignedLineOffset(textW, widths[i]!, align.h);
-    ctx.fillText(l, origin.x + dx, origin.y + i * lineH);
-  });
+  lines.forEach((l, i) => ctx.fillText(l, at.x, at.y + i * lineH));
 
   if (showHandles(e)) {
     ctx.strokeStyle = e.d.color;
@@ -549,47 +353,17 @@ function renderPosition(
 ): void {
   const { x1, x2, y1, yStop, yTarget } = e;
   if (x1 === null || x2 === null || y1 === null || yStop == null || yTarget == null) return;
-  const d = e.d;
   const xa = Math.min(x1, x2);
   const xb = Math.max(x1, x2);
-  const profit = d.profitColor ?? POS_GREEN;
-  const loss = d.lossColor ?? POS_RED;
-  const fillAlpha = d.fillOpacity ?? 0.07;
-  posZone(scope, xa, xb, y1, yTarget, profit, fillAlpha);
-  posZone(scope, xa, xb, y1, yStop, loss, fillAlpha);
-  strokeLine(
-    scope,
-    toBitmap(scope, xa, y1),
-    toBitmap(scope, xb, y1),
-    d.posEntryColor ?? "#d1d4dc",
-    d.width ?? 1.5,
-    dashFor(d.lineStyle ?? "dashed"),
-  );
+  posZone(scope, xa, xb, y1, yTarget, POS_GREEN);
+  posZone(scope, xa, xb, y1, yStop, POS_RED);
+  strokeLine(scope, toBitmap(scope, xa, y1), toBitmap(scope, xb, y1), "#d1d4dc", 1.5, [5, 3]);
   if (showHandles(e)) renderPositionHandles(scope, e, xa, xb, y1);
-
-  // Stats visibility mode: always / hover-or-selected / selected-only.
-  // Hover uses the manager's existing hit-test state, so reveal is stable
-  // anywhere inside the zones with no extra mousemove cost.
-  const showStats = shouldShowPosStats(resolvePosStatsMode(d), e.state);
-  const input = positionCalcInput(d, info);
-  if (showStats && input) {
-    const calc = calcPosition(input);
-    if (d.compactStats) {
-      drawStatsPill(scope, xb - 6, y1, compactPositionLines(d, calc, info), d.color);
-    } else {
-      // Full mode: TV-like tags — target, stop, and the center RR/qty tag.
-      drawStatsPill(scope, xb - 6, yTarget, [levelTag("TP", d.targetPrice!, calc, d, info, true)], profit);
-      drawStatsPill(scope, xb - 6, yStop, [levelTag("SL", d.stopPrice!, calc, d, info, false)], loss);
-      drawStatsPill(scope, xb - 6, y1, fullCenterLines(d, calc), d.color);
-    }
+  const lines = positionReadout(e.d, info);
+  if (lines.length > 0) {
+    const at = toBitmap(scope, xb + 8, y1);
+    drawLabelBox(scope, at.x, at.y, lines, e.d.color);
   }
-
-  // The drawing's own text label, aligned inside the whole setup box.
-  const top = Math.min(yTarget, yStop);
-  const bottom = Math.max(yTarget, yStop);
-  const a = toBitmap(scope, xa, top);
-  const b = toBitmap(scope, xb, bottom);
-  drawBoxLabel(scope, { x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y }, d);
 }
 
 function posZone(
@@ -599,15 +373,14 @@ function posZone(
   yFrom: number,
   yTo: number,
   color: string,
-  fillAlpha: number,
 ): void {
   const ctx = scope.context;
   const a = toBitmap(scope, xa, Math.min(yFrom, yTo));
   const b = toBitmap(scope, xb, Math.max(yFrom, yTo));
   ctx.save();
-  ctx.fillStyle = hexToRgba(color, Math.max(0, Math.min(1, fillAlpha)));
+  ctx.fillStyle = hexToRgba(color, 0.12);
   ctx.fillRect(a.x, a.y, b.x - a.x, b.y - a.y);
-  ctx.strokeStyle = hexToRgba(color, 0.55);
+  ctx.strokeStyle = hexToRgba(color, 0.6);
   ctx.lineWidth = scope.verticalPixelRatio;
   ctx.strokeRect(a.x, a.y, b.x - a.x, b.y - a.y);
   ctx.restore();
@@ -627,109 +400,29 @@ function renderPositionHandles(
   drawHandle(scope, toBitmap(scope, xb, y1), e.d.color);
 }
 
-/** One TP/SL segment with the enabled parts (price / % / $). */
-function levelParts(
-  label: string,
-  price: number,
-  pct: number,
-  pnl: number,
-  d: DrawingLine,
-  info: DrawCtxInfo,
-  calc: PositionCalc,
-): string {
-  const parts = [label];
-  if (d.posShowPrice !== false) parts.push(info.priceFormat(price));
-  if (d.posShowPct !== false) parts.push(formatPct(pct));
-  if (d.posShowMoney !== false && calc.hasMoney) parts.push(formatMoney(pnl));
-  return parts.join(" ");
-}
-
-function levelTag(
-  label: string,
-  price: number,
-  calc: PositionCalc,
-  d: DrawingLine,
-  info: DrawCtxInfo,
-  isTarget: boolean,
-): string {
-  return levelParts(
-    label,
-    price,
-    isTarget ? calc.targetPct : calc.stopPct,
-    isTarget ? calc.tpPnl : calc.slPnl,
-    d,
-    info,
-    calc,
-  );
-}
-
-/**
- * Compact stats: at most two short lines in a quiet pill —
- * "Long · RR 2.00 · 0.20 lot" / "TP +$200 · SL −$100".
- */
-function compactPositionLines(d: DrawingLine, calc: PositionCalc, info: DrawCtxInfo): string[] {
+function positionReadout(d: DrawingLine, info: DrawCtxInfo): string[] {
+  if (d.stopPrice == null || d.targetPrice == null) return [];
+  const reward = Math.abs(d.targetPrice - d.price);
+  const risk = Math.abs(d.price - d.stopPrice);
+  const rr = risk > 0 ? reward / risk : 0;
   const side = d.side === "short" ? "Short" : "Long";
-  const head = [side, `RR ${calc.rr.toFixed(2)}`];
-  if (calc.hasMoney) head.push(`${formatLots(calc, d.qtyPrecision ?? 2)} ${calc.qtyUnit}`);
-  const tp = levelTag("TP", d.targetPrice!, calc, d, info, true);
-  const sl = levelTag("SL", d.stopPrice!, calc, d, info, false);
-  return [head.join(" · "), `${tp} · ${sl}`];
-}
-
-function fullCenterLines(d: DrawingLine, calc: PositionCalc): string[] {
-  const side = d.side === "short" ? "Short" : "Long";
-  const head = [side, `RR ${calc.rr.toFixed(2)}`];
-  if (calc.hasMoney) head.push(`${formatLots(calc, d.qtyPrecision ?? 2)} ${calc.qtyUnit}`);
-  const lines = [head.join(" · ")];
-  if (calc.hasMoney && d.posShowMoney !== false) {
-    lines.push(`Bal TP ${formatBalance(calc.balanceTp)} · SL ${formatBalance(calc.balanceSl)}`);
+  const lines = [
+    `${side}  RR ${rr.toFixed(2)}`,
+    `T ${info.priceFormat(d.targetPrice)}  ${signPct(d.targetPrice, d.price)}`,
+    `S ${info.priceFormat(d.stopPrice)}  ${signPct(d.stopPrice, d.price)}`,
+  ];
+  if (info.accountEquity > 0 && risk > 0) {
+    const riskAmt = (info.accountEquity * (d.riskPct ?? 1)) / 100;
+    const qty = riskAmt / risk;
+    lines.push(`Risk $${riskAmt.toFixed(0)} · Qty ${qty >= 100 ? qty.toFixed(0) : qty.toFixed(2)}`);
   }
   return lines;
 }
 
-/**
- * Small semi-transparent stats pill, vertically centered on `yMedia`,
- * tucked inside the position's right edge (`rightEdgeMedia` is its right
- * side) so it never spills over the price scale; clamped in-pane.
- */
-function drawStatsPill(
-  scope: BitmapCoordinatesRenderingScope,
-  rightEdgeMedia: number,
-  yMedia: number,
-  lines: string[],
-  accent: string,
-): void {
-  if (lines.length === 0) return;
-  const ctx = scope.context;
-  const hpr = scope.horizontalPixelRatio;
-  const vpr = scope.verticalPixelRatio;
-  ctx.save();
-  ctx.font = `${Math.round(11 * vpr)}px sans-serif`;
-  const lineH = 14 * vpr;
-  const padX = 7 * hpr;
-  const padY = 4 * vpr;
-  const textW = Math.max(...lines.map((l) => ctx.measureText(l).width));
-  const width = textW + padX * 2;
-  const height = lines.length * lineH + padY * 2;
-  const bx = Math.min(
-    Math.max(rightEdgeMedia * hpr - width, 0),
-    Math.max(0, scope.bitmapSize.width - width),
-  );
-  const by = Math.min(
-    Math.max(yMedia * vpr - height / 2, 0),
-    Math.max(0, scope.bitmapSize.height - height),
-  );
-  ctx.fillStyle = "rgba(20, 24, 35, 0.72)";
-  ctx.beginPath();
-  ctx.roundRect(bx, by, width, height, 6 * hpr);
-  ctx.fill();
-  ctx.strokeStyle = hexToRgba(accent, 0.35);
-  ctx.lineWidth = hpr;
-  ctx.stroke();
-  ctx.fillStyle = "#e0e3ea";
-  ctx.textBaseline = "top";
-  lines.forEach((l, i) => ctx.fillText(l, bx + padX, by + padY + i * lineH));
-  ctx.restore();
+function signPct(v: number, entry: number): string {
+  if (entry === 0) return "0%";
+  const p = ((v - entry) / entry) * 100;
+  return `${p >= 0 ? "+" : ""}${p.toFixed(2)}%`;
 }
 
 // Reusable dark readout box (position stats, text labels).
@@ -739,7 +432,6 @@ function drawLabelBox(
   y: number,
   lines: string[],
   borderColor: string,
-  alignH: DrawingTextAlignH = "left",
 ): void {
   const ctx = scope.context;
   const hpr = scope.horizontalPixelRatio;
@@ -748,9 +440,7 @@ function drawLabelBox(
   ctx.font = `${Math.round(10 * vpr)}px monospace`;
   const lineH = 13 * vpr;
   const pad = 6 * hpr;
-  const widths = lines.map((l) => ctx.measureText(l).width);
-  const textW = Math.max(...widths);
-  const width = textW + pad * 2;
+  const width = Math.max(...lines.map((l) => ctx.measureText(l).width)) + pad * 2;
   const height = lines.length * lineH + pad;
   const bx = Math.min(x, scope.bitmapSize.width - width);
   const by = Math.min(Math.max(y, 0), scope.bitmapSize.height - height);
@@ -763,9 +453,7 @@ function drawLabelBox(
   ctx.stroke();
   ctx.fillStyle = "#e0e3ea";
   ctx.textBaseline = "top";
-  lines.forEach((l, i) =>
-    ctx.fillText(l, bx + pad + alignedLineOffset(textW, widths[i]!, alignH), by + pad / 2 + i * lineH),
-  );
+  lines.forEach((l, i) => ctx.fillText(l, bx + pad, by + pad / 2 + i * lineH));
   ctx.restore();
 }
 
@@ -785,7 +473,9 @@ function renderTrendline(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntr
     drawHandle(scope, b, stroke);
     if (e.d.showMidpoint) drawMidpointHandle(scope, a, b, stroke);
   }
-  drawSegmentLabel(scope, a, b, e.d);
+  if (e.d.text?.trim()) {
+    drawInlineLineLabel(scope, (a.x + b.x) / 2, (a.y + b.y) / 2 - 8 * scope.verticalPixelRatio, e.d);
+  }
   if (e.d.alertEnabled) {
     const right = a.x >= b.x ? a : b;
     drawAlertBadge(scope, right.x, right.y);
@@ -804,6 +494,25 @@ function renderTrendline(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntr
           : b;
     drawStatsBox(scope, anchor, e.stats, e.d, a);
   }
+}
+
+function drawInlineLineLabel(
+  scope: BitmapCoordinatesRenderingScope,
+  x: number,
+  y: number,
+  d: DrawingLine,
+): void {
+  const text = d.text?.trim();
+  if (!text) return;
+  const ctx = scope.context;
+  const size = (d.fontSize ?? 12) * scope.verticalPixelRatio;
+  ctx.save();
+  ctx.font = textFont(d, size);
+  ctx.fillStyle = lineColor(d);
+  ctx.textAlign = "center";
+  ctx.textBaseline = "bottom";
+  ctx.fillText(text, x, y);
+  ctx.restore();
 }
 
 // Smaller square handle at the anchor midpoint — grabbing it body-drags the
@@ -877,7 +586,14 @@ function renderHorizontal(scope: BitmapCoordinatesRenderingScope, e: ResolvedEnt
     e.d.width ?? LINE_WIDTH,
     dashFor(e.d.lineStyle),
   );
-  drawSegmentLabel(scope, { x: 0, y }, { x: scope.bitmapSize.width, y }, e.d);
+  if (e.d.text?.trim()) {
+    drawInlineLineLabel(
+      scope,
+      Math.round(scope.bitmapSize.width * 0.5),
+      y - 6 * scope.verticalPixelRatio,
+      e.d,
+    );
+  }
   if (showHandles(e))
     drawHandle(scope, { x: Math.round(scope.bitmapSize.width / 2), y }, stroke);
   if (e.d.alertEnabled) {
@@ -899,14 +615,9 @@ function renderHorizontalRay(scope: BitmapCoordinatesRenderingScope, e: Resolved
     e.d.width ?? LINE_WIDTH,
     dashFor(e.d.lineStyle),
   );
-  // Left (the default) keeps the historical near-anchor label position.
-  drawSegmentLabel(
-    scope,
-    { x, y },
-    { x: scope.bitmapSize.width, y },
-    e.d,
-    48 * scope.horizontalPixelRatio,
-  );
+  if (e.d.text?.trim()) {
+    drawInlineLineLabel(scope, Math.min(scope.bitmapSize.width - 40, x + 48), y - 6 * scope.verticalPixelRatio, e.d);
+  }
   if (showHandles(e)) drawHandle(scope, { x, y }, stroke);
   if (e.d.alertEnabled) {
     drawAlertBadge(scope, scope.bitmapSize.width - 14 * scope.horizontalPixelRatio, y);
@@ -949,7 +660,7 @@ function renderCallout(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntry)
   strokeLine(scope, a, b, lineColor(e.d), e.d.width ?? LINE_WIDTH, dashFor(e.d.lineStyle));
   drawHandle(scope, a, e.d.color);
   const lines = (e.d.text ?? "Text").split("\n");
-  drawLabelBox(scope, b.x, b.y, lines, e.d.color, resolveTextAlign(e.d).h);
+  drawLabelBox(scope, b.x, b.y, lines, e.d.color);
   if (showHandles(e)) drawHandle(scope, b, e.d.color);
 }
 
@@ -997,7 +708,6 @@ function renderCrossLine(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntr
   const dash = dashFor(e.d.lineStyle);
   strokeLine(scope, { x: 0, y }, { x: scope.bitmapSize.width, y }, lineColor(e.d), e.d.width ?? LINE_WIDTH, dash);
   strokeLine(scope, { x, y: 0 }, { x, y: scope.bitmapSize.height }, lineColor(e.d), e.d.width ?? LINE_WIDTH, dash);
-  drawSegmentLabel(scope, { x: 0, y }, { x: scope.bitmapSize.width, y }, e.d);
   if (showHandles(e)) drawHandle(scope, { x, y }, e.d.color);
 }
 
@@ -1053,16 +763,6 @@ function renderFlatChannel(scope: BitmapCoordinatesRenderingScope, e: ResolvedEn
   const dash = dashFor(e.d.lineStyle);
   strokeLine(scope, a, b, lineColor(e.d), e.d.width ?? LINE_WIDTH, dash);
   strokeLine(scope, c, dpt, lineColor(e.d), e.d.width ?? LINE_WIDTH, dash);
-  drawBoxLabel(
-    scope,
-    {
-      x: Math.min(a.x, b.x),
-      y: Math.min(a.y, b.y, c.y),
-      width: Math.abs(b.x - a.x),
-      height: Math.max(a.y, b.y, c.y) - Math.min(a.y, b.y, c.y),
-    },
-    e.d,
-  );
   if (showHandles(e)) {
     drawHandle(scope, a, e.d.color);
     drawHandle(scope, b, e.d.color);
@@ -1151,16 +851,6 @@ function renderRectangle(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntr
   applyDash(scope, dashFor(e.d.lineStyle));
   ctx.strokeRect(Math.min(a.x, b.x), Math.min(a.y, b.y), Math.abs(b.x - a.x), Math.abs(b.y - a.y));
   ctx.restore();
-  drawBoxLabel(
-    scope,
-    {
-      x: Math.min(a.x, b.x),
-      y: Math.min(a.y, b.y),
-      width: Math.abs(b.x - a.x),
-      height: Math.abs(b.y - a.y),
-    },
-    e.d,
-  );
   if (showHandles(e)) drawRectHandles(scope, a, b, stroke, true);
 }
 

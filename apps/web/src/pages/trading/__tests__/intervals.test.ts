@@ -10,8 +10,6 @@ import {
   intervalLongLabel,
   intervalMs,
   isDailyOrHigher,
-  MAX_FAVORITE_INTERVALS,
-  maxVisibleFavorites,
   isTimeframe,
   normalizeFavorites,
   parseInterval,
@@ -19,7 +17,6 @@ import {
   sortIntervals,
   toggleFavorite,
   toolbarIntervals,
-  visibleToolbarSlots,
 } from "../intervals.ts";
 import { parseLayout, serializeLayout, singleLayout, timeframeLadder, withLayoutKind, withPaneTimeframe } from "../multiChartLayout.ts";
 import { getCandleBucketTime, getCandleCloseTimeMs } from "../utils.ts";
@@ -43,7 +40,7 @@ describe("parseInterval / isTimeframe", () => {
 describe("labels", () => {
   it("formats TradingView-style toolbar labels", () => {
     expect(["1m", "5m", "45m", "1h", "2h", "4h", "12h", "1d", "2d", "1w", "1M", "3M"].map(intervalLabel)).toEqual(
-      ["1m", "5m", "45m", "1h", "2h", "4h", "12h", "D", "2D", "W", "M", "3M"],
+      ["1m", "5m", "45m", "1H", "2H", "4H", "12H", "1D", "2D", "1W", "1M", "3M"],
     );
   });
   it("formats long labels with singular/plural", () => {
@@ -109,7 +106,7 @@ describe("resolveQuickInterval", () => {
 });
 
 describe("favorites logic", () => {
-  it("defaults to 1m-5m-15m-1h-4h-D-W", () => {
+  it("defaults to 1-5-15-1H-4H-daily-weekly", () => {
     expect(DEFAULT_FAVORITE_INTERVALS).toEqual(["1m", "5m", "15m", "1h", "4h", "1d", "1w"]);
     expect(normalizeFavorites(null)).toEqual(DEFAULT_FAVORITE_INTERVALS);
     expect(normalizeFavorites("bogus")).toEqual(DEFAULT_FAVORITE_INTERVALS);
@@ -125,26 +122,6 @@ describe("favorites logic", () => {
     expect(toggleFavorite(["1m", "2h"], "2h")).toEqual(["1m"]);
     expect(toggleFavorite(["1m"], "1m")).toEqual(["1m"]);
     expect(toggleFavorite(["1m"], "bogus")).toEqual(["1m"]);
-  });
-  it("caps favorites at MAX_FAVORITE_INTERVALS", () => {
-    const many = ["1m","2m","3m","5m","10m","15m","30m","45m","1h","2h","3h","4h","6h","8h","12h","1d"];
-    expect(normalizeFavorites(many)).toHaveLength(MAX_FAVORITE_INTERVALS);
-    const full = normalizeFavorites(many);
-    // Adding beyond the cap is refused; removing still works.
-    expect(toggleFavorite(full, "1w")).toEqual(full);
-    expect(toggleFavorite(full, "1m")).toHaveLength(MAX_FAVORITE_INTERVALS - 1);
-  });
-  it("overflow collapses into picker but active always stays inline", () => {
-    const slots = toolbarIntervals(DEFAULT_FAVORITE_INTERVALS, "1w");
-    expect(visibleToolbarSlots(slots, 4).map((s) => s.tf)).toEqual(["1m", "5m", "15m", "1w"]);
-    expect(visibleToolbarSlots(slots, 99)).toHaveLength(7);
-    // Removing the active favorite keeps it visible as temporary slot.
-    const removed = toolbarIntervals(["1m", "5m"], "1w");
-    expect(removed.find((s) => s.tf === "1w")).toMatchObject({ isFavorite: false, isActive: true });
-    expect(maxVisibleFavorites(390)).toBe(4);
-    expect(maxVisibleFavorites(700)).toBe(6);
-    expect(maxVisibleFavorites(900)).toBe(8);
-    expect(maxVisibleFavorites(1440)).toBe(MAX_FAVORITE_INTERVALS + 1);
   });
   it("toolbar shows active non-favorite as a temporary slot", () => {
     const slots = toolbarIntervals(DEFAULT_FAVORITE_INTERVALS, "2h");

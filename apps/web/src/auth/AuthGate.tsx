@@ -69,6 +69,7 @@ export function AuthGateProvider({
   const status = useKandlAuthStore((s) => s.status);
   const user = useKandlAuthStore((s) => s.user);
   const hubAvailable = useKandlAuthStore((s) => s.hubAvailable);
+  const emailVerificationRequired = useKandlAuthStore((s) => s.emailVerificationRequired);
   const restore = useKandlAuthStore((s) => s.restore);
   const logout = useKandlAuthStore((s) => s.logout);
   // Landing CTA deep link: /chart?auth=signup (or login) opens the dialog.
@@ -211,7 +212,7 @@ export function AuthGateProvider({
         onAuthenticated={handleAuthenticated}
       />
       <ProfileDialog open={profileOpen} onClose={() => setProfileOpen(false)} />
-      {status === "authenticated" && user && user.emailVerified === false && !bannerDismissed && (
+      {emailVerificationRequired && status === "authenticated" && user && user.emailVerified === false && !bannerDismissed && (
         <div
           role="status"
           className="fixed bottom-4 left-4 z-[100] flex max-w-sm items-center gap-3 rounded-lg border border-border bg-card px-3.5 py-2.5 text-sm text-card-foreground shadow-xl"

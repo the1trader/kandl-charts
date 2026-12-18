@@ -51,8 +51,8 @@ function LayoutThumb({ kind }: { kind: LayoutKind }) {
 const SYNC_ROWS: Array<{ key: keyof LayoutSyncPrefs; label: string; hint: string }> = [
   { key: "symbol", label: "Symbol", hint: "All charts follow the pair" },
   { key: "interval", label: "Interval", hint: "All charts follow the timeframe" },
-  { key: "crosshair", label: "Crosshair", hint: "Same moment marked — view stays put" },
-  { key: "time", label: "Scroll & zoom", hint: "Panning or zooming moves every chart" },
+  { key: "crosshair", label: "Crosshair", hint: "Same moment marked everywhere" },
+  { key: "time", label: "Time", hint: "Scrolling moves every chart" },
 ];
 
 export function LayoutPicker({

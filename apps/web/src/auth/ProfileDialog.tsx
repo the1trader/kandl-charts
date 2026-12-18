@@ -13,7 +13,6 @@ import {
   errorMessage,
 } from "./fields.tsx";
 import { validateUsername } from "./validation.ts";
-import { InvitesSection } from "./InvitesSection.tsx";
 
 /**
  * Account profile: username, email (+ verification), password.
@@ -49,6 +48,7 @@ function ProfileDialogInner({ onClose }: { onClose: () => void }) {
   const applyUser = useKandlAuthStore((s) => s.applyUser);
   const refreshProfile = useKandlAuthStore((s) => s.refreshProfile);
   const logout = useKandlAuthStore((s) => s.logout);
+  const emailVerificationRequired = useKandlAuthStore((s) => s.emailVerificationRequired);
   const formId = useId();
 
   const [username, setUsername] = useState(user?.username ?? "");
@@ -93,24 +93,12 @@ function ProfileDialogInner({ onClose }: { onClose: () => void }) {
 
   // Adopt fresh profile values until the user starts editing.
   const [profileTouched, setProfileTouched] = useState(false);
-  const [isAdmin, setIsAdmin] = useState(false);
-  useEffect(() => {
-    let cancelled = false;
-    authClient
-      .me(getSessionToken() || undefined)
-      .then((me) => {
-        if (!cancelled) setIsAdmin(Boolean(me.isAdmin));
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, []);
   const syncedUsername = profileTouched ? username : (user?.username ?? "");
   const syncedName = profileTouched ? name : (user?.name ?? "");
 
   if (!user) return null;
-  const verified = user.emailVerified !== false;
+  // With the hub gate off, unverified is not a state to nag about.
+  const verified = user.emailVerified !== false || !emailVerificationRequired;
   const usernameError = validateUsername(syncedUsername);
 
   const saveProfile = async (e: React.FormEvent) => {
@@ -366,12 +354,6 @@ function ProfileDialogInner({ onClose }: { onClose: () => void }) {
               </PrimaryButton>
             </form>
           </Section>
-
-          {isAdmin && (
-            <Section title="Club invites">
-              <InvitesSection />
-            </Section>
-          )}
 
           <div className="border-t border-border pt-4">
             <button

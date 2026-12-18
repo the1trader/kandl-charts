@@ -56,12 +56,12 @@ export function ToastViewport() {
   }, []);
 
   const schedule = useCallback(
-    (id: number, type: ToastPayload["type"], durationMs?: number) => {
+    (id: number, type: ToastPayload["type"]) => {
       const existing = timers.current.get(id);
       if (existing) clearTimeout(existing);
       timers.current.set(
         id,
-        setTimeout(() => dismiss(id), durationMs ?? DURATION_MS[type]),
+        setTimeout(() => dismiss(id), DURATION_MS[type]),
       );
     },
     [dismiss],
@@ -74,21 +74,20 @@ export function ToastViewport() {
       const recent = lastSeen.current.get(key);
 
       // A repeat of a message still on screen bumps a counter instead of
-      // stacking a duplicate. Action toasts (Undo) never collapse — each
-      // carries its own undo closure.
-      if (!payload.action && recent && now - recent.at < DEDUPE_WINDOW_MS) {
+      // stacking a duplicate.
+      if (recent && now - recent.at < DEDUPE_WINDOW_MS) {
         lastSeen.current.set(key, { id: recent.id, at: now });
         setToasts((prev) =>
           prev.map((t) => (t.id === recent.id ? { ...t, count: t.count + 1 } : t)),
         );
-        schedule(recent.id, payload.type, payload.durationMs);
+        schedule(recent.id, payload.type);
         return;
       }
 
       const id = nextId.current++;
       lastSeen.current.set(key, { id, at: now });
       setToasts((prev) => [...prev, { ...payload, id, count: 1 }].slice(-MAX_VISIBLE));
-      schedule(id, payload.type, payload.durationMs);
+      schedule(id, payload.type);
     });
 
     const pending = timers.current;
@@ -128,18 +127,6 @@ export function ToastViewport() {
                 <p className="mt-0.5 break-words text-xs leading-snug text-muted-foreground">
                   {t.message}
                 </p>
-              )}
-              {t.action && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    t.action?.onAction();
-                    dismiss(t.id);
-                  }}
-                  className="mt-1.5 rounded border border-border px-2 py-0.5 text-[11px] font-semibold text-foreground hover:bg-secondary transition-colors"
-                >
-                  {t.action.label}
-                </button>
               )}
             </div>
             <button

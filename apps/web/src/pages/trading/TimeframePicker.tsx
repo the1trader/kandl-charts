@@ -4,15 +4,12 @@ import { cn } from "../../lib/utils.ts";
 import {
   CATALOGUE_INTERVALS,
   INTERVAL_CATALOGUE,
-  MAX_FAVORITE_INTERVALS,
   customInterval,
   customIntervalError,
   intervalLabel,
   intervalLongLabel,
-  maxVisibleFavorites,
   sortIntervals,
   toolbarIntervals,
-  visibleToolbarSlots,
   type IntervalUnit,
   type Timeframe,
 } from "./intervals.ts";
@@ -41,13 +38,10 @@ const CUSTOM_UNITS: Array<{ unit: IntervalUnit; label: string }> = [
 
 /**
  * Toolbar interval selector, TradingView-style: favorite intervals in
- * the bar (defaults 1m 5m 15m 1h 4h D W, capped at
- * MAX_FAVORITE_INTERVALS), a chevron opening the full grouped picker
- * with star toggles + custom interval entry, and the active interval
- * shown as a temporary highlighted slot when it is not a favorite.
- * Narrow widths collapse overflow favorites into the chevron picker
- * (active always stays inline) so the bar never crushes its neighbours.
- * Quiet chrome: text buttons, no pills.
+ * the bar (defaults 1m 5m 15m 1H 4H 1D 1W), a chevron opening the full
+ * grouped picker with star toggles + custom interval entry, and the
+ * active interval shown as a temporary highlighted slot when it is
+ * not a favorite. Quiet chrome: text buttons, no pills.
  */
 export function TimeframeSelector({
   timeframe,
@@ -60,14 +54,6 @@ export function TimeframeSelector({
   const favorites = favoritesProp ?? storedFavorites;
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
-  const [viewportWidth, setViewportWidth] = useState(() =>
-    typeof window === "undefined" ? 1280 : window.innerWidth,
-  );
-  useEffect(() => {
-    const onResize = () => setViewportWidth(window.innerWidth);
-    window.addEventListener("resize", onResize);
-    return () => window.removeEventListener("resize", onResize);
-  }, []);
 
   useEffect(() => {
     if (!open) return;
@@ -95,10 +81,7 @@ export function TimeframeSelector({
     setOpen(false);
   };
 
-  const slots = visibleToolbarSlots(
-    toolbarIntervals(favorites, timeframe),
-    maxVisibleFavorites(viewportWidth),
-  );
+  const slots = toolbarIntervals(favorites, timeframe);
 
   return (
     <div ref={rootRef} className="relative flex min-w-0 shrink items-center">
@@ -163,7 +146,7 @@ export function TimeframeSelector({
           <div
             role="dialog"
             aria-label="Change interval"
-            className="fixed inset-x-2 top-[calc(2.75rem+env(safe-area-inset-top)+0.25rem)] z-50 max-h-[75dvh] overflow-y-auto rounded-lg border border-border bg-card py-1 shadow-2xl md:absolute md:inset-x-auto md:left-0 md:top-full md:mt-1 md:max-h-[70dvh] md:w-44"
+            className="fixed inset-x-2 top-[calc(2.75rem+env(safe-area-inset-top)+0.25rem)] z-50 max-h-[75dvh] overflow-y-auto rounded-lg border border-border bg-card py-1 shadow-2xl md:absolute md:inset-x-auto md:left-0 md:top-full md:mt-1 md:max-h-[70dvh] md:w-64"
           >
             <IntervalPickerBody
               timeframe={timeframe}
@@ -194,7 +177,6 @@ export function IntervalPickerBody({
   const [customTouched, setCustomTouched] = useState(false);
 
   const favoriteSet = new Set(favorites);
-  const atCap = favorites.length >= MAX_FAVORITE_INTERVALS;
   const customValue = customCount.trim() === "" ? NaN : Number(customCount);
   const customError = customTouched ? customIntervalError(customValue, customUnit) : null;
   const customId = customInterval(customValue, customUnit);
@@ -212,9 +194,7 @@ export function IntervalPickerBody({
   const applyCustom = () => {
     setCustomTouched(true);
     if (!customId) return;
-    // At the favorites cap the interval still opens (temporary slot);
-    // it just is not starred until a slot frees up.
-    if (!favoriteSet.has(customId) && !atCap) onToggleFavorite(customId);
+    if (!favoriteSet.has(customId)) onToggleFavorite(customId);
     onSelect(customId);
   };
 
@@ -229,7 +209,6 @@ export function IntervalPickerBody({
             const isFavorite = favoriteSet.has(tf);
             const isActive = tf === timeframe;
             const isLastFavorite = isFavorite && favorites.length <= 1;
-            const starDisabled = isLastFavorite || (!isFavorite && atCap);
             return (
               <div
                 key={tf}
@@ -242,19 +221,20 @@ export function IntervalPickerBody({
                   type="button"
                   onClick={() => onSelect(tf)}
                   aria-pressed={isActive}
-                  aria-label={intervalLongLabel(tf)}
-                  title={intervalLongLabel(tf)}
                   className={cn(
-                    "flex flex-1 items-baseline px-3 py-1.5 text-left text-[13px]",
+                    "flex flex-1 items-baseline gap-2 px-3 py-1.5 text-left text-[13px]",
                     isActive ? "font-medium text-foreground" : "text-foreground/85",
                   )}
                 >
-                  {intervalLabel(tf)}
+                  <span className="w-10 shrink-0">{intervalLabel(tf)}</span>
+                  <span className="text-xs text-muted-foreground">
+                    {intervalLongLabel(tf)}
+                  </span>
                 </button>
                 <button
                   type="button"
                   onClick={() => onToggleFavorite(tf)}
-                  disabled={starDisabled}
+                  disabled={isLastFavorite}
                   aria-pressed={isFavorite}
                   aria-label={
                     isFavorite
@@ -264,18 +244,16 @@ export function IntervalPickerBody({
                   title={
                     isLastFavorite
                       ? "Keep at least one favorite interval"
-                      : !isFavorite && atCap
-                        ? `Max ${MAX_FAVORITE_INTERVALS} favorites — remove one to add another`
-                        : isFavorite
-                          ? "Remove from favorites"
-                          : "Add to favorites"
+                      : isFavorite
+                        ? "Remove from favorites"
+                        : "Add to favorites"
                   }
                   className={cn(
                     "rounded p-1 transition-colors",
                     isFavorite
                       ? "text-amber-400 hover:text-amber-300"
                       : "text-muted-foreground/50 hover:text-foreground",
-                    starDisabled && "cursor-default opacity-40",
+                    isLastFavorite && "cursor-default opacity-40",
                   )}
                 >
                   <Star className={cn("h-3.5 w-3.5", isFavorite && "fill-current")} />
@@ -286,11 +264,6 @@ export function IntervalPickerBody({
         </div>
       ))}
 
-      {atCap && (
-        <div className="mt-1.5 border-t border-border px-3 pt-2 text-xs text-muted-foreground">
-          Max {MAX_FAVORITE_INTERVALS} favorites — remove one to add another.
-        </div>
-      )}
       <div className="mt-1.5 border-t border-border px-3 py-2.5">
         <div className="pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
           Custom interval
@@ -345,9 +318,7 @@ export function IntervalPickerBody({
           </div>
         ) : (
           <div className="pt-1.5 text-xs text-muted-foreground">
-            {atCap
-              ? "Switches to it (favorites are full)."
-              : "Adds to favorites and switches to it."}
+            Adds to favorites and switches to it.
           </div>
         )}
       </div>

@@ -2,12 +2,6 @@ import crypto from "node:crypto";
 import type { HubConfig } from "../config.ts";
 import type { SqliteStore } from "../store/sqliteStore.ts";
 import type { TickData } from "./barAggregator.ts";
-import {
-  getPlanLimits,
-  resolveAlertTier,
-  startOfUtcDayMs,
-  type PlanLimits,
-} from "./entitlements.ts";
 import { escapeHtml, TelegramBotService } from "./telegramBot.ts";
 
 interface StoredDrawing {
@@ -95,8 +89,6 @@ export class AlertEngine {
   private cachedDrawingsVersion = -1;
   private readonly drawingsBySymbol = new Map<string, Array<{ userId: string; drawings: StoredDrawing[] }>>();
   private cachedAlertsVersion = -1;
-  private cachedDrawingCapVersion = -1;
-  private readonly allowedDrawingAlertKeys = new Set<string>();
   private readonly alertsBySymbol = new Map<string, ReturnType<SqliteStore["listActiveAlertsForSymbol"]>>();
 
   constructor(
@@ -105,54 +97,6 @@ export class AlertEngine {
     telegram?: TelegramBotService,
   ) {
     this.telegram = telegram ?? new TelegramBotService(store, config);
-  }
-
-  /** Alert-abuse limits for a user (owner/admin = premium-equivalent). */
-  private limitsFor(userId: string): PlanLimits {
-    return getPlanLimits(
-      resolveAlertTier(userId, {
-        userTiers: this.config.userTiers,
-        defaultPlanTier: this.config.defaultPlanTier,
-        adminUsers: this.config.adminUsers,
-        username: this.store.getUserById(userId)?.username ?? null,
-      }),
-    );
-  }
-
-  private cooldownMs(userId: string): number {
-    return this.limitsFor(userId).alertCooldownSec * 1000;
-  }
-
-  /**
-   * Cap alert-enabled drawings per user at maxActiveAlerts. Deterministic
-   * oldest-first: storage rows ordered by symbol key, drawings in stored
-   * (creation) order; excess drawings never evaluate. Rebuilt only when
-   * drawings change.
-   */
-  private refreshDrawingAlertCap(): void {
-    const ver = this.store.getDrawingsVersion();
-    if (ver === this.cachedDrawingCapVersion) return;
-    this.cachedDrawingCapVersion = ver;
-    this.allowedDrawingAlertKeys.clear();
-    const counts = new Map<string, number>();
-    for (const row of this.store.listAllDrawingStorage()) {
-      const sym = row.key.replace(/^oc_drawings_/, "").toUpperCase();
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(row.value);
-      } catch {
-        continue;
-      }
-      if (!Array.isArray(parsed)) continue;
-      const cap = this.limitsFor(row.userId).maxActiveAlerts;
-      for (const d of parsed as StoredDrawing[]) {
-        if (!d?.alertEnabled || !d.id) continue;
-        const used = counts.get(row.userId) ?? 0;
-        if (used >= cap) continue;
-        counts.set(row.userId, used + 1);
-        this.allowedDrawingAlertKeys.add(`${row.userId}:${sym}:${d.id}`);
-      }
-    }
   }
 
   private getCachedDrawings(sym: string): Array<{ userId: string; drawings: StoredDrawing[] }> {
@@ -198,7 +142,7 @@ export class AlertEngine {
 
   private pruneCooldowns(nowMs: number): void {
     if (this.drawingCooldowns.size <= 2048) return;
-    const ttlMs = Math.max(this.config.telegramCooldownSec, 300) * 1000;
+    const ttlMs = this.config.telegramCooldownSec * 1000;
     for (const [k, at] of this.drawingCooldowns) {
       if (nowMs - at >= ttlMs) this.drawingCooldowns.delete(k);
     }
@@ -221,11 +165,9 @@ export class AlertEngine {
 
     // 1. Evaluate synced chart drawing alerts (`oc_drawings_<SYMBOL>`) from in-memory cache
     this.pruneCooldowns(nowMs);
-    this.refreshDrawingAlertCap();
     const drawingSets = this.getCachedDrawings(sym);
     for (const row of drawingSets) {
       for (const d of row.drawings) {
-        if (!this.allowedDrawingAlertKeys.has(`${row.userId}:${sym}:${d.id}`)) continue;
         const target = drawingLinePriceAt(d, nowSec);
         if (target == null) continue;
         // Straddle check (same logic as OpenCharts line-alerts.ts)
@@ -233,7 +175,7 @@ export class AlertEngine {
 
         const cooldownKey = `${row.userId}:${sym}:${d.id}`;
         const lastFired = this.drawingCooldowns.get(cooldownKey) ?? 0;
-        if (nowMs - lastFired < this.cooldownMs(row.userId)) continue;
+        if (nowMs - lastFired < this.config.telegramCooldownSec * 1000) continue;
         this.drawingCooldowns.set(cooldownKey, nowMs);
 
         const direction: "above" | "below" = price >= target ? "above" : "below";
@@ -274,7 +216,7 @@ export class AlertEngine {
         (alert.condition === "cross" && (crossedUp || crossedDown));
 
       if (!hit) continue;
-      if (!alert.oneShot && nowMs - alert.lastFiredAt < this.cooldownMs(alert.userId)) {
+      if (!alert.oneShot && nowMs - alert.lastFiredAt < this.config.telegramCooldownSec * 1000) {
         continue;
       }
 
@@ -308,14 +250,6 @@ export class AlertEngine {
   }
 
   private dispatch(ev: TriggeredAlertEvent): void {
-    // Per-user daily Telegram cap (persisted in alert_logs, restart-safe).
-    // Over cap: in-app/log still happen, Telegram send is skipped.
-    let telegramSent = false;
-    if (ev.telegramEnabled) {
-      const cap = this.limitsFor(ev.userId).telegramNotificationsPerDay;
-      telegramSent =
-        this.store.countTelegramSendsSince(ev.userId, startOfUtcDayMs()) < cap;
-    }
     try {
       this.store.recordAlertLog({
         id: crypto.randomUUID(),
@@ -327,7 +261,6 @@ export class AlertEngine {
         direction: ev.direction,
         label: ev.label,
         timestamp: ev.timestamp,
-        telegramSent,
       });
     } catch {
       /* non-fatal log failure */
@@ -341,7 +274,7 @@ export class AlertEngine {
       }
     }
 
-    if (!ev.telegramEnabled || !telegramSent) return;
+    if (!ev.telegramEnabled) return;
 
     const arrow = ev.direction === "above" ? "🟢 Crossed Above" : "🔴 Crossed Below";
     const html = [

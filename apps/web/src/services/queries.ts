@@ -2,11 +2,6 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 import type { JournalEntriesResponse } from "./api/journal";
 import type { MarketDataCandlesPayload } from "./api/market-data";
-import {
-  deriveCandlesSync,
-  getCachedCandlesSync,
-  loadCandlesCached,
-} from "./candleCache.ts";
 import type {
   Candle,
   ClosedPosition,
@@ -129,55 +124,27 @@ export function useEconomicCalendar(currencies: string[]) {
   });
 }
 
-function toCandlesPayload(candles: Candle[]): MarketDataCandlesPayload {
-  return {
-    candles: candles.map((c) => ({ ...c, timestamp: c.time * 1000 })),
-    metadata: { isPartial: false, backfillQueued: false, historicalCoverageStart: null },
-  };
-}
-
 export function useCandles(
   symbol: string,
   timeframe: string,
   limit?: number,
   replayVersion?: number,
 ) {
-  const isReplay = (replayVersion ?? 0) > 0;
-  const effectiveLimit = limit ?? 500;
   return useQuery<MarketDataCandlesPayload, Error, Candle[]>({
     // Include replayVersion in the query key so each replay session forces a
     // completely fresh query — React Query won't reuse structural sharing or
     // stale cache from a previous replay / normal session.
     queryKey: [...queryKeys.market.candles(symbol, timeframe), limit ?? "auto", replayVersion ?? 0],
-    queryFn: async () => {
-      if (isReplay) {
-        return api.getCandlesWithMeta(symbol, timeframe, limit);
-      }
-      const bars = await loadCandlesCached(
-        symbol,
-        timeframe,
-        effectiveLimit,
-        (reqLimit) => api.getCandles(symbol, timeframe, reqLimit),
-        { fetchByTimeframe: (tf, reqLimit) => api.getCandles(symbol, tf, reqLimit) },
-      );
-      return toCandlesPayload(bars);
-    },
+    queryFn: () => api.getCandlesWithMeta(symbol, timeframe, limit),
     // Extract just the candles array for consumers — raw payload (with isPartial)
     // is still accessible via query.state.data inside refetchInterval below.
     select: (data) => data.candles,
-    // Keep cached series warm for 2 min; even after expiry, loadCandlesCached
-    // serves fresh WS-patched data with 0 HTTP calls or fetches only the tail delta.
-    staleTime: isReplay ? 0 : 2 * 60_000,
-    // Keep previous candles while deepening the SAME symbol & timeframe, OR
-    // paint synchronously from L1 device cache when switching timeframes.
-    // Never paint stale candles from another symbol or TF.
+    staleTime: 30_000,
+    // Only keep previous candles while deepening the SAME symbol & timeframe
+    // (limit change). Never paint stale candles from another symbol or TF.
     placeholderData: (prev, previousQuery) => {
       const prevKey = previousQuery?.queryKey;
       if (prevKey && prevKey[1] === symbol && prevKey[2] === timeframe) return prev;
-      if (!isReplay) {
-        const cached = getCachedCandlesSync(symbol, timeframe) ?? deriveCandlesSync(symbol, timeframe);
-        if (cached && cached.length > 0) return toCandlesPayload(cached);
-      }
       return undefined;
     },
     // When the server signals the response is partial (backfill queued), poll

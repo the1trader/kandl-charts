@@ -33,6 +33,41 @@ export interface TickData {
   timestamp: number; // epoch ms
 }
 
+/**
+ * Feed-integrity thresholds (security slice C). Deliberately conservative:
+ * only clearly-broken data is dropped, real news spikes must survive.
+ * - XAUUSD NFP/CPI moves are ~1-2% over seconds across many ticks; a single
+ *   tick >10% from the last accepted mid is a decimal-shift/bad print, not
+ *   a market move. Even then it is not eaten forever: 3 consecutive ticks
+ *   confirming the new level (within 1%) accept it as a regime change
+ *   (flash crash / gap), so a genuine repricing is delayed by 2 ticks.
+ * - Crossed book (ask<bid) never occurs on spot FX/metals/crypto feeds.
+ * - Spread >5% of mid: news-widened XAU spread is ~0.3% worst case.
+ * - Future timestamp >120s: clock-skew allowance; a far-future tick would
+ *   otherwise create a future bar and make every real tick "out of order"
+ *   until wall-clock catches up (feed poisoning / DoS on candle formation).
+ * - Replay/out-of-order: tick >2s older than last accepted tick is dropped
+ *   (2s jitter allowance for multi-source interleaving).
+ * - Jump check skipped after >1h silence (weekend/holiday gap reopen).
+ */
+export const TICK_MAX_JUMP_PCT = 0.1;
+export const TICK_JUMP_CONFIRM_TICKS = 3;
+export const TICK_MAX_SPREAD_PCT = 0.05;
+export const TICK_MAX_FUTURE_MS = 120_000;
+export const TICK_MAX_OUT_OF_ORDER_MS = 2_000;
+export const TICK_JUMP_SILENCE_MS = 3_600_000;
+
+export function isSaneBar(b: StoredCandle): boolean {
+  return (
+    Number.isFinite(b.time) && b.time > 0 &&
+    [b.open, b.high, b.low, b.close].every((v) => Number.isFinite(v) && v > 0) &&
+    b.high >= Math.max(b.open, b.close) &&
+    b.low <= Math.min(b.open, b.close) &&
+    b.high >= b.low &&
+    Number.isFinite(b.volume) && b.volume >= 0
+  );
+}
+
 export interface CandleUpdateEvent {
   type: "candle";
   symbol: string;
@@ -78,6 +113,8 @@ export function isNyCloseAlignedBatch(bars: readonly StoredCandle[], tf: "4h" | 
 export class BarAggregator {
   private readonly active = new Map<string, StoredCandle>();
   private readonly latestQuotes = new Map<string, TickData>();
+  private readonly pendingJump = new Map<string, { mid: number; count: number }>();
+  private droppedTicks = 0;
   private readonly symbolAlignments = new Map<string, SessionAlignment>();
   private readonly exchangeCandleSymbols = new Set<string>();
   /**
@@ -307,7 +344,8 @@ export class BarAggregator {
     }
   }
 
-  ingestHistory(symbol: string, tf: Timeframe, bars: readonly StoredCandle[]): CandleUpdateEvent | null {
+  ingestHistory(symbol: string, tf: Timeframe, barsIn: readonly StoredCandle[]): CandleUpdateEvent | null {
+    const bars = barsIn.filter(isSaneBar);
     if (bars.length === 0) return null;
     const sym = symbol.toUpperCase();
     this.knownSymbols.add(sym);
@@ -481,6 +519,7 @@ export class BarAggregator {
    * persisting closed bars immediately and rolling its exact trade highs/lows/close into 5m..1w.
    */
   onExchange1mBar(symbol: string, incoming: StoredCandle, isClosed = false): CandleUpdateEvent[] {
+    if (!isSaneBar(incoming)) return [];
     const sym = symbol.toUpperCase();
     this.knownSymbols.add(sym);
     const symAlignment = this.getSymbolAlignment(sym);
@@ -569,8 +608,65 @@ export class BarAggregator {
     return updates;
   }
 
+  /** Count of ticks dropped by the integrity filter (health/diagnostics). */
+  getDroppedTickCount(): number {
+    return this.droppedTicks;
+  }
+
+  private dropTick(sym: string, reason: string, tick: TickData): CandleUpdateEvent[] {
+    this.droppedTicks++;
+    if (this.droppedTicks <= 20 || this.droppedTicks % 100 === 0) {
+      console.warn(
+        `[BarAggregator] dropped tick ${sym} (${reason}) bid=${tick.bid} ask=${tick.ask} ts=${tick.timestamp} total=${this.droppedTicks}`,
+      );
+    }
+    return [];
+  }
+
   onTick(tick: TickData): CandleUpdateEvent[] {
     const sym = tick.symbol.toUpperCase();
+    const now = Date.now();
+    if (
+      !Number.isFinite(tick.bid) || !Number.isFinite(tick.ask) ||
+      tick.bid <= 0 || tick.ask <= 0 || !Number.isFinite(tick.timestamp) || tick.timestamp <= 0
+    ) {
+      return this.dropTick(sym, "non-finite/non-positive", tick);
+    }
+    if (tick.ask < tick.bid) return this.dropTick(sym, "crossed book", tick);
+    const mid = (tick.bid + tick.ask) / 2;
+    if ((tick.ask - tick.bid) / mid > TICK_MAX_SPREAD_PCT) {
+      return this.dropTick(sym, "absurd spread", tick);
+    }
+    if (tick.timestamp > now + TICK_MAX_FUTURE_MS) {
+      return this.dropTick(sym, "future timestamp", tick);
+    }
+    const prev = this.latestQuotes.get(sym);
+    if (prev) {
+      if (tick.timestamp < prev.timestamp - TICK_MAX_OUT_OF_ORDER_MS) {
+        return this.dropTick(sym, "replay/out-of-order", tick);
+      }
+      const prevMid = (prev.bid + prev.ask) / 2;
+      const silentMs = tick.timestamp - prev.timestamp;
+      if (
+        prevMid > 0 && silentMs <= TICK_JUMP_SILENCE_MS &&
+        Math.abs(mid - prevMid) / prevMid > TICK_MAX_JUMP_PCT
+      ) {
+        const pending = this.pendingJump.get(sym);
+        if (pending && Math.abs(mid - pending.mid) / pending.mid <= 0.01) {
+          pending.count++;
+          pending.mid = mid;
+          if (pending.count < TICK_JUMP_CONFIRM_TICKS) {
+            return this.dropTick(sym, "jump unconfirmed", tick);
+          }
+          this.pendingJump.delete(sym); // confirmed regime change: accept
+        } else {
+          this.pendingJump.set(sym, { mid, count: 1 });
+          return this.dropTick(sym, "jump unconfirmed", tick);
+        }
+      } else {
+        this.pendingJump.delete(sym);
+      }
+    }
     this.knownSymbols.add(sym);
     this.latestQuotes.set(sym, { ...tick, symbol: sym });
 

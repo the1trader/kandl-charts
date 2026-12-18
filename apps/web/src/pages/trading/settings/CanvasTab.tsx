@@ -170,22 +170,7 @@ export function CanvasTab({ prefs, isDark }: CanvasTabProps) {
           onChange={(v) => set({ crosshairMode: v })}
           className="w-36"
         />
-        <TvSelect
-          value={String(prefs.crosshairWidth)}
-          options={[1, 2, 3, 4].map((w) => ({ value: String(w), label: `${w}px` }))}
-          onChange={(v) => set({ crosshairWidth: Number(v) })}
-          className="w-20"
-        />
       </TvRow>
-
-      <SliderRow
-        label="Cursor opacity"
-        value={prefs.crosshairOpacity}
-        min={0}
-        max={100}
-        formatValue={(v) => `${v}%`}
-        onChange={(v) => set({ crosshairOpacity: v })}
-      />
 
       <TvCheckbox
         label="Crosshair axis labels"

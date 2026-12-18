@@ -88,13 +88,6 @@ export interface MarketDataSource {
   /** Which symbols are on screen, so a feed can narrow its subscriptions. */
   setSymbolInterest?(symbols: string[]): void;
 
-  /**
-   * Active `"SYMBOL:timeframe"` chart panes on screen (plus canonical base
-   * resolutions), so the feed only streams candle frames for visible panes
-   * while keeping raw ticks flowing for the watchlist.
-   */
-  setCandleInterest?(topics: string[]): void;
-
   /** Optional backend market-data health snapshot for stale-data diagnostics. */
   getHealth?(): Promise<Record<string, unknown>>;
 }

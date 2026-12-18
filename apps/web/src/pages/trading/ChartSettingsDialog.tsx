@@ -137,8 +137,6 @@ const RESET_BY_TAB: Record<SettingsTabId, Partial<ChartPreferences>> = {
     colorCrosshair: "",
     crosshairMode: "normal",
     crosshairStyle: "dashed",
-    crosshairWidth: 1,
-    crosshairOpacity: 100,
     showCrosshairLabels: true,
     colorScaleText: "",
     colorScaleLines: "",
