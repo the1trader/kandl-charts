@@ -101,8 +101,24 @@ function useBoot(adapter: OpenChartsAdapter, attempt: number): BootState {
 
     const load = async () => {
       const { loadSymbols, loadAccounts } = useTradingStore.getState();
-      await loadSymbols();
-      if (adapter.trading) await loadAccounts();
+      // A 429 at boot (hub restart + multi-tab reload burst) is transient:
+      // honor the server's retry delay and self-heal instead of landing
+      // on a dead error screen the user must manually retry. Bounded:
+      // ~8 tries, delay from the error ("retry in Ns") capped at 65s.
+      for (let tries = 0; ; tries += 1) {
+        try {
+          await loadSymbols();
+          if (adapter.trading) await loadAccounts();
+          return;
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err);
+          const match = /too many requests|retry in (\d+)s/i.exec(message);
+          if (!match || tries >= 8 || cancelled) throw err;
+          const waitSec = Math.min(65, Math.max(2, Number(match[1]) || 5) + 1);
+          await new Promise((resolve) => setTimeout(resolve, waitSec * 1000));
+          if (cancelled) throw err;
+        }
+      }
     };
 
     load()

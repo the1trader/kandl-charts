@@ -445,6 +445,30 @@ describe("split rate-limit buckets (2026-12-18 lockout regression)", () => {
     }
   });
 
+  it("boot symbols survive an exhausted general bucket; stale credentials don't share the IP bucket", async () => {
+    const { base, stop } = await startServer({
+      accessTokens: new Map([["tok-a", "user-a"]]),
+    });
+    try {
+      // Exhaust the anonymous per-IP read bucket with a general read.
+      let last: Response | null = null;
+      for (let i = 0; i <= HUB_RATE_LIMITS.anonReadPerMin; i += 1) {
+        last = await fetch(`${base}/api/alerts`);
+      }
+      expect(last!.status).toBe(429);
+      // Adapter boot (GET /api/symbols) draws from its own bucket: still 200.
+      expect((await fetch(`${base}/api/symbols`)).status).toBe(200);
+      // A presented-but-stale credential keys by credential hash, not the
+      // shared IP bucket, so it is not locked out by anonymous traffic.
+      const stale = await fetch(`${base}/api/alerts`, {
+        headers: { Authorization: "Bearer stale-owner-token" },
+      });
+      expect(stale.status).not.toBe(429);
+    } finally {
+      await stop();
+    }
+  });
+
   it("auth endpoints stay strict, with register/login buckets isolated", async () => {
     const { base, stop } = await startServer();
     try {
