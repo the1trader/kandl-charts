@@ -86,9 +86,25 @@ export const DEFAULT_LAYOUT_SYNC: LayoutSyncPrefs = {
 };
 
 let paneSeq = 0;
-function nextPaneId(): string {
-  paneSeq += 1;
-  return `pane-${paneSeq}`;
+/**
+ * Pane IDs must be unique across reloads and devices: they are persisted
+ * in the layout blob, so a per-session counter reissues `pane-1` after a
+ * reload and the new pane collides with the restored one — both panes
+ * then share an identity and every symbol/timeframe change hits both,
+ * sync toggles or not. UUIDs make collisions practically impossible;
+ * `exclude` guarantees uniqueness against a known set regardless.
+ */
+function nextPaneId(exclude?: ReadonlySet<string>): string {
+  let id: string;
+  do {
+    paneSeq += 1;
+    const uuid =
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID()
+        : `${Date.now().toString(36)}-${paneSeq}-${Math.random().toString(36).slice(2, 10)}`;
+    id = `pane-${uuid}`;
+  } while (exclude?.has(id));
+  return id;
 }
 
 /**
@@ -143,13 +159,23 @@ export function withLayoutKind(
   const active = prev.panes.find((p) => p.id === prev.activePaneId) ?? prev.panes[0]!;
   const ladder = timeframeLadder(active.timeframe, count);
   const panes: ChartPaneState[] = [];
+  const usedIds = new Set<string>();
   for (let i = 0; i < count; i++) {
     const existing = prev.panes[i];
-    if (existing) {
+    if (existing && !usedIds.has(existing.id)) {
+      usedIds.add(existing.id);
       panes.push(existing);
+    } else if (existing) {
+      // Corrupted state (duplicate ids from a pre-fix persisted blob):
+      // keep the pane's symbol/timeframe, give it a fresh identity.
+      const id = nextPaneId(usedIds);
+      usedIds.add(id);
+      panes.push({ ...existing, id });
     } else {
+      const id = nextPaneId(usedIds);
+      usedIds.add(id);
       panes.push({
-        id: nextPaneId(),
+        id,
         symbol: active.symbol,
         timeframe: ladder[i] ?? active.timeframe,
       });
@@ -264,10 +290,13 @@ export function parseLayout(
         timeframe,
       });
     }
-    // De-dupe ids (hand-edited / merged blobs) so React keys stay unique.
+    // De-dupe ids (hand-edited / merged / pre-fix blobs) so every pane
+    // has its own identity. The replacement must be checked against the
+    // seen set — an unchecked generator can reissue an existing id and
+    // the corruption survives every reload.
     const seen = new Set<string>();
     for (const pane of panes) {
-      if (seen.has(pane.id)) pane.id = nextPaneId();
+      if (seen.has(pane.id)) pane.id = nextPaneId(seen);
       seen.add(pane.id);
     }
     const activePaneId = panes.some((p) => p.id === parsed.activePaneId)
