@@ -48,6 +48,8 @@ export interface DrawCtxInfo {
   accountEquity: number;
   /** Symbol contract size (units per 1.0 lot); 0 = unknown. */
   contractSize: number;
+  /** Chart background colour — masks lines behind drawing text. */
+  background?: string;
   priceFormat: (price: number) => string;
 }
 

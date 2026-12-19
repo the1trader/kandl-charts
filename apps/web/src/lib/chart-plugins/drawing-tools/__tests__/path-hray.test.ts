@@ -94,3 +94,26 @@ describe("path hit test", () => {
     expect(entriesInMarquee([path], { x1: 400, y1: 400, x2: 500, y2: 500 })).toEqual([]);
   });
 });
+
+describe("no midpoint handle (Thomas 2026-12-19)", () => {
+  const trend = entry({
+    d: { id: "t", type: "trendline", price: 100, price2: 110, time: 1, time2: 2, showMidpoint: true },
+    x1: 100, y1: 200, x2: 300, y2: 100,
+  });
+  const horiz = entry({
+    d: { id: "h", type: "horizontal", price: 100 },
+    x1: null, y1: 150,
+  });
+  it("trendline midpoint is a body hit (drag moves whole line), even with legacy showMidpoint", () => {
+    expect(hitTest([trend], { x: 200, y: 150 })?.region.kind).toBe("body");
+  });
+  it("trendline endpoints still drag as points", () => {
+    expect(hitTest([trend], { x: 100, y: 200 })?.region.kind).toBe("point");
+    expect(hitTest([trend], { x: 300, y: 100 })?.region.kind).toBe("point");
+  });
+  it("horizontal line centre drags the whole line (price-only), no handle region", () => {
+    expect(hitTest([horiz], { x: 400, y: 150 })?.region).toMatchObject({
+      kind: "point", timeKey: null, priceKey: "price",
+    });
+  });
+});

@@ -304,7 +304,7 @@ export interface DrawingLine {
   // ── TradingView drawing appearance options ──
   /** Line/stroke opacity 0–100 (default 100). */
   opacity?: number;
-  /** Show midpoint handle on trendlines (default false). */
+  /** Legacy: midpoint handle removed 2026-12-19; stored value ignored. */
   showMidpoint?: boolean;
   /**
    * Show price labels on the price axis. Horizontal / horizontal-ray

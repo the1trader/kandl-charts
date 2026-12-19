@@ -6,8 +6,10 @@ import {
   alignedBlockOrigin,
   alignedLineOffset,
   defaultTextAlign,
+  labelMaskRect,
   lineLabelOrigin,
   resolveTextAlign,
+  segmentIntersectsRect,
   segmentTextAnchor,
 } from "../text-align.ts";
 import type { ResolvedEntry } from "../types.ts";
@@ -86,11 +88,44 @@ describe("lineLabelOrigin", () => {
     expect(lineLabelOrigin(anchor, block, "bottom", 6)).toEqual({ x: 170, y: 106 });
   });
 
-  it("clamps end-aligned labels inside the pane", () => {
+  it("clamps end-aligned labels inside the pane with an axis inset", () => {
     const pane = { width: 400, height: 300 };
-    expect(lineLabelOrigin({ x: 0, y: 100 }, block, "top", 6, pane).x).toBe(0);
-    expect(lineLabelOrigin({ x: 400, y: 100 }, block, "top", 6, pane).x).toBe(340);
-    expect(lineLabelOrigin({ x: 200, y: 2 }, block, "top", 6, pane).y).toBe(0);
+    // Inset keeps text clear of the price-axis labels at the pane edge
+    // (regression 2026-12-19: right-edge "SMT" clipped under the axis).
+    expect(lineLabelOrigin({ x: 0, y: 100 }, block, "top", 6, pane).x).toBe(4);
+    expect(lineLabelOrigin({ x: 400, y: 100 }, block, "top", 6, pane).x).toBe(336);
+    expect(lineLabelOrigin({ x: 200, y: 2 }, block, "top", 6, pane).y).toBe(2);
+  });
+
+  it("end aligns flush with the anchor, never past the line end", () => {
+    const pane = { width: 1000, height: 600 };
+    const right = lineLabelOrigin({ x: 800, y: 100 }, block, "middle", 6, pane, "right");
+    expect(right.x + block.width).toBe(800);
+    const left = lineLabelOrigin({ x: 200, y: 100 }, block, "middle", 6, pane, "left");
+    expect(left.x).toBe(200);
+    // Ray running into the axis: text ends inset from the pane edge.
+    const atAxis = lineLabelOrigin({ x: 1000, y: 100 }, block, "middle", 6, pane, "right");
+    expect(atAxis.x + block.width).toBe(996);
+  });
+
+  it("every alignment variant stays inside the pane", () => {
+    const pane = { width: 400, height: 300 };
+    for (const h of ["left", "center", "right"] as const) {
+      for (const v of ["top", "middle", "bottom"] as const) {
+        for (const anchor of [
+          { x: 0, y: 0 },
+          { x: 400, y: 300 },
+          { x: 400, y: 0 },
+          { x: 0, y: 300 },
+        ]) {
+          const o = lineLabelOrigin(anchor, block, v, 6, pane, h);
+          expect(o.x).toBeGreaterThanOrEqual(0);
+          expect(o.y).toBeGreaterThanOrEqual(0);
+          expect(o.x + block.width).toBeLessThanOrEqual(pane.width);
+          expect(o.y + block.height).toBeLessThanOrEqual(pane.height);
+        }
+      }
+    }
   });
 });
 
@@ -173,5 +208,45 @@ describe("text tool hit-test follows alignment", () => {
     const e = textEntry({ textAlignH: "right", textAlignV: "bottom" });
     expect(hitTest([e], { x: 190, y: 140 })?.id).toBe("t1");
     expect(hitTest([e], { x: 210, y: 160 })).toBeNull();
+  });
+});
+
+describe("label mask (line never strikes through its text)", () => {
+  const block = { width: 60, height: 20 };
+
+  it("middle placement: mask rect covers the line through the text", () => {
+    const a = { x: 100, y: 100 };
+    const b = { x: 500, y: 100 };
+    const origin = lineLabelOrigin({ x: 500, y: 100 }, block, "middle", 6, { width: 1000, height: 600 }, "right");
+    const mask = labelMaskRect(origin, block, 4);
+    // Line passes through the text bounds -> renderer masks behind it.
+    expect(segmentIntersectsRect(a, b, mask)).toBe(true);
+    expect(mask.x).toBe(origin.x - 4);
+    expect(mask.width).toBe(block.width + 8);
+  });
+
+  it("top/bottom placement on a flat line needs no mask", () => {
+    const a = { x: 100, y: 100 };
+    const b = { x: 500, y: 100 };
+    for (const v of ["top", "bottom"] as const) {
+      const origin = lineLabelOrigin({ x: 300, y: 100 }, block, v, 6, { width: 1000, height: 600 }, "center");
+      expect(segmentIntersectsRect(a, b, labelMaskRect(origin, block, 4))).toBe(false);
+    }
+  });
+
+  it("steep trendline entering the text bounds is detected", () => {
+    const a = { x: 100, y: 300 };
+    const b = { x: 300, y: 100 };
+    const origin = lineLabelOrigin({ x: 200, y: 200 }, block, "top", 6, { width: 1000, height: 600 }, "center");
+    expect(segmentIntersectsRect(a, b, labelMaskRect(origin, block, 4))).toBe(true);
+  });
+
+  it("segment fully outside the rect does not intersect", () => {
+    expect(
+      segmentIntersectsRect({ x: 0, y: 0 }, { x: 50, y: 0 }, { x: 100, y: 100, width: 60, height: 20 }),
+    ).toBe(false);
+    expect(
+      segmentIntersectsRect({ x: 130, y: 0 }, { x: 130, y: 300 }, { x: 100, y: 100, width: 60, height: 20 }),
+    ).toBe(true);
   });
 });

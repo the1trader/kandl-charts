@@ -132,6 +132,8 @@ export interface DrawingToolsManagerOptions {
   accountEquity?: number;
   /** Symbol contract size (units per 1.0 lot) for position quantity. */
   contractSize?: number;
+  /** Chart background colour — masks lines behind drawing text. */
+  background?: string;
   callbacks: DrawingCallbacks;
 }
 
@@ -194,6 +196,7 @@ export class DrawingToolsManager {
     this.primitive.setIntervalSec(opts.intervalSec);
     this.primitive.setAccountEquity(opts.accountEquity ?? 0);
     this.primitive.setContractSize(opts.contractSize ?? 0);
+    if (opts.background) this.primitive.setBackground(opts.background);
     this.series.attachPrimitive(this.primitive);
     this.container.addEventListener("mousedown", this.handleMouseDown, true);
     this.container.addEventListener("dblclick", this.handleDblClick);
@@ -255,6 +258,10 @@ export class DrawingToolsManager {
 
   setContractSize(contractSize: number): void {
     this.primitive.setContractSize(contractSize);
+  }
+
+  setBackground(background: string): void {
+    this.primitive.setBackground(background);
   }
 
   /**

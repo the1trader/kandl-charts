@@ -39,10 +39,11 @@ beforeEach(() => {
 });
 
 describe("drawing settings panel", () => {
-  it("trendline Style has TV controls: extend, middle point, price labels, stats", () => {
+  it("trendline Style has TV controls: extend, price labels, stats (no middle point)", () => {
     render(<Harness initial={trendline} />);
     expect(screen.getByText("Extend")).toBeInTheDocument();
-    expect(screen.getByLabelText(/Middle point/)).toBeInTheDocument();
+    // Middle-point handle removed 2026-12-19 (Thomas): no dead control.
+    expect(screen.queryByLabelText(/Middle point/)).toBeNull();
     expect(screen.getByLabelText(/Price labels/)).toBeInTheDocument();
     expect(screen.getByText("Stats")).toBeInTheDocument();
     expect(screen.getByText("Stats position")).toBeInTheDocument();
@@ -69,13 +70,13 @@ describe("drawing settings panel", () => {
 
   it("Cancel reverts the drawing and leaves type defaults untouched", () => {
     render(<Harness initial={trendline} />);
-    fireEvent.click(screen.getByLabelText(/Middle point/));
-    expect(JSON.parse(screen.getByTestId("live").textContent!).showMidpoint).toBe(true);
+    fireEvent.click(screen.getByLabelText(/Price labels/));
+    expect(JSON.parse(screen.getByTestId("live").textContent!).showPriceLabels).toBe(true);
     // Preview must not pollute the per-type default.
     expect(getStyleDefaults().trendline).toBeUndefined();
     fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
     const closed = JSON.parse(screen.getByTestId("closed").textContent!);
-    expect(closed.showMidpoint).toBeUndefined();
+    expect(closed.showPriceLabels).toBeUndefined();
     expect(getStyleDefaults().trendline).toBeUndefined();
   });
 

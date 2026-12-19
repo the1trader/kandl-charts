@@ -17,8 +17,6 @@ export interface ToolCaps {
   /** Line colour/width/style row applies (text tool has no line). */
   line: boolean;
   extend: ExtendKind;
-  /** Midpoint handle on the main segment. */
-  midpoint: boolean;
   /** Price-axis label toggle. */
   priceLabels: boolean;
   /** Time-axis date label toggle (vertical / cross-line). */
@@ -35,7 +33,6 @@ const NONE: ToolCaps = {
   text: false,
   line: true,
   extend: null,
-  midpoint: false,
   priceLabels: false,
   dateLabel: false,
   stats: false,
@@ -47,7 +44,6 @@ const SEGMENT: ToolCaps = {
   ...NONE,
   text: true,
   extend: "segment",
-  midpoint: true,
   priceLabels: true,
   stats: true,
 };
