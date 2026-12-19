@@ -90,12 +90,12 @@ function tintForTag(color: string): string {
 }
 
 /**
- * Position zone fill: genuinely translucent, TV-clean. Effective alpha is
- * clamped to POS_FILL_MAX even for old saved positions with a heavy
- * fillOpacity, so existing setups clean up without being edited. The
- * settings slider adjusts within this range (0–12%).
+ * Position zone fill alpha. The tasteful default for a new position is
+ * 0.07, but that is only a default — the user may set the full 0–100%
+ * range in settings and the renderer must honour it (existing drawings
+ * keep whatever value they were saved with).
  */
-export const POS_FILL_MAX = 0.12;
+export const POS_FILL_MAX = 1;
 export function posFillAlpha(fillOpacity: number | undefined): number {
   const v = fillOpacity ?? 0.07;
   if (!Number.isFinite(v)) return 0.07;

@@ -123,12 +123,18 @@ export function toIndicatorCandles(
   });
 }
 
-/** Format seconds remaining as M:SS or H:MM:SS */
+/**
+ * Format seconds remaining as M:SS, H:MM:SS, or — for weekly/monthly
+ * bars — "Xd H:MM" (seconds are noise at that scale and the price-axis
+ * badge is only as wide as the price scale).
+ */
 export function formatCountdown(totalSec: number): string {
   if (totalSec <= 0) return "0:00";
-  const h = Math.floor(totalSec / 3600);
+  const d = Math.floor(totalSec / 86400);
+  const h = Math.floor((totalSec % 86400) / 3600);
   const m = Math.floor((totalSec % 3600) / 60);
   const s = Math.floor(totalSec % 60);
+  if (d > 0) return `${d}d ${h}:${String(m).padStart(2, "0")}`;
   if (h > 0) return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
   return `${m}:${String(s).padStart(2, "0")}`;
 }
@@ -275,6 +281,35 @@ export function getCandleCloseTimeMs(
     return (nextShifted - nextShift) * 1000;
   }
   return (bucketStartSec + step) * 1000;
+}
+
+/**
+ * Bar-close countdown text for the price-axis badge, status line, and
+ * snapshot price tag — one helper so the three can never drift.
+ *
+ * Boundaries are the hub's bucket boundaries for the series alignment
+ * (NY 17:00 close under `ny_close`, DST-correct; calendar period close
+ * for W/M), so intraday counts to the forming bar's close, D to the
+ * next NY 17:00, W/M to the period close, and it rolls to the next bar
+ * the instant one closes.
+ *
+ * Returns null when the market is closed: bucket math alone happily
+ * invents a phantom Saturday daily bar (Fri 17:00 NY → Sat 17:00 NY)
+ * and counts down to it while the banner says "Market closed". There
+ * is no forming bar to count to, so callers hide the countdown (the
+ * banner already carries the opens-in time). Callers get `marketOpen`
+ * from marketHours.isMarketOpenNow — the banner's own source.
+ */
+export function barCloseCountdownText(
+  nowMs: number,
+  tf: Timeframe,
+  alignment: SessionAlignment,
+  marketOpen: boolean,
+): string | null {
+  if (!marketOpen || !parseInterval(tf)) return null;
+  const bucketStartSec = getCandleBucketTime(nowMs, tf, alignment);
+  const closeMs = getCandleCloseTimeMs(bucketStartSec, tf, alignment);
+  return formatCountdown(Math.max(0, (closeMs - nowMs) / 1000));
 }
 
 /**

@@ -222,8 +222,8 @@ export function CanvasTab({ prefs, isDark }: CanvasTabProps) {
           <SliderRow
             label="Watermark opacity"
             value={prefs.watermarkOpacity}
-            min={1}
-            max={25}
+            min={0}
+            max={100}
             formatValue={(v) => `${v}%`}
             onChange={(v) => set({ watermarkOpacity: v })}
           />

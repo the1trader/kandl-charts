@@ -1,4 +1,8 @@
-import { intervalLabel } from "../pages/trading/intervals.ts";
+import { intervalLabel, parseInterval } from "../pages/trading/intervals.ts";
+import {
+  barCloseCountdownText,
+  type SessionAlignment,
+} from "../pages/trading/utils.ts";
 
 /**
  * Captures the active chart canvas and composites quiet Kandl branding
@@ -179,6 +183,24 @@ export function snapshotCreatorLine(username: string | null | undefined): string
  * secondary muted "· @ThomasK · kandl.one · 19 Dec 02:43 ICT" in the
  * chart timezone.
  */
+/**
+ * Bar-close countdown for a snapshot capture moment, via the shared
+ * marketHours-aware helper: null when the market is closed (no forming
+ * bar to count to — e.g. Saturday D), intraday only (D/W/M snapshots
+ * show no countdown, as on chart badge rules). The rendered snapshot
+ * badge itself mirrors the on-chart axisBadge verbatim.
+ */
+export function snapshotBarCloseCountdown(
+  timeframe: string,
+  capturedAtMs: number,
+  alignment: SessionAlignment = "ny_close",
+  marketOpen = true,
+): string | null {
+  const parsed = parseInterval(timeframe);
+  if (!parsed || (parsed.unit !== "m" && parsed.unit !== "h")) return null;
+  return barCloseCountdownText(capturedAtMs, timeframe, alignment, marketOpen);
+}
+
 export function snapshotPillText(meta: {
   symbol: string;
   timeframe: string;

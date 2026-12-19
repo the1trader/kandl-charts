@@ -157,7 +157,7 @@ function BuiltInIndicatorDialog({ type, onClose }: { type: IndicatorType; onClos
           ))}
         </div>
 
-        <div className="px-5 py-4 min-h-[190px] space-y-1">
+        <div className="px-4 py-4 min-h-[190px] space-y-1 sm:px-5">
           {tab === "inputs" ? (
             paramKeys.length > 0 ? (
               paramKeys.map((key) => {
@@ -178,7 +178,7 @@ function BuiltInIndicatorDialog({ type, onClose }: { type: IndicatorType; onClos
                           });
                         }
                       }}
-                      className="h-7 w-24 rounded-md border border-border bg-background/80 px-2.5 font-mono text-xs text-foreground focus:border-primary focus:outline-none"
+                      className="h-7 w-24 max-w-full rounded-md border border-border bg-background/80 px-2.5 font-mono text-xs text-foreground focus:border-primary focus:outline-none"
                     />
                   </TvRow>
                 );
@@ -342,7 +342,7 @@ function CustomScriptIndicatorDialog({
           </button>
         </div>
 
-        <div className="flex-1 overflow-y-auto px-5 py-4 space-y-1">
+        <div className="flex-1 overflow-y-auto px-4 py-4 space-y-1 sm:px-5">
           {declaredInputs.length === 0 ? (
             <div className="py-8 text-center text-xs text-muted-foreground">
               This script has no configurable inputs. Edit it in Kandl Script Studio.
@@ -420,7 +420,7 @@ function CustomScriptIndicatorDialog({
                             const n = Number(e.target.value);
                             if (Number.isFinite(n)) setInput(def.id, n);
                           }}
-                          className="h-7 w-28 rounded-md border border-border bg-background/80 px-2.5 font-mono text-xs text-foreground focus:border-primary focus:outline-none"
+                          className="h-7 w-28 max-w-full rounded-md border border-border bg-background/80 px-2.5 font-mono text-xs text-foreground focus:border-primary focus:outline-none"
                         />
                       </TvRow>
                     );
@@ -431,7 +431,7 @@ function CustomScriptIndicatorDialog({
                         type="text"
                         value={String(val)}
                         onChange={(e) => setInput(def.id, e.target.value)}
-                        className="h-7 w-44 rounded-md border border-border bg-background/80 px-2.5 font-mono text-xs text-foreground focus:border-primary focus:outline-none"
+                        className="h-7 w-44 max-w-full rounded-md border border-border bg-background/80 px-2.5 font-mono text-xs text-foreground focus:border-primary focus:outline-none"
                       />
                     </TvRow>
                   );

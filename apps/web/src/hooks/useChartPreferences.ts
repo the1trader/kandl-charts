@@ -417,12 +417,12 @@ type NumberPrefKey =
 
 /** Numeric preference keys with inclusive [min, max] clamping bounds. */
 const NUMBER_PREF_KEYS: ReadonlyArray<readonly [NumberPrefKey, number, number]> = [
-  ["candleOpacity", 20, 100],
+  ["candleOpacity", 0, 100],
   ["pricePrecision", -1, 8],
   ["priceScaleMarginTop", 0, 35],
   ["priceScaleMarginBottom", 0, 40],
   ["rightOffsetBars", 0, 50],
-  ["watermarkOpacity", 1, 25],
+  ["watermarkOpacity", 0, 100],
   ["watermarkFontSize", 20, 120],
   ["scaleFontSize", 9, 16],
   ["favoritesToolbarX", -1, 20000],
