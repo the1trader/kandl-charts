@@ -1,4 +1,5 @@
 import type { DrawingLine, DrawingType } from "../../../pages/trading/constants";
+import { isProfitSide } from "./position-live";
 
 /**
  * Per-tool drawing-settings capability matrix — the single source of truth
@@ -116,10 +117,14 @@ export const POS_SL_AXIS_COLOR = "#f23645";
 
 /**
  * Price-axis labels for one drawing. Horizontal lines always label
- * (unless switched off); positions label entry (neutral) / TP (green) /
- * SL (red) at rest like TradingView, respecting the drawing's own
- * profit/loss/entry colours; other tools label their anchors when Price
- * labels is on, or while selected. Vertical lines never label a price.
+ * (unless switched off); positions label entry (neutral) and both levels
+ * at rest like TradingView, respecting the drawing's own profit/loss/
+ * entry colours. A level's tag colour follows direction + side-of-entry
+ * (long: above entry = profit colour, below = loss; short inverse) —
+ * the same rule as the zones — so an inverted-anchor legacy drawing's
+ * axis tags match its zones instead of contradicting them. Other tools
+ * label their anchors when Price labels is on, or while selected.
+ * Vertical lines never label a price.
  */
 export function axisPriceLabelEntries(d: DrawingLine, selected: boolean): AxisPriceLabel[] {
   if (d.type === "vertical" || d.type === "text" || d.type === "brush" || d.type === "highlighter") {
@@ -134,8 +139,13 @@ export function axisPriceLabelEntries(d: DrawingLine, selected: boolean): AxisPr
       }
     };
     push(d.price, d.posEntryColor ?? POS_ENTRY_AXIS_COLOR);
-    push(d.stopPrice, d.lossColor ?? POS_SL_AXIS_COLOR);
-    push(d.targetPrice, d.profitColor ?? POS_TP_AXIS_COLOR);
+    const side = d.side === "short" ? "short" : "long";
+    const levelColor = (level: number | undefined) =>
+      level != null && isProfitSide(side, d.price, level)
+        ? (d.profitColor ?? POS_TP_AXIS_COLOR)
+        : (d.lossColor ?? POS_SL_AXIS_COLOR);
+    push(d.stopPrice, levelColor(d.stopPrice));
+    push(d.targetPrice, levelColor(d.targetPrice));
     return out;
   }
   if (d.type === "horizontal" || d.type === "horizontal-ray") {

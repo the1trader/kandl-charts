@@ -8,6 +8,16 @@ import type {
 import { DrawingsPrimitive, type PositionMarketData } from "./drawings-primitive";
 import { dist, type Pt, snapAngle } from "./geometry";
 import { hitTest } from "./hit-test";
+import {
+  clampHandlePrice,
+  clampTargetPrice,
+  defaultStopDistance,
+  lastUsedRiskDistance,
+  sideDir,
+  stopDistanceFromCursor,
+  stopPriceFor,
+  type PositionSide,
+} from "./position-placement";
 import { makeResolveCtx, type ResolveCtx, resolveEntry, timeToX, xToTime } from "./resolve";
 import { rightClickAction } from "./right-click";
 import type { DataPoint, DrawingCallbacks, Hit, ResolvedEntry } from "./types";
@@ -120,6 +130,14 @@ interface PlacingState {
   startY: number;
   /** Path tool: vertices clicked so far (p1 is the first). */
   pathPoints?: DataPoint[];
+  /**
+   * Position tool: stop distance fixed at placement start (see
+   * position-placement.ts). The drag sets the target only; the stop never
+   * follows it. Shift-dragging updates this distance instead.
+   */
+  posStopDist?: number;
+  /** Position tool: latest target point from the drag (kept across Shift). */
+  posTarget?: DataPoint;
 }
 
 export interface DrawingToolsManagerOptions {
@@ -346,12 +364,25 @@ export class DrawingToolsManager {
 
   // Build a drawing, then merge the user's saved style default for its type
   // (the measure gesture keeps its fixed look).
-  private makeNew(tool: DrawingTool, p1: DataPoint, p2: DataPoint): DrawingLine {
-    const d = this.buildNew(tool, p1, p2);
+  private makeNew(
+    tool: DrawingTool,
+    p1: DataPoint,
+    p2: DataPoint,
+    posStopDist?: number,
+  ): DrawingLine {
+    const d = this.buildNew(tool, p1, p2, posStopDist);
     if (tool === "measure") return d;
     const def = this.styleDefaults[d.type];
     if (!def) return d;
     const merged: DrawingLine = { ...d, ...definedOnly(def) };
+    if (d.type === "position") {
+      // Geometry is placement state, never style: a saved default must not
+      // move the entry/stop/target the drag just set.
+      merged.side = d.side;
+      merged.price = d.price;
+      merged.stopPrice = d.stopPrice;
+      merged.targetPrice = d.targetPrice;
+    }
     // Preserve tool-specific ray / extended semantics even if regular trendline had extend off.
     if (tool === "ray") {
       merged.extendRight = true;
@@ -362,9 +393,14 @@ export class DrawingToolsManager {
     return merged;
   }
 
-  private buildNew(tool: DrawingTool, p1: DataPoint, p2: DataPoint): DrawingLine {
+  private buildNew(
+    tool: DrawingTool,
+    p1: DataPoint,
+    p2: DataPoint,
+    posStopDist?: number,
+  ): DrawingLine {
     if (tool === "long-position" || tool === "short-position") {
-      return this.makePosition(tool === "long-position" ? "long" : "short", p1, p2);
+      return this.makePosition(tool === "long-position" ? "long" : "short", p1, p2, posStopDist);
     }
     const base = {
       id: crypto.randomUUID(),
@@ -429,12 +465,20 @@ export class DrawingToolsManager {
     };
   }
 
-  // Position tool: entry = first anchor price; the drag's release price becomes
-  // the target and the stop is mirrored 1:1 on the opposite side (draggable
-  // afterwards). Side only drives labelling/colour — risk math uses absolutes.
-  private makePosition(side: "long" | "short", p1: DataPoint, p2: DataPoint): DrawingLine {
+  // Position tool (TradingView workflow): entry = first anchor price; the
+  // drag toward the profit side sets the target ONLY. The stop sits at a
+  // fixed default distance on the loss side for the whole placement and
+  // never mirrors the target (see position-placement.ts for the default
+  // distance derivation and the cross-entry clamp). Both levels stay
+  // independently draggable afterwards.
+  private makePosition(
+    side: PositionSide,
+    p1: DataPoint,
+    p2: DataPoint,
+    posStopDist?: number,
+  ): DrawingLine {
     const entry = p1.price;
-    const target = p2.price;
+    const stopDist = posStopDist ?? this.defaultStopDistanceFor(entry);
     return {
       id: crypto.randomUUID(),
       type: "position",
@@ -444,8 +488,8 @@ export class DrawingToolsManager {
       price: entry,
       time: Math.min(p1.time, p2.time),
       time2: Math.max(p1.time, p2.time),
-      targetPrice: target,
-      stopPrice: entry - (target - entry),
+      targetPrice: clampTargetPrice(side, entry, p2.price, stopDist),
+      stopPrice: stopPriceFor(side, entry, stopDist),
       riskPct: 1,
       // Clean compact stats by default for new setups; saved defaults can
       // override. Positions saved before compact mode have no flag and keep
@@ -455,6 +499,26 @@ export class DrawingToolsManager {
       posStatsMode: "hover",
       width: 2,
     };
+  }
+
+  private positionSide(): PositionSide | null {
+    if (this.tool === "long-position") return "long";
+    if (this.tool === "short-position") return "short";
+    return null;
+  }
+
+  /**
+   * Default stop distance for a placement starting at `entry`: last-used
+   * risk distance on this symbol, else 1× ATR(14) of the loaded candles
+   * (derivation + clamps in position-placement.ts).
+   */
+  private defaultStopDistanceFor(entry: number): number {
+    const candles = this.series
+      .data()
+      .slice(-64)
+      .map((bar) => asOhlc(bar))
+      .filter((c): c is OhlcBar => c !== null);
+    return defaultStopDistance(entry, candles, lastUsedRiskDistance(this.drawings));
   }
 
   // ── Mouse handlers ─────────────────────────────────────────────────
@@ -867,7 +931,31 @@ export class DrawingToolsManager {
       return;
     }
     if (this.placing) {
+      const side = this.positionSide();
+      if (side && e.shiftKey) {
+        // Shift-click finishes placement by setting the stop; the target
+        // stays where the drag left it.
+        this.placing.posStopDist = stopDistanceFromCursor(side, this.placing.p1.price, pt.price);
+        this.commitPlacement(this.placing.p1, this.placing.posTarget ?? pt);
+        return;
+      }
       this.commitPlacement(this.placing.p1, pt);
+      return;
+    }
+    const side = this.positionSide();
+    if (side) {
+      // Fix the stop distance now; the whole drag then sets the target
+      // only. Preview starts at 1R so the box is visible before dragging.
+      const stopDist = this.defaultStopDistanceFor(pt.price);
+      const target = { time: pt.time, price: pt.price + sideDir(side) * stopDist };
+      this.placing = {
+        p1: pt,
+        startX: pos.x,
+        startY: pos.y,
+        posStopDist: stopDist,
+        posTarget: target,
+      };
+      this.primitive.setPreview(this.makeNew(this.tool, pt, target, stopDist));
       return;
     }
     this.placing = { p1: pt, startX: pos.x, startY: pos.y };
@@ -922,7 +1010,7 @@ export class DrawingToolsManager {
       this.finishMeasure(p1, p2);
       return;
     }
-    this.commitDrawing(this.makeNew(this.tool, p1, p2));
+    this.commitDrawing(this.makeNew(this.tool, p1, p2, this.placing?.posStopDist));
   }
 
   private finishMeasure(p1: DataPoint, p2: DataPoint): void {
@@ -967,6 +1055,25 @@ export class DrawingToolsManager {
       this.primitive.setPreview(this.makePath(points, this.tool));
       return;
     }
+    const side = this.positionSide();
+    if (side) {
+      // Drag sets the target only — the stop stays at its fixed distance.
+      // Shift-drag instead sets the stop distance, target untouched.
+      if (shiftKey) {
+        this.placing.posStopDist = stopDistanceFromCursor(side, this.placing.p1.price, pt.price);
+      } else {
+        this.placing.posTarget = pt;
+      }
+      this.primitive.setPreview(
+        this.makeNew(
+          this.tool,
+          this.placing.p1,
+          this.placing.posTarget ?? pt,
+          this.placing.posStopDist,
+        ),
+      );
+      return;
+    }
     this.primitive.setPreview(this.makeNew(this.tool, this.placing.p1, pt));
   }
 
@@ -984,7 +1091,16 @@ export class DrawingToolsManager {
       return;
     }
     const pt = this.pointFor(pos, shiftKey, this.placementAnchorPx());
-    if (pt) this.commitPlacement(placing.p1, pt);
+    if (!pt) return;
+    const side = this.positionSide();
+    if (side && shiftKey) {
+      // Released while Shift-dragging the stop: commit with the target the
+      // drag set before Shift, not the stop-side release point.
+      placing.posStopDist = stopDistanceFromCursor(side, placing.p1.price, pt.price);
+      this.commitPlacement(placing.p1, placing.posTarget ?? pt);
+      return;
+    }
+    this.commitPlacement(placing.p1, pt);
   }
 
   private commitDrawing(d: DrawingLine, forcePutDown = false): void {
@@ -1117,6 +1233,24 @@ export class DrawingToolsManager {
     const { timeKey, priceKey } = drag.hit.region;
     if (timeKey) updated[timeKey] = pt.time;
     if (priceKey) updated[priceKey] = pt.price;
+    if (
+      drag.origin.type === "position" &&
+      (priceKey === "targetPrice" || priceKey === "stopPrice")
+    ) {
+      // TP/SL handles are independent, but a level never crosses the entry:
+      // dragging across pins it on its own side instead of inverting the
+      // setup (same clamp as placement).
+      const entry = drag.origin.price;
+      const other =
+        priceKey === "targetPrice" ? drag.origin.stopPrice : drag.origin.targetPrice;
+      updated[priceKey] = clampHandlePrice(
+        drag.origin.side === "short" ? "short" : "long",
+        entry,
+        priceKey === "targetPrice" ? "target" : "stop",
+        pt.price,
+        other != null ? Math.abs(entry - other) : 0,
+      );
+    }
     return updated;
   }
 
