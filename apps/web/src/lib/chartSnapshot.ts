@@ -7,19 +7,18 @@ import {
 } from "../pages/trading/utils.ts";
 
 /**
- * Captures the active chart canvas and composites quiet Kandl branding:
- * a slim text-only header (symbol/timeframe/price, creator line, capture
- * time in the chart timezone), a small K-candle + Kandl mark ON the
- * canvas bottom-left, and — when live — a price tag on the price line
- * carrying the bar-close countdown. Total added height is the header
- * alone; the chart keeps its space. Either copies the PNG to the
- * clipboard or downloads it.
+ * Captures the active chart canvas and composites quiet Kandl branding
+ * with ZERO added height — the image is exactly the chart canvas:
+ * a floating glass pill top-left (symbol/timeframe/price, creator,
+ * capture time in the chart timezone), a small K-candle + Kandl mark
+ * bottom-left, and — when live — a compact countdown chip on the
+ * price line. Either copies the PNG to the clipboard or downloads it.
  *
  * Capture scope: `chart.takeScreenshot()` composites every pane canvas,
  * which includes series primitives — drawings (drawings-primitive.ts),
  * custom indicators and built-in plugins all render into the pane canvas.
  * HTML overlays (legend, alert bell markers, toolbars) are not part of
- * the screenshot; the header + overlay replace that context on the image.
+ * the screenshot; the pill + overlay replace that context on the image.
  */
 export interface SnapshotMetadata {
   symbol: string;
@@ -36,15 +35,15 @@ export interface SnapshotMetadata {
   sessionAlignment?: SessionAlignment;
   /** Chart timezone pref ("local" or IANA name) for the capture stamp. */
   timezone?: string;
-  /** Last-price Y in source-canvas CSS px; anchors the price tag. */
+  /** Last-price Y in source-canvas CSS px; anchors the countdown chip. */
   priceY?: number;
-  /** Price-scale width in CSS px; sizes the price tag like the axis. */
+  /** Price-scale width in CSS px (kept for caller compat; chip is compact). */
   priceScaleWidth?: number;
   /** Which side the price scale sits on (default right). */
   scaleSide?: "right" | "left";
   /**
    * Pixel ratio the source canvas was rendered at (window.devicePixelRatio).
-   * Header/stamp geometry is authored in CSS px and scaled by this so the
+   * Pill/stamp geometry is authored in CSS px and scaled by this so the
    * branding keeps its on-screen proportions on retina-sized canvases.
    */
   pixelRatio?: number;
@@ -98,27 +97,88 @@ export function snapshotScale(pixelRatio: number | null | undefined): number {
 
 /**
  * Snapshot branding geometry (CSS px, scaled by pixel ratio at draw
- * time). Deliberately slim (Thomas, 2026-12-19: the 64px header +
- * 46px footer version was overkill and stole chart space): one 36px
- * text-only header, no footer strip, branding mark on the canvas.
+ * time). Glass-pill design (Thomas, 2026-12-19: header strip still too
+ * big, price highlight too huge, live dot unnecessary — the countdown
+ * itself is the live status): no header, no added height, one floating
+ * translucent pill top-left, compact countdown chip on the price line,
+ * branding mark on the canvas bottom-left.
  */
-export const SNAPSHOT_HEADER_HEIGHT = 36;
-export const SNAPSHOT_HEADER_TITLE_PX = 14;
+export const SNAPSHOT_ADDED_HEIGHT = 0;
+export const SNAPSHOT_PILL_INSET = 12;
+export const SNAPSHOT_PILL_RADIUS = 11;
+export const SNAPSHOT_PILL_TEXT_PX = 12.5;
+export const SNAPSHOT_PILL_PAD_X = 12;
+export const SNAPSHOT_PILL_PAD_Y = 7;
+export const SNAPSHOT_CHIP_TEXT_PX = 11;
 export const SNAPSHOT_OVERLAY_MARK_SIZE = 20;
 export const SNAPSHOT_OVERLAY_WORDMARK_PX = 14;
 /** Bottom offset of the on-canvas mark: clears the time-axis labels. */
 export const SNAPSHOT_OVERLAY_BOTTOM_OFFSET = 40;
 
-/** "@username · created with kandl.one", or kandl.one only signed out. */
+/** "@username · kandl.one", or kandl.one only signed out. */
 export function snapshotCreatorLine(username: string | null | undefined): string {
   const label = snapshotUsernameLabel(username);
-  return label ? `${label} · created with kandl.one` : "created with kandl.one";
+  return label ? `${label} · kandl.one` : "kandl.one";
+}
+
+/**
+ * Glass-pill text: primary "XAUUSD · 15m · 3655.96" (no KANDL word —
+ * the bottom-left logo already brands it), secondary muted
+ * "@ThomasK · kandl.one · 19 Dec 02:43 ICT" in the chart timezone.
+ */
+export function snapshotPillText(meta: {
+  symbol: string;
+  timeframe: string;
+  priceText?: string;
+  username?: string;
+  capturedAtMs: number;
+  timezone?: string;
+}): { primary: string; secondary: string } {
+  const primary = `${meta.symbol} · ${intervalLabel(meta.timeframe)}${meta.priceText ? ` · ${meta.priceText}` : ""}`;
+  const stamp = snapshotTimestampLabel(meta.capturedAtMs, meta.timezone).replace(
+    / (\d{4}),/,
+    "",
+  );
+  return {
+    primary,
+    secondary: `${snapshotCreatorLine(meta.username)} · ${stamp}`,
+  };
+}
+
+export interface SnapshotPillLayout {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  radius: number;
+}
+
+/** Floating glass pill placement: inset top-left, clamped to canvas. */
+export function snapshotPillLayout(args: {
+  outWidth: number;
+  scale: number;
+  /** Measured primary+secondary text width in device px. */
+  textWidth: number;
+}): SnapshotPillLayout {
+  const s = args.scale;
+  const inset = SNAPSHOT_PILL_INSET * s;
+  const width = Math.min(
+    args.textWidth + SNAPSHOT_PILL_PAD_X * 2 * s,
+    Math.max(0, args.outWidth - inset * 2),
+  );
+  return {
+    x: inset,
+    y: inset,
+    width,
+    height: (SNAPSHOT_PILL_TEXT_PX + SNAPSHOT_PILL_PAD_Y * 2) * s,
+    radius: SNAPSHOT_PILL_RADIUS * s,
+  };
 }
 
 /**
  * Countdown to the current bar's close at capture time, e.g. "7:33".
  * Intraday timeframes only — for D/W/M a countdown is noise in a shared
- * image, so it returns null and the price tag shows the price alone.
+ * image, so it returns null and no countdown chip is drawn.
  * Boundaries follow the series session alignment (NY close default),
  * same math as the on-chart countdown.
  */
@@ -247,7 +307,7 @@ export function snapshotOverlayLayout(
   };
 }
 
-export interface SnapshotPriceTagLayout {
+export interface SnapshotCountdownChipLayout {
   x: number;
   y: number;
   width: number;
@@ -255,30 +315,31 @@ export interface SnapshotPriceTagLayout {
 }
 
 /**
- * Price tag placement on the price line: flush to the scale edge,
- * centred on the last-price Y, clamped inside the chart area (below
- * the header, above the time axis) so it never leaves the image.
+ * Countdown chip placement: compact, flush to the scale edge, centred
+ * on the last-price Y, clamped inside the canvas. Countdown only —
+ * the axis already shows the price, and the countdown itself is the
+ * live signal (no dot, no repeated price). Roughly half the area of
+ * the old two-line price tag.
  */
-export function snapshotPriceTagLayout(args: {
+export function snapshotCountdownChipLayout(args: {
   outWidth: number;
   outHeight: number;
-  headerHeight: number;
-  /** Last-price Y in device px, already offset by the header. */
+  /** Last-price Y in device px. */
   priceY: number;
-  scaleWidthCss: number | undefined;
+  /** Measured countdown text width in device px. */
+  countdownWidth: number;
   side: "right" | "left" | undefined;
-  hasCountdown: boolean;
   scale: number;
-}): SnapshotPriceTagLayout {
+}): SnapshotCountdownChipLayout {
   const s = args.scale;
-  const width = Math.min(
-    Math.max(58, args.scaleWidthCss ?? 68) * s,
-    args.outWidth * 0.3,
-  );
-  const height = (args.hasCountdown ? 30 : 18) * s;
-  const minY = args.headerHeight + 4 * s;
+  const width = Math.min(args.countdownWidth + 16 * s, args.outWidth * 0.3);
+  const height = 20 * s;
+  const minY = 8 * s;
   const maxY = args.outHeight - SNAPSHOT_OVERLAY_BOTTOM_OFFSET * s - height;
-  const y = Math.min(Math.max(args.priceY - height / 2, minY), Math.max(minY, maxY));
+  const y = Math.min(
+    Math.max(args.priceY - height / 2, minY),
+    Math.max(minY, maxY),
+  );
   return {
     x: args.side === "left" ? 0 : args.outWidth - width,
     y,
@@ -361,62 +422,92 @@ function buildCompositeCanvas(
 ): HTMLCanvasElement {
   const s = snapshotScale(meta.pixelRatio);
   const capturedAtMs = meta.capturedAtMs ?? Date.now();
-  const headerH = Math.round(SNAPSHOT_HEADER_HEIGHT * s);
   const out = document.createElement("canvas");
+  // Zero added height: image is exactly the chart canvas proportions.
   out.width = sourceCanvas.width;
-  out.height = sourceCanvas.height + headerH;
+  out.height = sourceCanvas.height + SNAPSHOT_ADDED_HEIGHT * s;
 
   const ctx = out.getContext("2d");
   if (!ctx) return sourceCanvas;
 
   const bg = meta.isDark ? "#131722" : "#ffffff";
-  const strip = meta.isDark ? "#171b26" : "#f8f9fd";
-  const border = meta.isDark ? "#2a2e39" : "#e0e3eb";
-  const fg = meta.isDark ? "#d1d4dc" : "#131722";
-  const muted = meta.isDark ? "#787b86" : "#6a6d78";
+  const fg = meta.isDark ? "#ffffff" : "#101418";
+  const muted = meta.isDark
+    ? "rgba(255,255,255,0.62)"
+    : "rgba(16,20,24,0.60)";
   const ink = meta.isDark ? "#f5f7fa" : "#101418";
-  const hairline = Math.max(1, Math.round(s));
   const font = (weight: number, px: number) =>
     `${weight} ${px * s}px -apple-system, BlinkMacSystemFont, 'Inter', sans-serif`;
+  const mono = (weight: number, px: number) =>
+    `${weight} ${px * s}px ui-monospace, 'SF Mono', Menlo, monospace`;
+  const roundRectPath = (
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    r: number | number[],
+  ) => {
+    ctx.beginPath();
+    if (typeof ctx.roundRect === "function") ctx.roundRect(x, y, w, h, r);
+    else ctx.rect(x, y, w, h);
+  };
 
   ctx.fillStyle = bg;
   ctx.fillRect(0, 0, out.width, out.height);
-
-  // ── Slim text-only header ─────────────────────────────────────────
-  ctx.fillStyle = strip;
-  ctx.fillRect(0, 0, out.width, headerH);
-  ctx.fillStyle = border;
-  ctx.fillRect(0, headerH - hairline, out.width, hairline);
+  ctx.drawImage(sourceCanvas, 0, 0);
   ctx.textBaseline = "middle";
-  const midY = headerH / 2 + 0.5 * s;
-  const leftX = 14 * s;
 
-  // Capture time in the chart timezone, right-aligned.
-  const stamp = snapshotTimestampLabel(capturedAtMs, meta.timezone);
-  ctx.font = font(500, 12);
-  const stampWidth = ctx.measureText(stamp).width;
-  const stampX = out.width - stampWidth - 14 * s;
-  ctx.fillStyle = muted;
-  ctx.fillText(stamp, stampX, midY);
-
-  // Brand + symbol + timeframe + price, then the creator line muted
-  // on the same row — one quiet line, no logo mark up top.
-  const title = `KANDL  ·  ${meta.symbol}  ·  ${intervalLabel(meta.timeframe)}${meta.priceText ? `  ·  ${meta.priceText}` : ""}`;
-  ctx.font = font(700, SNAPSHOT_HEADER_TITLE_PX);
-  ctx.fillStyle = fg;
-  ctx.fillText(title, leftX, midY);
-  const creatorX = leftX + ctx.measureText(title).width + 14 * s;
-  ctx.font = font(500, 12);
-  ctx.fillStyle = muted;
-  const creator = truncateToWidth(
-    snapshotCreatorLine(meta.username),
-    stampX - creatorX - 16 * s,
+  // ── Floating glass pill, top-left on canvas ──────────────────────
+  // Translucent fill + hairline border + top highlight reads as Apple
+  // glass over the candles; alpha compositing lets price action show
+  // through faintly, so the chart stays unobstructed.
+  const pillText = snapshotPillText({ ...meta, capturedAtMs });
+  ctx.font = font(600, SNAPSHOT_PILL_TEXT_PX);
+  const primaryWidth = ctx.measureText(pillText.primary).width;
+  ctx.font = font(500, SNAPSHOT_PILL_TEXT_PX);
+  const gap = 8 * s;
+  const maxTextWidth =
+    out.width - (SNAPSHOT_PILL_INSET * 2 + SNAPSHOT_PILL_PAD_X * 2) * s;
+  const secondary = truncateToWidth(
+    pillText.secondary,
+    maxTextWidth - primaryWidth - gap,
     (value) => ctx.measureText(value).width,
   );
-  if (creator) ctx.fillText(creator, creatorX, midY);
-
-  // ── Chart image (axis labels untouched) ───────────────────────────
-  ctx.drawImage(sourceCanvas, 0, headerH);
+  const secondaryWidth = secondary ? ctx.measureText(secondary).width : 0;
+  const pill = snapshotPillLayout({
+    outWidth: out.width,
+    scale: s,
+    textWidth: primaryWidth + (secondary ? gap + secondaryWidth : 0),
+  });
+  ctx.fillStyle = meta.isDark
+    ? "rgba(16,20,28,0.52)"
+    : "rgba(255,255,255,0.55)";
+  roundRectPath(pill.x, pill.y, pill.width, pill.height, pill.radius);
+  ctx.fill();
+  ctx.strokeStyle = meta.isDark
+    ? "rgba(255,255,255,0.14)"
+    : "rgba(16,20,24,0.10)";
+  ctx.lineWidth = Math.max(1, s);
+  ctx.stroke();
+  // Subtle top highlight, clipped inside the pill.
+  ctx.save();
+  roundRectPath(pill.x, pill.y, pill.width, pill.height, pill.radius);
+  ctx.clip();
+  ctx.fillStyle = meta.isDark
+    ? "rgba(255,255,255,0.10)"
+    : "rgba(255,255,255,0.35)";
+  ctx.fillRect(pill.x, pill.y, pill.width, Math.max(1, s));
+  ctx.restore();
+  const pillMidY = pill.y + pill.height / 2 + 0.5 * s;
+  const pillTextX = pill.x + SNAPSHOT_PILL_PAD_X * s;
+  ctx.font = font(600, SNAPSHOT_PILL_TEXT_PX);
+  ctx.fillStyle = fg;
+  ctx.fillText(pillText.primary, pillTextX, pillMidY);
+  if (secondary) {
+    ctx.font = font(500, SNAPSHOT_PILL_TEXT_PX);
+    ctx.fillStyle = muted;
+    ctx.fillText(secondary, pillTextX + primaryWidth + gap, pillMidY);
+  }
 
   // ── On-canvas branding, bottom-left above the time axis ──────────
   ctx.font = font(700, SNAPSHOT_OVERLAY_WORDMARK_PX);
@@ -428,73 +519,56 @@ function buildCompositeCanvas(
   ctx.save();
   ctx.globalAlpha = meta.isDark ? 0.55 : 0.75;
   ctx.fillStyle = meta.isDark ? "#0b0e14" : "#ffffff";
-  ctx.beginPath();
-  if (typeof ctx.roundRect === "function") {
-    ctx.roundRect(overlay.x, overlay.y, overlay.width, overlay.height, 8 * s);
-  } else {
-    ctx.rect(overlay.x, overlay.y, overlay.width, overlay.height);
-  }
+  roundRectPath(overlay.x, overlay.y, overlay.width, overlay.height, 8 * s);
   ctx.fill();
   ctx.restore();
   drawKandlMark(ctx, overlay.markX, overlay.markY, overlay.markSize, ink);
-  ctx.fillStyle = fg;
+  ctx.fillStyle = meta.isDark ? "#d1d4dc" : "#131722";
   ctx.fillText("Kandl", overlay.wordmarkX, overlay.wordmarkY + 0.5 * s);
 
-  // ── Price tag on the price line: price + bar-close countdown ────
-  // The live signal lives here, on the line, like the on-chart badge —
-  // not as header text. Non-live feed = no tag, no fake signal.
-  if (meta.isLive && meta.priceText && meta.priceY != null && Number.isFinite(meta.priceY)) {
+  // ── Countdown chip on the price line ─────────────────────────────
+  // Countdown only: the axis already shows price, and the countdown
+  // itself is the live status. Non-live / D/W/M = no chip.
+  if (meta.isLive && meta.priceY != null && Number.isFinite(meta.priceY)) {
     const countdown = snapshotBarCloseCountdown(
       meta.timeframe,
       capturedAtMs,
       meta.sessionAlignment,
     );
-    const tag = snapshotPriceTagLayout({
-      outWidth: out.width,
-      outHeight: out.height,
-      headerHeight: headerH,
-      priceY: headerH + meta.priceY * s,
-      scaleWidthCss: meta.priceScaleWidth,
-      side: meta.scaleSide,
-      hasCountdown: Boolean(countdown),
-      scale: s,
-    });
-    ctx.fillStyle = "#067a68";
-    ctx.beginPath();
-    if (typeof ctx.roundRect === "function") {
-      const r = 3 * s;
-      // Flush to the scale edge: round only the chart-facing corners.
-      if (meta.scaleSide === "left") {
-        ctx.roundRect(tag.x, tag.y, tag.width, tag.height, [0, r, r, 0]);
-      } else {
-        ctx.roundRect(tag.x, tag.y, tag.width, tag.height, [r, 0, 0, r]);
-      }
-    } else {
-      ctx.rect(tag.x, tag.y, tag.width, tag.height);
-    }
-    ctx.fill();
-    ctx.fillStyle = "#ffffff";
-    ctx.textAlign = "center";
-    const tagCx = tag.x + tag.width / 2;
     if (countdown) {
-      ctx.font = font(600, 11);
-      ctx.fillText(meta.priceText, tagCx, tag.y + 9 * s);
-      // Tiny live dot + countdown on the second line.
-      ctx.font = font(500, 10);
-      const cdWidth = ctx.measureText(countdown).width;
-      const dotR = 2.5 * s;
-      const cdY = tag.y + 21.5 * s;
-      ctx.fillStyle = "#2ee6a8";
-      ctx.beginPath();
-      ctx.arc(tagCx - cdWidth / 2 - 8 * s, cdY, dotR, 0, Math.PI * 2);
+      ctx.font = mono(600, SNAPSHOT_CHIP_TEXT_PX);
+      const chip = snapshotCountdownChipLayout({
+        outWidth: out.width,
+        outHeight: out.height,
+        priceY: meta.priceY * s,
+        countdownWidth: ctx.measureText(countdown).width,
+        side: meta.scaleSide,
+        scale: s,
+      });
+      ctx.fillStyle = meta.isDark
+        ? "rgba(4,47,40,0.72)"
+        : "rgba(6,122,104,0.88)";
+      const r = 5 * s;
+      roundRectPath(
+        chip.x,
+        chip.y,
+        chip.width,
+        chip.height,
+        meta.scaleSide === "left" ? [0, r, r, 0] : [r, 0, 0, r],
+      );
       ctx.fill();
-      ctx.fillStyle = "#ffffff";
-      ctx.fillText(countdown, tagCx + 4 * s, cdY);
-    } else {
-      ctx.font = font(600, 11);
-      ctx.fillText(meta.priceText, tagCx, tag.y + tag.height / 2 + 0.5 * s);
+      ctx.strokeStyle = "rgba(46,230,168,0.35)";
+      ctx.lineWidth = Math.max(1, s);
+      ctx.stroke();
+      ctx.fillStyle = "#d9fff2";
+      ctx.textAlign = "center";
+      ctx.fillText(
+        countdown,
+        chip.x + chip.width / 2,
+        chip.y + chip.height / 2 + 0.5 * s,
+      );
+      ctx.textAlign = "left";
     }
-    ctx.textAlign = "left";
   }
 
   return out;
