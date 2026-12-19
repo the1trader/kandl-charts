@@ -2,9 +2,7 @@ import {
   Activity,
   AlignCenter,
   AreaChart,
-  ArrowDownRight,
   ArrowRight,
-  ArrowUpRight,
   BarChart2,
   BarChart3,
   Bell,
@@ -56,15 +54,12 @@ import {
   Undo2,
   X,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ComponentType } from "react";
 import {
   kandlSymbolsApi,
   type HubSymbolSearchItem,
 } from "../../adapter/kandl-hub.ts";
 import { getAdapter, hasAdapter } from "../../adapter/registry.ts";
-import { useAuthGate } from "../../auth/index.ts";
-import { authClient } from "../../auth/authClient.ts";
-import { getSessionToken } from "../../auth/authStore.ts";
 import { useTelegramAccount } from "../../hooks/useTelegramAccount.ts";
 import {
   type ChartStyle,
@@ -72,12 +67,12 @@ import {
   useChartPreferences,
 } from "../../hooks/useChartPreferences.ts";
 import { INDICATOR_REGISTRY, type IndicatorType } from "../../lib/indicators.ts";
-import { safeStorage } from "../../lib/safe-storage.ts";
 import { matchesPairSearch, rankPairSearch } from "../../lib/symbolSearch.ts";
 import { cn } from "../../lib/utils.ts";
 import { useTradingStore } from "../../services/store.tsx";
 import { toast } from "../../services/toast.ts";
 import { loadCustomSymbols } from "./watchlistStore.ts";
+import { LongPositionIcon, ShortPositionIcon } from "./PositionToolIcons.tsx";
 import {
   type DrawingLine,
   type DrawingTool,
@@ -89,6 +84,8 @@ import { TimeframeSelector } from "./TimeframePicker.tsx";
 import { ChartTemplatesMenu } from "./ChartTemplatesMenu.tsx";
 import { LayoutMenu } from "./LayoutMenu.tsx";
 import { LayoutPicker } from "./LayoutPicker.tsx";
+import { ProfileMenu } from "./ProfileMenu.tsx";
+import { setThemePreference } from "./themePref.ts";
 import type {
   LayoutKind,
   LayoutSyncPrefs,
@@ -307,10 +304,7 @@ export function ChartToolbar({
   }, [showIndicatorMenu, onToggleIndicatorMenu]);
 
   const toggleTheme = () => {
-    const nextDark = !isDark;
-    document.documentElement.classList.toggle("light", !nextDark);
-    safeStorage.setItem("theme", nextDark ? "dark" : "light");
-    window.dispatchEvent(new CustomEvent("kandl:theme-changed", { detail: { isDark: nextDark } }));
+    setThemePreference(isDark ? "light" : "dark");
   };
 
   const toggleFullscreen = () => {
@@ -967,7 +961,12 @@ export function ChartToolbar({
 
         <div className="hidden md:block h-4 border-l border-border mx-0.5" />
 
-        <AccountCluster onOpenTelegramAlerts={onOpenTelegramAlerts} />
+        <ProfileMenu
+          onOpenTelegramAlerts={onOpenTelegramAlerts}
+          onOpenShortcuts={onOpenShortcuts}
+          isDark={isDark}
+          onSetTheme={setThemePreference}
+        />
 
         <button
           type="button"
@@ -987,160 +986,6 @@ export function ChartToolbar({
           <PanelRight className="h-3.5 w-3.5" />
         </button>
       </div>
-    </div>
-  );
-}
-
-/**
- * Anonymous: Log in / Sign up. Signed in: profile name stays in the
- * toolbar; everything account-related (profile settings, club invites
- * for admins, Telegram, log out) lives under that name in a quiet
- * dropdown — no standalone Log out in the toolbar (Thomas 2026-12-19).
- */
-function AccountCluster({
-  onOpenTelegramAlerts,
-}: {
-  onOpenTelegramAlerts?: () => void;
-}) {
-  const { status, user, openAuth, logout } = useAuthGate();
-  const [menuOpen, setMenuOpen] = useState(false);
-  const [isAdmin, setIsAdmin] = useState(false);
-  const menuRef = useRef<HTMLDivElement>(null);
-
-  // Club invites / admin stats exist only for admins (ProfileDialog
-  // section); learn that lazily on first open, same check the dialog does.
-  useEffect(() => {
-    if (!menuOpen || status !== "authenticated") return;
-    let cancelled = false;
-    authClient
-      .me(getSessionToken() || undefined)
-      .then((me) => {
-        if (!cancelled) setIsAdmin(Boolean(me.isAdmin));
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, [menuOpen, status]);
-
-  useEffect(() => {
-    if (!menuOpen) return;
-    const onDown = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-        setMenuOpen(false);
-      }
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setMenuOpen(false);
-    };
-    document.addEventListener("mousedown", onDown);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onDown);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [menuOpen]);
-
-  if (status === "owner" || status === "unknown") return null;
-  if (status === "authenticated" && user) {
-    const displayName = user.name || (user.username ? `@${user.username}` : user.email);
-    const itemClass =
-      "flex w-full items-center gap-2 px-3 py-2 text-left text-[13px] text-foreground transition-colors hover:bg-secondary";
-    return (
-      <div ref={menuRef} className="relative shrink-0">
-        <button
-          type="button"
-          onClick={() => setMenuOpen((v) => !v)}
-          aria-haspopup="menu"
-          aria-expanded={menuOpen}
-          title={`${user.email} — account menu`}
-          className="inline-flex max-w-[104px] items-center gap-0.5 truncate rounded-md px-1.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-secondary sm:max-w-[140px]"
-        >
-          <span className="truncate">{displayName}</span>
-          <ChevronDown className="h-3 w-3 shrink-0 text-muted-foreground" />
-        </button>
-        {menuOpen && (
-          <div
-            role="menu"
-            aria-label="Account"
-            className="absolute right-0 top-full z-50 mt-1 w-60 max-w-[calc(100vw-16px)] rounded-lg border border-border bg-card/95 py-1 shadow-2xl backdrop-blur-xl"
-          >
-            <div className="border-b border-border px-3 pb-2 pt-1.5">
-              <div className="truncate text-[13px] font-medium text-foreground">
-                {displayName}
-              </div>
-              <div className="truncate text-xs text-muted-foreground">{user.email}</div>
-            </div>
-            <button
-              type="button"
-              role="menuitem"
-              className={itemClass}
-              onClick={() => {
-                setMenuOpen(false);
-                window.dispatchEvent(new CustomEvent("kandl:open-profile"));
-              }}
-            >
-              Profile settings
-            </button>
-            {isAdmin && (
-              <button
-                type="button"
-                role="menuitem"
-                className={itemClass}
-                onClick={() => {
-                  setMenuOpen(false);
-                  window.location.assign("/admin");
-                }}
-              >
-                Club invites &amp; stats
-              </button>
-            )}
-            {onOpenTelegramAlerts && (
-              <button
-                type="button"
-                role="menuitem"
-                className={itemClass}
-                onClick={() => {
-                  setMenuOpen(false);
-                  onOpenTelegramAlerts();
-                }}
-              >
-                Telegram alerts
-              </button>
-            )}
-            <div className="my-1 border-t border-border" />
-            <button
-              type="button"
-              role="menuitem"
-              className={itemClass}
-              onClick={() => {
-                setMenuOpen(false);
-                void logout();
-              }}
-            >
-              Log out
-            </button>
-          </div>
-        )}
-      </div>
-    );
-  }
-  return (
-    <div className="flex items-center gap-1">
-      <button
-        type="button"
-        onClick={() => openAuth("login")}
-        className="hidden rounded-md px-1.5 py-1 text-xs font-medium text-muted-foreground transition-colors hover:bg-secondary hover:text-foreground sm:block"
-      >
-        Log in
-      </button>
-      <button
-        type="button"
-        onClick={() => openAuth("signup")}
-        className="min-h-9 rounded-md bg-foreground px-2 sm:px-2.5 py-1 text-[13px] font-medium text-background transition-opacity hover:opacity-85"
-      >
-        Sign up
-      </button>
     </div>
   );
 }
@@ -1427,10 +1272,15 @@ const DRAWING_TOOLS = [
   { tool: "price-label" as const, icon: Type, label: "Price Label", shortcut: "" },
   { tool: "brush" as const, icon: PenTool, label: "Brush", shortcut: "Alt+B" },
   { tool: "highlighter" as const, icon: PenTool, label: "Highlighter", shortcut: "" },
-  { tool: "long-position" as const, icon: ArrowUpRight, label: "Long Position", shortcut: "Alt+L" },
-  { tool: "short-position" as const, icon: ArrowDownRight, label: "Short Position", shortcut: "Alt+S" },
+  { tool: "long-position" as const, icon: LongPositionIcon, label: "Long Position", shortcut: "Alt+L" },
+  { tool: "short-position" as const, icon: ShortPositionIcon, label: "Short Position", shortcut: "Alt+S" },
   { tool: "measure" as const, icon: Ruler, label: "Measure", shortcut: "Alt+M" },
-] satisfies Array<{ tool: DrawingTool; icon: LucideIcon; label: string; shortcut: string }>;
+] satisfies Array<{
+  tool: DrawingTool;
+  icon: ComponentType<{ className?: string }>;
+  label: string;
+  shortcut: string;
+}>;
 
 function DrawingOptionToggle({
   icon: Icon,

@@ -29,6 +29,11 @@ import {
   CHART_TEMPLATES_SYNC_KEY,
   readChartTemplatesSyncValue,
 } from "../services/api/chart-templates.ts";
+import {
+  applyThemeSyncValue,
+  readThemeSyncValue,
+  THEME_SYNC_KEY,
+} from "../pages/trading/themePref.ts";
 import { registerSyncEntity } from "./userSync.ts";
 
 /**
@@ -42,6 +47,7 @@ import { registerSyncEntity } from "./userSync.ts";
  * - `layout:multi` — split-screen layout, panes, sync prefs.
  * - `prefs:timeframes` — favorite toolbar intervals.
  * - `chart_templates` — saved chart templates (tier-limited, hub-enforced).
+ * - `prefs:theme` — light/dark theme (profile-menu switch).
  *
  * `prefs:chart`, `layout:multi` and `indicators:active` stay registered
  * for migration + fallback: once a layout is open (layouts/ store,
@@ -88,6 +94,12 @@ export function registerAllSyncEntities(): void {
     serverKey: CHART_TEMPLATES_SYNC_KEY,
     readLocal: readChartTemplatesSyncValue,
     applyRemote: applyChartTemplatesSyncValue,
+  });
+
+  registerSyncEntity({
+    serverKey: THEME_SYNC_KEY,
+    readLocal: readThemeSyncValue,
+    applyRemote: applyThemeSyncValue,
   });
 
   registerSyncEntity({

@@ -1,64 +1,38 @@
-import { Keyboard, X } from "lucide-react";
-import { useEffect } from "react";
-
-const SECTIONS: Array<{ title: string; items: Array<[string, string]> }> = [
-  {
-    title: "Navigation & Layout",
-    items: [
-      ["A–Z / ⌘K", "Type pair name to switch symbol"],
-      ["0–9 + Enter", "Type number to switch timeframe"],
-      ["↑ / ↓", "Previous / Next watchlist symbol"],
-      ["/", "Open indicators menu"],
-      ["Alt / ⌥ + 1–8", "Switch chart style (Bars…Step)"],
-      ["Alt / ⌥ + R", "Reset chart view"],
-      ["Double-click price bar", "Fit / reset chart view"],
-      ["Double-click time bar", "Reset time scale"],
-      ["Right-click (tool in hand)", "Put tool down / finish path"],
-      ["Alt / ⌥ + P", "Toggle Percentage scale"],
-      ["Alt / ⌥ + I", "Invert price scale"],
-      ["Alt / ⌥ + D", "Hide / Show drawing toolbar"],
-      ["⌘ / Ctrl + ,", "Open Chart Settings"],
-      ["?", "Show keyboard shortcuts"],
-    ],
-  },
-  {
-    title: "Alerts & Context",
-    items: [
-      ["Alt / ⌥ + A", "Create price alert"],
-      ["⌘ / Ctrl + Shift + S", "Copy chart snapshot"],
-      ["Price scale +", "Alert, horizontal line, or order at price"],
-      ["Right-click title", "Hide/show OHLC, % change, indicator titles"],
-      ["Right-click axis", "Scale modes, invert, countdown & lines"],
-    ],
-  },
-  {
-    title: "Drawing Tools",
-    items: [
-      ["Alt / ⌥ + T", "Trend Line"],
-      ["Alt / ⌥ + H / J", "Horizontal Line / Ray"],
-      ["Alt / ⌥ + V / B", "Vertical Line / Brush"],
-      ["Alt / ⌥ + F / M", "Fibonacci / Measure"],
-      ["Alt / ⌥ + L / S", "Long / Short Position"],
-      ["⌘ / Ctrl + Drag", "Marquee select multiple drawings"],
-      ["⌘ / Ctrl + Z / Y", "Undo / Redo drawing"],
-      ["⌘ / Ctrl + C / V / D", "Copy / Paste / Duplicate"],
-      ["Shift + Drag", "45° angle snap"],
-      ["Delete / Esc", "Delete selected / Cancel tool"],
-    ],
-  },
-];
+import { Keyboard, Search, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { SHORTCUT_SECTIONS } from "./shortcuts.ts";
 
 export function ShortcutsDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+  if (!open) return null;
+  return <ShortcutsDialogInner onClose={onClose} />;
+}
+
+function ShortcutsDialogInner({ onClose }: { onClose: () => void }) {
+  const [query, setQuery] = useState("");
+  const searchRef = useRef<HTMLInputElement>(null);
+
   useEffect(() => {
-    if (!open) return;
+    searchRef.current?.focus();
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, onClose]);
+  }, [onClose]);
 
-  if (!open) return null;
+  const sections = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return SHORTCUT_SECTIONS;
+    return SHORTCUT_SECTIONS.map((sec) => ({
+      ...sec,
+      items: sec.items.filter(
+        (item) =>
+          item.label.toLowerCase().includes(q) ||
+          item.keys.toLowerCase().includes(q) ||
+          sec.title.toLowerCase().includes(q),
+      ),
+    })).filter((sec) => sec.items.length > 0);
+  }, [query]);
 
   return (
     <div
@@ -67,12 +41,29 @@ export function ShortcutsDialog({ open, onClose }: { open: boolean; onClose: () 
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-2xl rounded-lg border border-border bg-card shadow-2xl text-xs">
-        <div className="flex items-center justify-between border-b border-border px-4 py-3">
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Keyboard shortcuts"
+        className="flex max-h-[calc(100dvh-32px)] w-full max-w-3xl flex-col rounded-lg border border-border bg-card text-card-foreground shadow-2xl"
+      >
+        <div className="flex items-center justify-between gap-3 border-b border-border px-4 py-3">
           <div className="flex items-center gap-2 text-sm font-semibold">
             <Keyboard className="h-4 w-4 text-primary" />
             Keyboard Shortcuts
           </div>
+          <label className="relative min-w-0 flex-1 sm:max-w-56">
+            <Search className="pointer-events-none absolute left-2 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+            <input
+              ref={searchRef}
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search shortcuts"
+              aria-label="Search shortcuts"
+              className="w-full rounded-md border border-border bg-secondary py-1.5 pl-7 pr-2 text-[13px] text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-primary"
+            />
+          </label>
           <button
             type="button"
             onClick={onClose}
@@ -82,24 +73,35 @@ export function ShortcutsDialog({ open, onClose }: { open: boolean; onClose: () 
             <X className="h-4 w-4" />
           </button>
         </div>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 p-4">
-          {SECTIONS.map((sec) => (
-            <div key={sec.title} className="space-y-2">
-              <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
-                {sec.title}
-              </div>
-              <div className="space-y-1.5">
-                {sec.items.map(([key, desc]) => (
-                  <div key={key} className="flex items-center justify-between gap-2">
-                    <span className="text-muted-foreground">{desc}</span>
-                    <kbd className="rounded border border-border bg-secondary px-1.5 py-0.5 font-mono text-[10px] text-foreground whitespace-nowrap">
-                      {key}
-                    </kbd>
-                  </div>
-                ))}
-              </div>
+        <div className="overflow-y-auto p-4">
+          {sections.length === 0 ? (
+            <p className="py-6 text-center text-[13px] text-muted-foreground">
+              No shortcuts match “{query.trim()}”.
+            </p>
+          ) : (
+            <div className="grid grid-cols-1 gap-5 sm:grid-cols-2">
+              {sections.map((sec) => (
+                <section key={sec.title} aria-label={`${sec.title} shortcuts`}>
+                  <h3 className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                    {sec.title}
+                  </h3>
+                  <ul className="space-y-1.5">
+                    {sec.items.map((item) => (
+                      <li
+                        key={`${sec.title}-${item.keys}-${item.label}`}
+                        className="flex items-center justify-between gap-3 text-[13px]"
+                      >
+                        <span className="text-foreground">{item.label}</span>
+                        <kbd className="whitespace-nowrap rounded border border-border bg-secondary px-1.5 py-0.5 font-mono text-[11px] text-foreground">
+                          {item.keys}
+                        </kbd>
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              ))}
             </div>
-          ))}
+          )}
         </div>
       </div>
     </div>

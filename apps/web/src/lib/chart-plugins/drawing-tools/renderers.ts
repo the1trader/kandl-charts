@@ -25,6 +25,12 @@ import {
   shouldShowPosStats,
   type PositionCalc,
 } from "./position-calc";
+import {
+  formatHitTime,
+  formatR,
+  type PositionLiveState,
+  type PositionMarketMode,
+} from "./position-live";
 import { textColorOf } from "./settings-model";
 import type { DrawCtxInfo, ResolvedEntry, ResolvedFibLevel } from "./types";
 
@@ -686,9 +692,18 @@ function renderPosition(
   const xb = Math.max(x1, x2);
   const profit = d.profitColor ?? POS_GREEN;
   const loss = d.lossColor ?? POS_RED;
-  const fillAlpha = posFillAlpha(d.fillOpacity);
+  const live = e.posLive ?? null;
+  const completed =
+    live != null && (live.status === "tp-hit" || live.status === "sl-hit" || live.status === "ambiguous");
+  // Completed setups recede: dimmed zones + hatch, geometry stays editable.
+  const fillAlpha = posFillAlpha(d.fillOpacity) * (completed ? 0.45 : 1);
   posZone(scope, xa, xb, y1, yTarget, profit, fillAlpha);
   posZone(scope, xa, xb, y1, yStop, loss, fillAlpha);
+  if (completed) {
+    const hatchColor =
+      live.status === "tp-hit" ? profit : live.status === "sl-hit" ? loss : "#f0b90b";
+    hatchBox(scope, xa, xb, Math.min(yTarget, yStop), Math.max(yTarget, yStop), hatchColor);
+  }
   strokeLine(
     scope,
     toBitmap(scope, xa, y1),
@@ -697,6 +712,29 @@ function renderPosition(
     Math.min(d.width ?? 1.5, 1.5),
     dashFor(d.lineStyle ?? "dashed"),
   );
+
+  // Live progress: stronger fill from entry to the current price, a solid
+  // edge line at that price, and a marker dot on the box's right edge.
+  const mode = info.posMarketMode ?? "closed";
+  if (live && live.status === "open" && e.yLive != null) {
+    const yEdge = Math.min(Math.max(e.yLive, Math.min(yTarget, yStop)), Math.max(yTarget, yStop));
+    const edgeColor = live.inProfit ? profit : live.rMultiple === 0 ? "#787b86" : loss;
+    const a = toBitmap(scope, xa, Math.min(y1, yEdge));
+    const b = toBitmap(scope, xb, Math.max(y1, yEdge));
+    const ctx = scope.context;
+    ctx.save();
+    ctx.fillStyle = hexToRgba(edgeColor, 0.2);
+    ctx.fillRect(a.x, a.y, b.x - a.x, b.y - a.y);
+    ctx.restore();
+    strokeLine(scope, toBitmap(scope, xa, yEdge), toBitmap(scope, xb, yEdge), hexToRgba(edgeColor, 0.9), 1.5);
+    const dot = toBitmap(scope, xb, yEdge);
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(dot.x, dot.y, 3 * scope.horizontalPixelRatio, 0, Math.PI * 2);
+    ctx.fillStyle = edgeColor;
+    ctx.fill();
+    ctx.restore();
+  }
   if (showHandles(e)) renderPositionHandles(scope, e, xa, xb, y1);
 
   // Stats visibility mode: always / hover-or-selected / selected-only.
@@ -707,12 +745,29 @@ function renderPosition(
   if (showStats && input) {
     const calc = calcPosition(input);
     if (d.compactStats) {
-      drawStatsPill(scope, xb - 6, y1, compactPositionLines(d, calc, info), d.color);
+      drawStatsPill(scope, xb - 6, y1, compactPositionLines(d, calc, info, live), d.color);
     } else {
       // Full mode: TV-like tags — target, stop, and the center RR/qty tag.
       drawStatsPill(scope, xb - 6, yTarget, [levelTag("TP", d.targetPrice!, calc, d, info, true)], profit, tintForTag(profit));
       drawStatsPill(scope, xb - 6, yStop, [levelTag("SL", d.stopPrice!, calc, d, info, false)], loss, tintForTag(loss));
-      drawStatsPill(scope, xb - 6, y1, fullCenterLines(d, calc), d.color);
+      drawStatsPill(scope, xb - 6, y1, fullCenterLines(d, calc, live, mode), d.color);
+    }
+  }
+
+  // State badge / live chip: always visible (it IS the tracking), tucked
+  // inside the box so it never covers candles outside the setup. The chip
+  // hides while the stats pill is up — the pill carries the same live R.
+  if (live && completed) {
+    const accent =
+      live.status === "tp-hit" ? profit : live.status === "sl-hit" ? loss : "#f0b90b";
+    drawPill(scope, xa + 6, y1, [positionBadgeText(live)], accent, tintForTag(accent), "left");
+  } else if (live && !showStats) {
+    const chip = liveChipText(live, mode);
+    if (chip) {
+      const accent =
+        live.status === "pending" ? "#787b86" : live.inProfit ? profit : loss;
+      const chipY = live.status === "open" && e.yLive != null ? e.yLive : y1;
+      drawPill(scope, xb - 6, chipY, [chip], accent, tintForTag(accent), "right");
     }
   }
 
@@ -722,6 +777,92 @@ function renderPosition(
   const a = toBitmap(scope, xa, top);
   const b = toBitmap(scope, xb, bottom);
   drawBoxLabel(scope, { x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y }, d);
+}
+
+/** Diagonal hatch over a completed position box (media coords). */
+function hatchBox(
+  scope: BitmapCoordinatesRenderingScope,
+  xa: number,
+  xb: number,
+  yTop: number,
+  yBottom: number,
+  color: string,
+): void {
+  const ctx = scope.context;
+  const a = toBitmap(scope, xa, yTop);
+  const b = toBitmap(scope, xb, yBottom);
+  if (b.x - a.x < 2 || b.y - a.y < 2) return;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(a.x, a.y, b.x - a.x, b.y - a.y);
+  ctx.clip();
+  ctx.strokeStyle = hexToRgba(color, 0.16);
+  ctx.lineWidth = Math.max(1, scope.horizontalPixelRatio);
+  const step = 9 * scope.horizontalPixelRatio;
+  const h = b.y - a.y;
+  ctx.beginPath();
+  for (let x = a.x - h; x < b.x; x += step) {
+    ctx.moveTo(x, b.y);
+    ctx.lineTo(x + h, a.y);
+  }
+  ctx.stroke();
+  ctx.restore();
+}
+
+/** "TP hit +2.00R · 14:32" / "SL hit −1.00R · 09:15" / ambiguous flag. */
+export function positionBadgeText(live: PositionLiveState): string {
+  if (live.status === "ambiguous") {
+    const when = live.ambiguousTime != null ? ` · ${formatHitTime(live.ambiguousTime)}` : "";
+    return `TP+SL same candle · ambiguous${when}`;
+  }
+  if (!live.hit) return "";
+  const label = live.hit.kind === "tp" ? "TP hit" : "SL hit";
+  const r = live.rMultiple != null ? ` ${formatR(live.rMultiple)}` : "";
+  const gap = live.hit.gap ? " · gap" : "";
+  return `${label}${r} · ${formatHitTime(live.hit.time)}${gap}`;
+}
+
+/** Resting live chip: "Live +0.85R" / "Last −0.40R" / "Pending". */
+export function liveChipText(
+  live: PositionLiveState,
+  mode: PositionMarketMode,
+): string | null {
+  if (live.status === "pending") return "Pending";
+  if (live.status !== "open" || live.rMultiple == null) return null;
+  const label = mode === "live" ? "Live" : mode === "replay" ? "Replay" : "Last";
+  return `${label} ${formatR(live.rMultiple)}`;
+}
+
+/**
+ * One-line live summary for the stats pills. Money follows the calculator
+ * quantity (R × effective risk money) when account/qty are set.
+ */
+export function positionLiveLine(
+  d: DrawingLine,
+  calc: PositionCalc,
+  live: PositionLiveState,
+  mode: PositionMarketMode,
+  withExcursions: boolean,
+): string {
+  if (live.status === "pending") return "Pending · entry ahead";
+  if (live.status === "ambiguous") return positionBadgeText(live);
+  if (live.hit) return positionBadgeText(live);
+  const label = mode === "live" ? "Live" : mode === "replay" ? "Replay" : "Last";
+  const parts = [label];
+  if (live.rMultiple != null) parts.push(formatR(live.rMultiple));
+  if (live.pct != null && d.posShowPct !== false) parts.push(formatPct(live.pct));
+  if (
+    live.rMultiple != null &&
+    calc.hasMoney &&
+    d.posShowMoney !== false &&
+    Math.abs(calc.slPnl) > 0
+  ) {
+    parts.push(formatMoney(live.rMultiple * Math.abs(calc.slPnl)));
+  }
+  if (withExcursions) {
+    parts.push(`MFE ${formatR(live.mfeR)} · MAE ${formatR(live.maeR)}`);
+  }
+  return parts.join(" · ");
 }
 
 function posZone(
@@ -799,20 +940,34 @@ function levelTag(
  * Compact stats: at most two short lines in a quiet pill —
  * "Long · RR 2.00 · 0.20 lot" / "TP +$200 · SL −$100".
  */
-function compactPositionLines(d: DrawingLine, calc: PositionCalc, info: DrawCtxInfo): string[] {
+export function compactPositionLines(
+  d: DrawingLine,
+  calc: PositionCalc,
+  info: DrawCtxInfo,
+  live?: PositionLiveState | null,
+): string[] {
   const side = d.side === "short" ? "Short" : "Long";
   const head = [side, `RR ${calc.rr.toFixed(2)}`];
   if (calc.hasMoney) head.push(`${formatLots(calc, d.qtyPrecision ?? 2)} ${calc.qtyUnit}`);
   const tp = levelTag("TP", d.targetPrice!, calc, d, info, true);
   const sl = levelTag("SL", d.stopPrice!, calc, d, info, false);
-  return [head.join(" · "), `${tp} · ${sl}`];
+  const lines = [head.join(" · ")];
+  if (live) lines.push(positionLiveLine(d, calc, live, info.posMarketMode ?? "closed", false));
+  lines.push(`${tp} · ${sl}`);
+  return lines;
 }
 
-function fullCenterLines(d: DrawingLine, calc: PositionCalc): string[] {
+export function fullCenterLines(
+  d: DrawingLine,
+  calc: PositionCalc,
+  live?: PositionLiveState | null,
+  mode: PositionMarketMode = "closed",
+): string[] {
   const side = d.side === "short" ? "Short" : "Long";
   const head = [side, `RR ${calc.rr.toFixed(2)}`];
   if (calc.hasMoney) head.push(`${formatLots(calc, d.qtyPrecision ?? 2)} ${calc.qtyUnit}`);
   const lines = [head.join(" · ")];
+  if (live) lines.push(positionLiveLine(d, calc, live, mode, true));
   if (calc.hasMoney && d.posShowMoney !== false) {
     lines.push(`Bal TP ${formatBalance(calc.balanceTp)} · SL ${formatBalance(calc.balanceSl)}`);
   }
@@ -832,6 +987,18 @@ function drawStatsPill(
   accent: string,
   textColor = "#e0e3ea",
 ): void {
+  drawPill(scope, rightEdgeMedia, yMedia, lines, accent, textColor, "right");
+}
+
+function drawPill(
+  scope: BitmapCoordinatesRenderingScope,
+  edgeMedia: number,
+  yMedia: number,
+  lines: string[],
+  accent: string,
+  textColor: string,
+  align: "left" | "right",
+): void {
   if (lines.length === 0) return;
   const ctx = scope.context;
   const hpr = scope.horizontalPixelRatio;
@@ -845,7 +1012,7 @@ function drawStatsPill(
   const width = textW + padX * 2;
   const height = lines.length * lineH + padY * 2;
   const bx = Math.min(
-    Math.max(rightEdgeMedia * hpr - width, 0),
+    Math.max(align === "right" ? edgeMedia * hpr - width : edgeMedia * hpr, 0),
     Math.max(0, scope.bitmapSize.width - width),
   );
   const by = Math.min(

@@ -1,4 +1,5 @@
 import type { DrawingLine, DrawingTool } from "../../../pages/trading/constants";
+import type { PositionLiveState, PositionMarketMode } from "./position-live";
 
 /** A point in chart data space (unix-seconds time + price). */
 export interface DataPoint {
@@ -35,6 +36,10 @@ export interface ResolvedEntry {
   /** Position tool: stop / target price rows resolved to pixel y. */
   yStop?: number | null;
   yTarget?: number | null;
+  /** Position tool: derived live-tracking state (never persisted). */
+  posLive?: PositionLiveState | null;
+  /** Position tool: current/hit price resolved to pixel y. */
+  yLive?: number | null;
   /** Third anchor (parallel channel offset line). */
   x3?: number | null;
   y3?: number | null;
@@ -51,6 +56,8 @@ export interface DrawCtxInfo {
   /** Chart background colour — masks lines behind drawing text. */
   background?: string;
   priceFormat: (price: number) => string;
+  /** How position live prices are labelled: live tick, last (closed), replay. */
+  posMarketMode?: PositionMarketMode;
 }
 
 export type TimeKey = "time" | "time2" | "time3";

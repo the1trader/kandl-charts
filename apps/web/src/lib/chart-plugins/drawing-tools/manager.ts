@@ -5,12 +5,14 @@ import type {
   DrawingType,
   MagnetMode,
 } from "../../../pages/trading/constants";
-import { DrawingsPrimitive } from "./drawings-primitive";
+import { DrawingsPrimitive, type PositionMarketData } from "./drawings-primitive";
 import { dist, type Pt, snapAngle } from "./geometry";
 import { hitTest } from "./hit-test";
 import { makeResolveCtx, type ResolveCtx, resolveEntry, timeToX, xToTime } from "./resolve";
 import { rightClickAction } from "./right-click";
 import type { DataPoint, DrawingCallbacks, Hit, ResolvedEntry } from "./types";
+
+export type { PositionMarketData };
 
 // Releasing the pointer farther than this from the first anchor commits the
 // drawing in one press-drag-release gesture (otherwise we wait for a second
@@ -262,6 +264,11 @@ export class DrawingToolsManager {
 
   setBackground(background: string): void {
     this.primitive.setBackground(background);
+  }
+
+  /** Candles + live tick for position-tool tracking (derived state only). */
+  setPositionMarketData(data: PositionMarketData | null): void {
+    this.primitive.setPositionMarketData(data);
   }
 
   /**

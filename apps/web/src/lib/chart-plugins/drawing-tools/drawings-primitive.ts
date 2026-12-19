@@ -8,7 +8,12 @@ import type { DrawingLine } from "../../../pages/trading/constants";
 import { PluginBase } from "../plugin-base";
 import { renderEntry } from "./renderers";
 import { makeResolveCtx, resolveEntry, timeToX } from "./resolve";
-import { axisDateLabels, axisPriceLabels } from "./settings-model";
+import {
+  createPositionLiveEvaluator,
+  type PositionCandle,
+  type PositionMarketMode,
+} from "./position-live";
+import { axisDateLabels, axisPriceLabelEntries } from "./settings-model";
 import type { DrawCtxInfo, EntryState, ResolvedEntry } from "./types";
 
 export interface MarqueeRect {
@@ -135,9 +140,26 @@ function appendAxisViews(
   selectedIds: ReadonlySet<string>,
   source: DrawingsPrimitive,
 ): void {
-  for (const price of axisPriceLabels(d, selectedIds.has(d.id))) {
-    views.push(new PriceAxisLabelView(source, price, d.color));
+  // Position entry/TP/SL tags carry their own neutral/green/red colours;
+  // every other tool labels in its line colour.
+  for (const label of axisPriceLabelEntries(d, selectedIds.has(d.id))) {
+    views.push(new PriceAxisLabelView(source, label.price, label.color));
   }
+}
+
+/**
+ * Market data the position tool evaluates against, pushed per pane by
+ * ChartPanel: the pane's candles (already sliced to the replay cursor in
+ * replay), the live/last tick, and how that price may be labelled.
+ */
+export interface PositionMarketData {
+  candles: readonly PositionCandle[];
+  livePrice: number | null;
+  /** Tick time, unix seconds. */
+  liveTime: number | null;
+  mode: PositionMarketMode;
+  /** Replay cursor, unix seconds; evaluation never sees past it. */
+  cutoffTime: number | null;
 }
 
 /** Date/time label on the time axis for vertical / cross-line drawings. */
@@ -203,6 +225,10 @@ export class DrawingsPrimitive extends PluginBase {
   private _accountEquity = 0;
   private _contractSize = 0;
   private _background = "#0b0e14";
+  private _market: PositionMarketData | null = null;
+  private readonly _posEvaluator = createPositionLiveEvaluator();
+  private _rafId: number | null = null;
+  private _staleTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly _paneViews = [new DrawingsPaneView(this)];
   private _axisViews: PriceAxisLabelView[] = [];
   private _timeAxisViews: TimeAxisLabelView[] = [];
@@ -258,6 +284,88 @@ export class DrawingsPrimitive extends PluginBase {
     this.requestUpdate();
   }
 
+  /**
+   * Push the pane's candles + live tick for position tracking. Repaints
+   * are rAF-coalesced and skipped entirely when no position is on the
+   * pane or nothing relevant changed, so tick rate never becomes redraw
+   * rate. Derived state only — drawings/sync payload are untouched.
+   */
+  setPositionMarketData(data: PositionMarketData | null): void {
+    const prev = this._market;
+    this._market = data;
+    this._armStaleTimer();
+    if (!this._hasPosition()) return;
+    if (
+      prev &&
+      data &&
+      prev.candles === data.candles &&
+      prev.livePrice === data.livePrice &&
+      prev.mode === data.mode &&
+      prev.cutoffTime === data.cutoffTime
+    ) {
+      return;
+    }
+    this._scheduleUpdate();
+  }
+
+  private _hasPosition(): boolean {
+    return (
+      this._preview?.type === "position" ||
+      this._drawings.some((d) => d.type === "position" && !d.hidden)
+    );
+  }
+
+  private _scheduleUpdate(): void {
+    if (this._rafId != null) return;
+    if (typeof requestAnimationFrame !== "function") {
+      this.requestUpdate();
+      return;
+    }
+    this._rafId = requestAnimationFrame(() => {
+      this._rafId = null;
+      this.requestUpdate();
+    });
+  }
+
+  /**
+   * A live tick that stops arriving (market close, feed drop) must not
+   * keep labelling the price "Live": flip to last-price state once the
+   * tick is older than max(90s, 2 intervals).
+   */
+  private _armStaleTimer(): void {
+    if (this._staleTimer != null) {
+      clearTimeout(this._staleTimer);
+      this._staleTimer = null;
+    }
+    const m = this._market;
+    if (!m || m.mode !== "live" || m.liveTime == null) return;
+    const staleAfterMs = Math.max(90_000, this._intervalSec * 2_000);
+    const delay = m.liveTime * 1000 + staleAfterMs - Date.now();
+    if (delay <= 0) {
+      this._market = { ...m, mode: "closed" };
+      return;
+    }
+    this._staleTimer = setTimeout(() => {
+      this._staleTimer = null;
+      if (this._market?.mode === "live") {
+        this._market = { ...this._market, mode: "closed" };
+        if (this._hasPosition()) this._scheduleUpdate();
+      }
+    }, delay);
+  }
+
+  override detached(): void {
+    if (this._rafId != null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(this._rafId);
+      this._rafId = null;
+    }
+    if (this._staleTimer != null) {
+      clearTimeout(this._staleTimer);
+      this._staleTimer = null;
+    }
+    super.detached();
+  }
+
   /** Account context the position tool reads for its $-risk / size readout. */
   drawInfo(): DrawCtxInfo {
     return {
@@ -265,6 +373,7 @@ export class DrawingsPrimitive extends PluginBase {
       contractSize: this._contractSize,
       background: this._background,
       priceFormat: (p: number) => this.series.priceFormatter().format(p),
+      posMarketMode: this._market?.mode ?? "closed",
     };
   }
 
@@ -308,6 +417,23 @@ export class DrawingsPrimitive extends PluginBase {
     const ctx = makeResolveCtx(this.chart, this.series, this._intervalSec);
     const entries = this._drawings.map((d) => resolveEntry(d, ctx, this._stateFor(d.id)));
     if (this._preview) entries.push(resolveEntry(this._preview, ctx, "preview"));
+    // Derived live-tracking state per position (memoized candle scan +
+    // tick overlay in the evaluator; geometry/sync payload untouched).
+    const m = this._market;
+    if (m) {
+      for (const e of entries) {
+        if (e.d.type !== "position") continue;
+        e.posLive = this._posEvaluator.evaluate(e.d, m.candles, {
+          livePrice: m.livePrice,
+          liveTime: m.liveTime,
+          cutoffTime: m.cutoffTime,
+        });
+        e.yLive =
+          e.posLive?.currentPrice != null
+            ? this.series.priceToCoordinate(e.posLive.currentPrice)
+            : null;
+      }
+    }
     return entries;
   }
 

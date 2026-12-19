@@ -19,6 +19,7 @@ import { ListTree } from "lucide-react";
 import {
   type Dispatch,
   type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
   type SetStateAction,
   useCallback,
   useEffect,
@@ -51,6 +52,7 @@ import { CreateAlertModal } from "./CreateAlertModal.tsx";
 import { applyOpacity } from "./settings/colorAlpha.ts";
 import { isDrawingVisibleOnTf } from "../../lib/chart-plugins/drawing-tools/drawing-visibility.ts";
 import { DrawingToolsManager } from "../../lib/chart-plugins/drawing-tools/manager.ts";
+import { mergeLiveCandle } from "../../lib/chart-plugins/drawing-tools/position-live.ts";
 import { CrosshairHighlightPrimitive } from "../../lib/chart-plugins/highlight-bar-crosshair/highlight-bar-crosshair.ts";
 import { SessionBreaks } from "../../lib/chart-plugins/session-breaks/session-breaks.ts";
 import { SessionHighlighting } from "../../lib/chart-plugins/session-highlighting/session-highlighting.ts";
@@ -1678,8 +1680,10 @@ export function ChartPanel({
   }, [drawings, timeframe, chartPrefs.hideAllDrawings, chartPrefs.lockAllDrawings]);
 
   // TradingView-style "+" quick-action button along the right price axis.
-  // While hovering "+" or while its popover menu is open, freeze y/price so
-  // the button never shifts away under the pointer or flickers.
+  // It glides with the pointer (single pointer source, rAF-coalesced —
+  // see handleChartWrapperPointerMove) and freezes only while its popover
+  // menu is open. It must NOT freeze on button hover: that made the tag
+  // stick under the pointer, then jump a button-height on exit.
   const [axisQuickAdd, setAxisQuickAdd] = useState<{
     y: number;
     price: number;
@@ -1687,13 +1691,18 @@ export function ChartPanel({
   } | null>(null);
   const [axisMenuOpen, setAxisMenuOpen] = useState(false);
   const axisMenuOpenRef = useRef(false);
-  const axisHoverRef = useRef(false);
   useEffect(() => {
     axisMenuOpenRef.current = axisMenuOpen;
   }, [axisMenuOpen]);
-  const handleAxisHoverChange = useCallback((hovering: boolean) => {
-    axisHoverRef.current = hovering;
-  }, []);
+  // Latest pointer sample awaiting the next animation frame.
+  const axisTagPendingRef = useRef<{ y: number; price: number; scaleWidth: number } | null>(null);
+  const axisTagRafRef = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (axisTagRafRef.current != null) cancelAnimationFrame(axisTagRafRef.current);
+    },
+    [],
+  );
 
   // Stable refs so the chart-create effect doesn't re-run on every parent render
   // when these props are unstable (e.g. inline onAddDrawing).
@@ -1828,6 +1837,47 @@ export function ChartPanel({
       ),
     [rawChartData, timeframe],
   );
+  // Position-tool live tracking feed: this pane's candles (replay already
+  // slices them to the cursor and drops the tick) + the live/last price.
+  // The primitive rAF-coalesces repaints and skips work with no position
+  // on the pane; derived state only, drawings are never mutated.
+  const posCandles = useMemo(
+    () =>
+      rawChartData.map((c) => ({
+        time: c.time as number,
+        open: c.open,
+        high: c.high,
+        low: c.low,
+        close: c.close,
+      })),
+    [rawChartData],
+  );
+  useEffect(() => {
+    const liveBar = liveCandle
+      ? {
+          time: toUnixSeconds(liveCandle.timestamp),
+          open: liveCandle.open,
+          high: liveCandle.high,
+          low: liveCandle.low,
+          close: liveCandle.close,
+        }
+      : null;
+    const tickSec = tick ? toUnixSeconds(tick.timestamp) : null;
+    const liveTime = tickSec ?? (liveBar ? liveBar.time : null);
+    const staleAfterSec = Math.max(90, (timeframeMs(timeframe) / 1000) * 2);
+    const fresh =
+      liveTime != null && Date.now() / 1000 - liveTime <= staleAfterSec;
+    drawingManagerRef.current?.setPositionMarketData({
+      candles: isReplaying ? posCandles : mergeLiveCandle(posCandles, liveBar),
+      livePrice:
+        tick?.bid ?? liveCandle?.close ?? posCandles[posCandles.length - 1]?.close ?? null,
+      liveTime,
+      mode: isReplaying ? "replay" : fresh ? "live" : "closed",
+      cutoffTime: isReplaying
+        ? (posCandles[posCandles.length - 1]?.time ?? null)
+        : null,
+    });
+  }, [posCandles, tick, liveCandle, isReplaying, timeframe, chartEpoch]);
   const volumeValues = useMemo(() => volumeData.map((v) => v.value), [volumeData]);
   const styledChartData = useMemo(
     () =>
@@ -2763,18 +2813,11 @@ export function ChartPanel({
         const t = typeof param?.time === "number" ? param.time : null;
         onCrosshairTimeRef.current?.(t);
       }
-      if (!axisMenuOpenRef.current && !axisHoverRef.current) {
-        if (param?.point && Number.isFinite(param.point.y) && param.point.y > 10) {
-          const p = candleSeries.coordinateToPrice(param.point.y);
-          if (typeof p === "number" && Number.isFinite(p) && p > 0) {
-            const scaleWidth = Math.max(56, Math.round(chart.priceScale("right").width() || 68));
-            // Whole-pixel tag + dedupe: no re-render jitter between the
-            // crosshair y and the wrapper mousemove y sources.
-            setAxisQuickAdd((prev) => nextAxisTag(prev, param.point!.y, p, scaleWidth));
-          }
-        }
-      }
-
+      // NOTE: the axis "+" tag is deliberately NOT fed from crosshairMove.
+      // param.point.y is not the pointer y in magnet mode (it snaps to the
+      // hovered candle's OHLC), and alternating it with the wrapper
+      // pointermove y made the tag oscillate/jump. One source only:
+      // handleChartWrapperPointerMove.
       if (!param?.time) {
         if (!legendRestoredRef.current) {
           const latestInds = readIndicatorValuesRef.current();
@@ -3473,40 +3516,47 @@ export function ChartPanel({
     return ((last.close - pdc) / pdc) * 100;
   }, [chartPrefs.showLastDayChange, chartData]);
 
-  // Track hovered price smoothly even when the pointer sits directly on the
-  // right price axis (prevents mouseleave flicker), while freezing whenever
-  // the pointer is directly over the "+" button itself.
-  const handleChartWrapperMouseMove = useCallback(
-    (e: ReactMouseEvent<HTMLDivElement>) => {
-      if (
-        axisMenuOpenRef.current ||
-        axisHoverRef.current ||
-        !chartPrefsRef.current.showPlusButton
-      ) {
-        return;
-      }
-      const container = containerRef.current;
-      const series = candleSeriesRef.current;
-      if (!container || !series) return;
-      const rect = container.getBoundingClientRect();
-      const y = e.clientY - rect.top;
-      if (y <= 10 || y >= rect.height - 28) return;
-      const distFromRight = rect.right - e.clientX;
-      // When pointer enters the right price scale column, LWC's crosshairMove
-      // clears param.point — compute price directly so "+" never flickers.
-      if (distFromRight >= 0 && distFromRight <= 110) {
-        const p = series.coordinateToPrice(y);
-        if (typeof p === "number" && Number.isFinite(p) && p > 0) {
-          const scaleWidth = Math.max(
-            56,
-            Math.round(chartRef.current?.priceScale("right").width() || 68),
-          );
-          setAxisQuickAdd((prev) => nextAxisTag(prev, y, p, scaleWidth));
-        }
-      }
-    },
-    [],
-  );
+  // Sole source for the axis "+" tag: the pointer itself. Price is read
+  // from the pointer y at event time (live ticks / axis rescale between
+  // events never move the tag), samples are rAF-coalesced so a burst of
+  // pointermove events costs one render per frame with the latest sample,
+  // and nextAxisTag tick-snaps the price with hysteresis. No freeze while
+  // hovering the "+" button — it glides under the pointer like TV, so it
+  // never sticks then jumps. Frozen only while its menu is open.
+  const handleChartWrapperPointerMove = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.pointerType === "touch") return; // hover affordance; touch pans the chart
+    if (axisMenuOpenRef.current || !chartPrefsRef.current.showPlusButton) return;
+    const container = containerRef.current;
+    const series = candleSeriesRef.current;
+    if (!container || !series) return;
+    const rect = container.getBoundingClientRect();
+    const y = e.clientY - rect.top;
+    if (y <= 10 || y >= rect.height - 28) return;
+    const p = series.coordinateToPrice(y);
+    if (typeof p !== "number" || !Number.isFinite(p) || p <= 0) return;
+    const scaleWidth = Math.max(
+      56,
+      Math.round(chartRef.current?.priceScale("right").width() || 68),
+    );
+    axisTagPendingRef.current = { y, price: p, scaleWidth };
+    if (axisTagRafRef.current != null) return;
+    axisTagRafRef.current = requestAnimationFrame(() => {
+      axisTagRafRef.current = null;
+      const pending = axisTagPendingRef.current;
+      axisTagPendingRef.current = null;
+      if (!pending || axisMenuOpenRef.current) return;
+      setAxisQuickAdd((prev) =>
+        nextAxisTag(
+          prev,
+          pending.y,
+          pending.price,
+          pending.scaleWidth,
+          symbolInfoRef.current?.tickSize ?? 0,
+          effectiveDigitsRef.current,
+        ),
+      );
+    });
+  }, []);
 
   const combinedStatusIndicators = useMemo<StatusIndicatorItem[]>(() => {
     const customItems: StatusIndicatorItem[] = enabledScripts.map((script) => ({
@@ -3524,8 +3574,11 @@ export function ChartPanel({
     <div className="flex flex-col w-full h-full">
       <div
         className="group/chart relative flex-1 min-h-0"
-        onMouseMove={handleChartWrapperMouseMove}
+        onPointerMove={handleChartWrapperPointerMove}
         onMouseLeave={() => {
+          if (axisTagRafRef.current != null) cancelAnimationFrame(axisTagRafRef.current);
+          axisTagRafRef.current = null;
+          axisTagPendingRef.current = null;
           if (!axisMenuOpenRef.current) setAxisQuickAdd(null);
         }}
       >
@@ -3871,7 +3924,6 @@ export function ChartPanel({
           tick={tick}
           menuOpen={axisMenuOpen}
           onMenuOpenChange={setAxisMenuOpen}
-          onHoverChange={handleAxisHoverChange}
           onAddAlert={handleAddAlert}
           onDrawHorizontalLine={handleDrawHorizontalLine}
           onDrawHorizontalAlertLine={handleDrawHorizontalAlertLine}
