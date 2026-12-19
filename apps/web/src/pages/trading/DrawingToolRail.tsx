@@ -1,7 +1,5 @@
 import {
-  ArrowDownRight,
   ArrowRight,
-  ArrowUpRight,
   ChevronRight,
   Circle,
   Equal,
@@ -34,6 +32,7 @@ import {
 } from "react";
 import { cn } from "../../lib/utils.ts";
 import type { DrawingTool, MagnetMode } from "./constants.ts";
+import { LongPositionIcon, ShortPositionIcon } from "./PositionToolIcons.tsx";
 
 type ToolIcon = ComponentType<{ className?: string }>;
 
@@ -245,11 +244,11 @@ const DRAWING_TOOL_GROUPS: ToolGroup[] = [
   },
   {
     id: "measure",
-    icon: ArrowUpRight,
+    icon: LongPositionIcon,
     label: "Prediction & Measurement",
     tools: [
-      { tool: "long-position", icon: ArrowUpRight, label: "Long Position", shortcut: "Alt+L" },
-      { tool: "short-position", icon: ArrowDownRight, label: "Short Position", shortcut: "Alt+S" },
+      { tool: "long-position", icon: LongPositionIcon, label: "Long Position", shortcut: "Alt+L" },
+      { tool: "short-position", icon: ShortPositionIcon, label: "Short Position", shortcut: "Alt+S" },
       { tool: "measure", icon: Ruler, label: "Measure", shortcut: "Alt+M" },
       { tool: "date-range", icon: Ruler, label: "Date Range" },
       { tool: "price-range", icon: Ruler, label: "Price Range" },

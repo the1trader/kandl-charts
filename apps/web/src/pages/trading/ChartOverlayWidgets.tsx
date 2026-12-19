@@ -138,7 +138,6 @@ export function PriceAxisQuickAddButton({
   tick,
   menuOpen,
   onMenuOpenChange,
-  onHoverChange,
   onAddAlert,
   onDrawHorizontalLine,
   onDrawHorizontalAlertLine,
@@ -155,7 +154,6 @@ export function PriceAxisQuickAddButton({
   tick?: { bid: number; ask: number };
   menuOpen: boolean;
   onMenuOpenChange: (open: boolean) => void;
-  onHoverChange?: (hovering: boolean) => void;
   onAddAlert: (price: number) => void;
   onDrawHorizontalLine: (price: number) => void;
   onDrawHorizontalAlertLine?: (price: number) => void;
@@ -184,12 +182,6 @@ export function PriceAxisQuickAddButton({
     };
   }, [menuOpen, onMenuOpenChange]);
 
-  useEffect(() => {
-    return () => {
-      onHoverChange?.(false);
-    };
-  }, [onHoverChange]);
-
   const formatted = price.toFixed(pipDigits);
   const buyType: "LIMIT" | "STOP" = tick && price <= tick.ask ? "LIMIT" : "STOP";
   const sellType: "LIMIT" | "STOP" = tick && price >= tick.bid ? "LIMIT" : "STOP";
@@ -214,12 +206,12 @@ export function PriceAxisQuickAddButton({
       {showLockedGuide && (
         <>
           <div
-            style={{ top: y, right: axisWidth }}
-            className="pointer-events-none absolute left-0 z-20 border-t border-dashed border-[#555c68]/70"
+            style={{ transform: `translateY(${y}px)`, right: axisWidth }}
+            className="pointer-events-none absolute left-0 top-0 z-20 border-t border-dashed border-[#555c68]/70 will-change-transform"
           />
           <div
-            style={{ top: Math.max(12, y - 9.5), width: axisWidth }}
-            className="pointer-events-none absolute right-0 z-20 flex h-[19px] items-center justify-center bg-[#363a45] text-[11px] font-medium tabular-nums text-white"
+            style={{ transform: `translateY(${Math.max(12, y - 9.5)}px)`, width: axisWidth }}
+            className="pointer-events-none absolute right-0 top-0 z-20 flex h-[19px] items-center justify-center bg-[#363a45] text-[11px] font-medium tabular-nums text-white will-change-transform"
           >
             {formatted}
           </div>
@@ -227,17 +219,18 @@ export function PriceAxisQuickAddButton({
       )}
       <div
         ref={wrapRef}
-        style={{ top: Math.max(12, y - 9.5), right: axisWidth + laneShift }}
-        className="absolute z-30"
-        onMouseEnter={() => {
-          setHovered(true);
-          onHoverChange?.(true);
+        style={{
+          transform: `translateY(${Math.max(12, y - 9.5)}px)`,
+          right: axisWidth + laneShift,
+          // Glide sideways into/out of the bell lane instead of jumping 28px.
+          transition: "right 120ms ease-out",
         }}
-        onMouseLeave={() => {
-          setHovered(false);
-          onHoverChange?.(false);
-        }}
-        onMouseMove={(e) => e.stopPropagation()}
+        className="absolute top-0 z-30 will-change-transform"
+        onMouseEnter={() => setHovered(true)}
+        onMouseLeave={() => setHovered(false)}
+        // No onMouseMove stopPropagation: pointermove must keep bubbling to
+        // the chart wrapper so the "+" glides with the pointer while hovered
+        // (swallowing it froze the tag, then it jumped on exit).
         onMouseDown={(e) => e.stopPropagation()}
       >
         <button

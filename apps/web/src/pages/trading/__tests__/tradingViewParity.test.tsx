@@ -102,6 +102,36 @@ describe("TradingView UX parity", () => {
       fireEvent.click(screen.getByText(/Add alert on/i));
       expect(onAddAlert).toHaveBeenCalledWith(2650.25);
     });
+
+    it("positions by fractional transform so the + glides with the pointer", () => {
+      const { rerender } = render(
+        <PriceAxisQuickAddButton
+          y={120.4}
+          price={2650.25}
+          pipDigits={2}
+          symbol="XAUUSD"
+          menuOpen={false}
+          onMenuOpenChange={vi.fn()}
+          onAddAlert={vi.fn()}
+          onDrawHorizontalLine={vi.fn()}
+        />,
+      );
+      const wrap = screen.getByRole("button", { name: /Quick actions/i }).parentElement!;
+      expect(wrap.style.transform).toBe("translateY(110.9px)");
+      rerender(
+        <PriceAxisQuickAddButton
+          y={121.1}
+          price={2650.24}
+          pipDigits={2}
+          symbol="XAUUSD"
+          menuOpen={false}
+          onMenuOpenChange={vi.fn()}
+          onAddAlert={vi.fn()}
+          onDrawHorizontalLine={vi.fn()}
+        />,
+      );
+      expect(wrap.style.transform).toBe("translateY(111.6px)");
+    });
   });
 
   describe("ChartStatusLine right-click context menus", () => {
