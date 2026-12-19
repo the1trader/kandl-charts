@@ -1,20 +1,21 @@
 import { describe, expect, it } from "vitest";
 import {
   drawKandlMark,
+  drawSnapshotAxisBadge,
   normalizeSnapshotUsername,
   resolveSnapshotUsername,
   SNAPSHOT_ADDED_HEIGHT,
-  SNAPSHOT_CHIP_TEXT_PX,
   SNAPSHOT_PILL_INSET,
+  SNAPSHOT_PILL_PAD_X,
+  SNAPSHOT_PILL_PAD_Y,
   SNAPSHOT_PILL_RADIUS,
   SNAPSHOT_PILL_TEXT_PX,
   SNAPSHOT_OVERLAY_BOTTOM_OFFSET,
   SNAPSHOT_OVERLAY_MARK_SIZE,
   SNAPSHOT_OVERLAY_WORDMARK_PX,
-  snapshotBarCloseCountdown,
+  snapshotAxisBadgeLayout,
   snapshotCreatorLine,
   snapshotOverlayLayout,
-  snapshotCountdownChipLayout,
   snapshotPillLayout,
   snapshotPillText,
   snapshotScale,
@@ -80,24 +81,6 @@ describe("snapshotCreatorLine", () => {
   });
 });
 
-describe("snapshotBarCloseCountdown", () => {
-  // 2026-12-18T19:07:27Z — inside the 19:00-19:15 UTC 15m bar.
-  const captured = Date.UTC(2026, 11, 18, 19, 7, 27);
-
-  it("counts down to the intraday bar close", () => {
-    expect(snapshotBarCloseCountdown("15m", captured, "utc")).toBe("7:33");
-    expect(snapshotBarCloseCountdown("1h", captured, "utc")).toBe("52:33");
-    expect(snapshotBarCloseCountdown("5m", captured, "utc")).toBe("2:33");
-  });
-
-  it("omits the countdown on D/W/M and invalid timeframes", () => {
-    expect(snapshotBarCloseCountdown("1d", captured)).toBeNull();
-    expect(snapshotBarCloseCountdown("1w", captured)).toBeNull();
-    expect(snapshotBarCloseCountdown("1M", captured)).toBeNull();
-    expect(snapshotBarCloseCountdown("bogus", captured)).toBeNull();
-  });
-});
-
 describe("snapshotTimestampLabel", () => {
   // 2026-12-18T19:43:05Z = 02:43 ICT next day in Bangkok.
   const captured = Date.UTC(2026, 11, 18, 19, 43, 5);
@@ -130,8 +113,11 @@ describe("snapshot glass-pill branding geometry", () => {
     // Regression: 36px header still too big (Thomas, 2026-12-19).
     // Glass pill floats on canvas; nothing is appended.
     expect(SNAPSHOT_ADDED_HEIGHT).toBe(0);
-    expect(SNAPSHOT_PILL_TEXT_PX).toBe(12.5);
-    expect(SNAPSHOT_PILL_RADIUS).toBe(11);
+    // v4 fine-tune: smaller than v3 (12.5px text, 12x7 pad, r11).
+    expect(SNAPSHOT_PILL_TEXT_PX).toBe(11);
+    expect(SNAPSHOT_PILL_PAD_X).toBe(9);
+    expect(SNAPSHOT_PILL_PAD_Y).toBe(5);
+    expect(SNAPSHOT_PILL_RADIUS).toBe(8);
     expect(SNAPSHOT_OVERLAY_MARK_SIZE).toBe(20);
     expect(SNAPSHOT_OVERLAY_WORDMARK_PX).toBe(14);
   });
@@ -141,34 +127,39 @@ describe("snapshot glass-pill branding geometry", () => {
     const text = snapshotPillText({
       symbol: "XAUUSD",
       timeframe: "15m",
-      priceText: "3655.96",
       username: "ThomasK",
       capturedAtMs: captured,
       timezone: "Asia/Bangkok",
     });
-    expect(text.primary).toBe("XAUUSD · 15m · 3655.96");
+    // No price in the pill (axis carries it), no KANDL word.
+    expect(text.primary).toBe("XAUUSD 15m");
     expect(text.primary).not.toContain("KANDL");
-    expect(text.secondary).toBe("@ThomasK · kandl.one · 19 Dec 02:43 ICT");
+    expect(`${text.primary} ${text.secondary}`).toBe(
+      "XAUUSD 15m · @ThomasK · kandl.one · 19 Dec 02:43 ICT",
+    );
     const anon = snapshotPillText({
       symbol: "XAUUSD",
       timeframe: "15m",
       capturedAtMs: captured,
       timezone: "Asia/Bangkok",
     });
-    expect(anon.secondary).toBe("kandl.one · 19 Dec 02:43 ICT");
+    expect(anon.secondary).toBe("· kandl.one · 19 Dec 02:43 ICT");
   });
 
   it("pill floats inset top-left and clamps to canvas width", () => {
     const pill = snapshotPillLayout({ outWidth: 1200, scale: 1, textWidth: 420 });
     expect(pill.x).toBe(SNAPSHOT_PILL_INSET);
     expect(pill.y).toBe(SNAPSHOT_PILL_INSET);
-    expect(pill.width).toBe(444);
-    expect(pill.height).toBe(26.5);
+    expect(pill.width).toBe(438);
+    expect(pill.height).toBe(21);
+    // Smaller than v3 in both dimensions for the same text.
+    expect(pill.height).toBeLessThan(26.5);
+    expect(pill.width).toBeLessThan(444);
     const narrow = snapshotPillLayout({ outWidth: 300, scale: 1, textWidth: 420 });
     expect(narrow.x + narrow.width).toBeLessThanOrEqual(300 - SNAPSHOT_PILL_INSET);
     const retina = snapshotPillLayout({ outWidth: 2400, scale: 2, textWidth: 840 });
     expect(retina.x).toBe(SNAPSHOT_PILL_INSET * 2);
-    expect(retina.height).toBe(53);
+    expect(retina.height).toBe(42);
   });
 
   it("places the mark on-canvas bottom-left, above the time axis", () => {
@@ -191,46 +182,89 @@ describe("snapshot glass-pill branding geometry", () => {
   });
 });
 
-describe("snapshotCountdownChipLayout", () => {
-  const base = {
-    outWidth: 1200,
-    outHeight: 800,
-    countdownWidth: 30,
+describe("snapshot axis badge (photo = chart as rendered)", () => {
+  const badge = {
+    y: 400,
+    priceText: "3655.96",
+    countdownText: "7:33",
+    color: "#089981",
+    scaleWidth: 68,
     side: "right" as const,
-    scale: 1,
   };
 
-  it("is a compact countdown-only chip flush right on the price line", () => {
-    const chip = snapshotCountdownChipLayout({ ...base, priceY: 400 });
-    expect(chip.width).toBe(46);
-    expect(chip.height).toBe(20);
-    // Roughly half the old 68x30 two-line tag area; no dot, no price.
-    expect(chip.width * chip.height).toBeLessThan((68 * 30) / 2);
-    expect(SNAPSHOT_CHIP_TEXT_PX).toBe(11);
-    expect(chip.x + chip.width).toBe(1200);
-    expect(chip.y + chip.height / 2).toBe(400);
-  });
-
-  it("clamps inside the canvas at both extremes", () => {
-    const top = snapshotCountdownChipLayout({ ...base, priceY: 2 });
-    expect(top.y).toBe(8);
-    const bottom = snapshotCountdownChipLayout({ ...base, priceY: 900 });
-    expect(bottom.y + bottom.height).toBe(
-      800 - SNAPSHOT_OVERLAY_BOTTOM_OFFSET,
-    );
-  });
-
-  it("left scale flushes left; retina scales", () => {
-    const chip = snapshotCountdownChipLayout({
-      ...base,
-      priceY: 400,
-      countdownWidth: 60,
-      side: "left",
-      scale: 2,
+  it("replicates the on-chart stacked badge geometry as-is", () => {
+    const layout = snapshotAxisBadgeLayout(badge, 1200);
+    // PriceAxisCountdownBadge: width = scale width, top max(4, y-10), h30.
+    expect(layout).toEqual({
+      x: 1200 - 68,
+      y: 390,
+      width: 68,
+      height: 30,
+      hasPrice: true,
     });
-    expect(chip.x).toBe(0);
-    expect(chip.height).toBe(40);
-    expect(chip.width).toBe(92);
+  });
+
+  it("countdown-only when price label hidden in settings", () => {
+    const layout = snapshotAxisBadgeLayout(
+      { ...badge, priceText: undefined },
+      1200,
+    );
+    // On-chart fallback: top max(12, y+9), h16.
+    expect(layout).toEqual({
+      x: 1200 - 68,
+      y: 409,
+      width: 68,
+      height: 16,
+      hasPrice: false,
+    });
+  });
+
+  it("absent when hidden by user settings — no invented chip/tag", () => {
+    expect(snapshotAxisBadgeLayout(null, 1200)).toBeNull();
+    expect(snapshotAxisBadgeLayout(undefined, 1200)).toBeNull();
+    expect(
+      snapshotAxisBadgeLayout({ ...badge, countdownText: "" }, 1200),
+    ).toBeNull();
+    expect(
+      snapshotAxisBadgeLayout({ ...badge, y: Number.NaN }, 1200),
+    ).toBeNull();
+  });
+
+  it("left scale flushes left; narrow scale falls back to min width", () => {
+    const left = snapshotAxisBadgeLayout(
+      { ...badge, side: "left" as const, scaleWidth: 30 },
+      1200,
+    );
+    expect(left?.x).toBe(0);
+    expect(left?.width).toBe(58);
+  });
+
+  it("draws price over countdown; draws nothing when hidden", () => {
+    const texts: string[] = [];
+    const ctx = {
+      save() {},
+      restore() {},
+      beginPath() {},
+      roundRect() {},
+      rect() {},
+      fill() {},
+      fillText(text: string) {
+        texts.push(text);
+      },
+      fillStyle: "",
+      font: "",
+      globalAlpha: 1,
+      textAlign: "",
+      textBaseline: "",
+    } as unknown as CanvasRenderingContext2D;
+    drawSnapshotAxisBadge(ctx, badge, 1200, 1);
+    expect(texts).toEqual(["3655.96", "7:33"]);
+    texts.length = 0;
+    drawSnapshotAxisBadge(ctx, { ...badge, priceText: undefined }, 1200, 1);
+    expect(texts).toEqual(["7:33"]);
+    texts.length = 0;
+    drawSnapshotAxisBadge(ctx, null, 1200, 1);
+    expect(texts).toEqual([]);
   });
 });
 
