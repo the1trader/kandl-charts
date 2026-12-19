@@ -38,6 +38,7 @@ import {
   copyChartSnapshotToClipboard,
   downloadChartSnapshot,
   resolveSnapshotUsername,
+  snapshotPixelRatio,
 } from "../../lib/chartSnapshot.ts";
 import { applyPaneMargins } from "../../lib/custom-indicators/pane-layout.ts";
 import { BandsIndicator } from "../../lib/chart-plugins/bands-indicator/bands-indicator.ts";
@@ -2529,46 +2530,46 @@ export function ChartPanel({
   // Global toolbar / hotkey command bridge (snapshot, settings, reset view, object tree)
   useEffect(() => {
     if (!isActivePane) return;
-    const captureMeta = () => {
-      // Price-tag anchor: last price's Y on the canvas (CSS px) + scale
-      // width, measured at capture so the tag sits on the price line
-      // even when the on-chart countdown badge is pref-hidden.
-      const anchorPrice = countdownAnchorPrice ?? tick?.bid ?? null;
-      let priceY: number | undefined;
-      let priceScaleWidth: number | undefined;
-      const series = candleSeriesRef.current;
-      const chart = chartRef.current;
-      if (series && anchorPrice != null && Number.isFinite(anchorPrice)) {
-        const coord = series.priceToCoordinate(anchorPrice);
-        if (typeof coord === "number" && Number.isFinite(coord)) priceY = coord;
-      }
-      if (chart) {
-        try {
-          const measured = chart.priceScale(activeScaleSide).width();
-          if (Number.isFinite(measured) && measured >= 44) {
-            priceScaleWidth = Math.round(measured);
-          }
-        } catch {
-          /* scale width is cosmetic; tag falls back to default width */
-        }
-      }
+    const captureMeta = (canvas: HTMLCanvasElement) => {
+      // Photo = chart as rendered, no restructuring (Thomas 2026-12-19):
+      // price/countdown honour user settings. takeScreenshot captures
+      // the axes + native last-price label, but NOT the HTML unified
+      // price+countdown badge — which also suppresses the native label
+      // while shown. So pass the badge through only when it is actually
+      // rendered, replicated as-is; hidden by settings = absent.
+      const axisBadge =
+        useUnifiedPriceCountdown && lastPriceY != null
+          ? {
+              y: lastPriceY,
+              priceText:
+                chartPrefs.showSymbolLastPriceLabel &&
+                countdownAnchorPrice != null
+                  ? countdownAnchorPrice.toFixed(effectiveDigits)
+                  : undefined,
+              countdownText,
+              color:
+                legend && legend.c < legend.o ? colors.down : colors.up,
+              scaleWidth: lastPriceMetric.scaleWidth,
+              side: activeScaleSide,
+            }
+          : null;
       return {
         symbol: selectedSymbol,
         timeframe,
-        priceText:
-          anchorPrice != null ? anchorPrice.toFixed(effectiveDigits) : undefined,
         isDark,
         // "@username" creator line when signed in; undefined = kandl.one only.
         username: resolveSnapshotUsername(getAuthState().user),
         capturedAtMs: Date.now(),
-        isLive: marketStatus === "live",
-        sessionAlignment,
         // Capture stamp in the chart's timezone, not UTC.
         timezone: chartPrefs.timezone,
-        priceY,
-        priceScaleWidth,
-        scaleSide: activeScaleSide,
-        pixelRatio: window.devicePixelRatio,
+        axisBadge,
+        // Derive scale from the captured canvas vs chart CSS width so
+        // overlays (badge/pill/logo) can never double-scale on retina.
+        pixelRatio: snapshotPixelRatio(
+          canvas.width,
+          chartRef.current?.chartElement().clientWidth ?? 0,
+          window.devicePixelRatio,
+        ),
       };
     };
     const onSnapshotCopy = () => {
@@ -2576,7 +2577,7 @@ export function ChartPanel({
       if (!chart) return;
       try {
         const canvas = chart.takeScreenshot();
-        void copyChartSnapshotToClipboard(canvas, captureMeta())
+        void copyChartSnapshotToClipboard(canvas, captureMeta(canvas))
           .then((outcome) => {
             if (outcome === "copied") {
               toast.success("Snapshot copied", "Chart PNG copied to your clipboard");
@@ -2594,7 +2595,7 @@ export function ChartPanel({
       if (!chart) return;
       try {
         const canvas = chart.takeScreenshot();
-        void downloadChartSnapshot(canvas, captureMeta())
+        void downloadChartSnapshot(canvas, captureMeta(canvas))
           .then(() => toast.success("Snapshot downloaded", `${selectedSymbol} ${intervalLabel(timeframe)} PNG`))
           .catch(() => toast.error("Download failed", "Could not export PNG"));
       } catch {
@@ -2617,7 +2618,7 @@ export function ChartPanel({
       window.removeEventListener("kandl:reset-view", onReset);
       window.removeEventListener("kandl:open-object-tree", onOpenObjTree);
     };
-  }, [isActivePane, selectedSymbol, timeframe, tick, countdownAnchorPrice, effectiveDigits, isDark, marketStatus, sessionAlignment, chartPrefs.timezone, activeScaleSide, handleResetView, openChartSettings]);
+  }, [isActivePane, selectedSymbol, timeframe, useUnifiedPriceCountdown, lastPriceY, chartPrefs.showSymbolLastPriceLabel, countdownAnchorPrice, effectiveDigits, countdownText, legend, colors, isDark, chartPrefs.timezone, lastPriceMetric.scaleWidth, activeScaleSide, handleResetView, openChartSettings]);
 
   // ── Replay trade event markers ─────────────────────────────
   useEffect(() => {

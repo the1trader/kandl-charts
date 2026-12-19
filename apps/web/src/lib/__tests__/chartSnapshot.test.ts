@@ -1,17 +1,30 @@
 import { describe, expect, it } from "vitest";
 import {
+  AXIS_BADGE_COUNTDOWN_HEIGHT,
+  AXIS_BADGE_COUNTDOWN_PX,
+  AXIS_BADGE_MIN_WIDTH,
+  AXIS_BADGE_PRICE_PX,
+  AXIS_BADGE_RADIUS,
+  AXIS_BADGE_STACKED_HEIGHT,
   drawKandlMark,
+  drawSnapshotAxisBadge,
   normalizeSnapshotUsername,
   resolveSnapshotUsername,
-  SNAPSHOT_HEADER_HEIGHT,
-  SNAPSHOT_HEADER_TITLE_PX,
+  SNAPSHOT_ADDED_HEIGHT,
+  SNAPSHOT_PILL_INSET,
+  SNAPSHOT_PILL_PAD_X,
+  SNAPSHOT_PILL_PAD_Y,
+  SNAPSHOT_PILL_RADIUS,
+  SNAPSHOT_PILL_TEXT_PX,
   SNAPSHOT_OVERLAY_BOTTOM_OFFSET,
   SNAPSHOT_OVERLAY_MARK_SIZE,
   SNAPSHOT_OVERLAY_WORDMARK_PX,
-  snapshotBarCloseCountdown,
+  snapshotAxisBadgeLayout,
   snapshotCreatorLine,
   snapshotOverlayLayout,
-  snapshotPriceTagLayout,
+  snapshotPillLayout,
+  snapshotPillText,
+  snapshotPixelRatio,
   snapshotScale,
   snapshotTimestampLabel,
   snapshotUsernameLabel,
@@ -65,31 +78,13 @@ describe("normalizeSnapshotUsername / snapshotUsernameLabel", () => {
 
 describe("snapshotCreatorLine", () => {
   it("credits the user and kandl.one", () => {
-    expect(snapshotCreatorLine("ThomasK")).toBe("@ThomasK · created with kandl.one");
-    expect(snapshotCreatorLine("@ThomasK")).toBe("@ThomasK · created with kandl.one");
+    expect(snapshotCreatorLine("ThomasK")).toBe("@ThomasK · kandl.one");
+    expect(snapshotCreatorLine("@ThomasK")).toBe("@ThomasK · kandl.one");
   });
 
   it("falls back to kandl.one only when signed out", () => {
-    expect(snapshotCreatorLine(undefined)).toBe("created with kandl.one");
-    expect(snapshotCreatorLine(null)).toBe("created with kandl.one");
-  });
-});
-
-describe("snapshotBarCloseCountdown", () => {
-  // 2026-12-18T19:07:27Z — inside the 19:00-19:15 UTC 15m bar.
-  const captured = Date.UTC(2026, 11, 18, 19, 7, 27);
-
-  it("counts down to the intraday bar close", () => {
-    expect(snapshotBarCloseCountdown("15m", captured, "utc")).toBe("7:33");
-    expect(snapshotBarCloseCountdown("1h", captured, "utc")).toBe("52:33");
-    expect(snapshotBarCloseCountdown("5m", captured, "utc")).toBe("2:33");
-  });
-
-  it("omits the countdown on D/W/M and invalid timeframes", () => {
-    expect(snapshotBarCloseCountdown("1d", captured)).toBeNull();
-    expect(snapshotBarCloseCountdown("1w", captured)).toBeNull();
-    expect(snapshotBarCloseCountdown("1M", captured)).toBeNull();
-    expect(snapshotBarCloseCountdown("bogus", captured)).toBeNull();
+    expect(snapshotCreatorLine(undefined)).toBe("kandl.one");
+    expect(snapshotCreatorLine(null)).toBe("kandl.one");
   });
 });
 
@@ -120,21 +115,64 @@ describe("snapshotTimestampLabel", () => {
   });
 });
 
-describe("snapshot slim branding geometry", () => {
-  it("adds only the slim header height — no footer strip", () => {
-    // Regression: 64px header + 46px footer was overkill and stole
-    // chart space (Thomas, 2026-12-19). One 36px text header total.
-    expect(SNAPSHOT_HEADER_HEIGHT).toBe(36);
-    expect(SNAPSHOT_HEADER_TITLE_PX).toBeGreaterThanOrEqual(13);
+describe("snapshot glass-pill branding geometry", () => {
+  it("adds zero height — image is exactly the chart canvas", () => {
+    // Regression: 36px header still too big (Thomas, 2026-12-19).
+    // Glass pill floats on canvas; nothing is appended.
+    expect(SNAPSHOT_ADDED_HEIGHT).toBe(0);
+    // v4 fine-tune: smaller than v3 (12.5px text, 12x7 pad, r11).
+    expect(SNAPSHOT_PILL_TEXT_PX).toBe(11);
+    expect(SNAPSHOT_PILL_PAD_X).toBe(9);
+    expect(SNAPSHOT_PILL_PAD_Y).toBe(5);
+    expect(SNAPSHOT_PILL_RADIUS).toBe(8);
     expect(SNAPSHOT_OVERLAY_MARK_SIZE).toBe(20);
     expect(SNAPSHOT_OVERLAY_WORDMARK_PX).toBe(14);
+  });
+
+  it("pill text has no KANDL word and carries creator + chart time", () => {
+    const captured = Date.UTC(2026, 11, 18, 19, 43, 5); // 02:43 ICT
+    const text = snapshotPillText({
+      symbol: "XAUUSD",
+      timeframe: "15m",
+      username: "ThomasK",
+      capturedAtMs: captured,
+      timezone: "Asia/Bangkok",
+    });
+    // No price in the pill (axis carries it), no KANDL word.
+    expect(text.primary).toBe("XAUUSD 15m");
+    expect(text.primary).not.toContain("KANDL");
+    expect(`${text.primary} ${text.secondary}`).toBe(
+      "XAUUSD 15m · @ThomasK · kandl.one · 19 Dec 02:43 ICT",
+    );
+    const anon = snapshotPillText({
+      symbol: "XAUUSD",
+      timeframe: "15m",
+      capturedAtMs: captured,
+      timezone: "Asia/Bangkok",
+    });
+    expect(anon.secondary).toBe("· kandl.one · 19 Dec 02:43 ICT");
+  });
+
+  it("pill floats inset top-left and clamps to canvas width", () => {
+    const pill = snapshotPillLayout({ outWidth: 1200, scale: 1, textWidth: 420 });
+    expect(pill.x).toBe(SNAPSHOT_PILL_INSET);
+    expect(pill.y).toBe(SNAPSHOT_PILL_INSET);
+    expect(pill.width).toBe(438);
+    expect(pill.height).toBe(21);
+    // Smaller than v3 in both dimensions for the same text.
+    expect(pill.height).toBeLessThan(26.5);
+    expect(pill.width).toBeLessThan(444);
+    const narrow = snapshotPillLayout({ outWidth: 300, scale: 1, textWidth: 420 });
+    expect(narrow.x + narrow.width).toBeLessThanOrEqual(300 - SNAPSHOT_PILL_INSET);
+    const retina = snapshotPillLayout({ outWidth: 2400, scale: 2, textWidth: 840 });
+    expect(retina.x).toBe(SNAPSHOT_PILL_INSET * 2);
+    expect(retina.height).toBe(42);
   });
 
   it("places the mark on-canvas bottom-left, above the time axis", () => {
     const overlay = snapshotOverlayLayout(900, 1, 44);
     expect(overlay.x).toBe(12);
     expect(overlay.markSize).toBe(SNAPSHOT_OVERLAY_MARK_SIZE);
-    // Pill bottom clears the axis labels by the bottom offset.
     expect(overlay.y + overlay.height).toBe(
       900 - SNAPSHOT_OVERLAY_BOTTOM_OFFSET,
     );
@@ -151,46 +189,89 @@ describe("snapshot slim branding geometry", () => {
   });
 });
 
-describe("snapshotPriceTagLayout", () => {
-  const base = {
-    outWidth: 1200,
-    outHeight: 800,
-    headerHeight: SNAPSHOT_HEADER_HEIGHT,
-    scaleWidthCss: 68,
+describe("snapshot axis badge (photo = chart as rendered)", () => {
+  const badge = {
+    y: 400,
+    priceText: "3655.96",
+    countdownText: "7:33",
+    color: "#089981",
+    scaleWidth: 68,
     side: "right" as const,
-    hasCountdown: true,
-    scale: 1,
   };
 
-  it("sits flush right, centred on the price line", () => {
-    const tag = snapshotPriceTagLayout({ ...base, priceY: 400 });
-    expect(tag.width).toBe(68);
-    expect(tag.height).toBe(30);
-    expect(tag.x + tag.width).toBe(1200);
-    expect(tag.y + tag.height / 2).toBe(400);
-  });
-
-  it("clamps inside the chart area at both extremes", () => {
-    const top = snapshotPriceTagLayout({ ...base, priceY: 10 });
-    expect(top.y).toBe(SNAPSHOT_HEADER_HEIGHT + 4);
-    const bottom = snapshotPriceTagLayout({ ...base, priceY: 900 });
-    expect(bottom.y + bottom.height).toBe(
-      800 - SNAPSHOT_OVERLAY_BOTTOM_OFFSET,
-    );
-  });
-
-  it("price-only tag is shorter; left scale flushes left; retina scales", () => {
-    const tag = snapshotPriceTagLayout({
-      ...base,
-      priceY: 400,
-      hasCountdown: false,
-      side: "left",
-      scale: 2,
-      headerHeight: SNAPSHOT_HEADER_HEIGHT * 2,
+  it("replicates the on-chart stacked badge geometry as-is", () => {
+    const layout = snapshotAxisBadgeLayout(badge, 1200);
+    // PriceAxisCountdownBadge: width = scale width, top max(4, y-10), h30.
+    expect(layout).toEqual({
+      x: 1200 - 68,
+      y: 390,
+      width: 68,
+      height: 30,
+      hasPrice: true,
     });
-    expect(tag.x).toBe(0);
-    expect(tag.height).toBe(36);
-    expect(tag.width).toBe(136);
+  });
+
+  it("countdown-only when price label hidden in settings", () => {
+    const layout = snapshotAxisBadgeLayout(
+      { ...badge, priceText: undefined },
+      1200,
+    );
+    // On-chart fallback: top max(12, y+9), h16.
+    expect(layout).toEqual({
+      x: 1200 - 68,
+      y: 409,
+      width: 68,
+      height: 16,
+      hasPrice: false,
+    });
+  });
+
+  it("absent when hidden by user settings — no invented chip/tag", () => {
+    expect(snapshotAxisBadgeLayout(null, 1200)).toBeNull();
+    expect(snapshotAxisBadgeLayout(undefined, 1200)).toBeNull();
+    expect(
+      snapshotAxisBadgeLayout({ ...badge, countdownText: "" }, 1200),
+    ).toBeNull();
+    expect(
+      snapshotAxisBadgeLayout({ ...badge, y: Number.NaN }, 1200),
+    ).toBeNull();
+  });
+
+  it("left scale flushes left; narrow scale falls back to min width", () => {
+    const left = snapshotAxisBadgeLayout(
+      { ...badge, side: "left" as const, scaleWidth: 30 },
+      1200,
+    );
+    expect(left?.x).toBe(0);
+    expect(left?.width).toBe(58);
+  });
+
+  it("draws price over countdown; draws nothing when hidden", () => {
+    const texts: string[] = [];
+    const ctx = {
+      save() {},
+      restore() {},
+      beginPath() {},
+      roundRect() {},
+      rect() {},
+      fill() {},
+      fillText(text: string) {
+        texts.push(text);
+      },
+      fillStyle: "",
+      font: "",
+      globalAlpha: 1,
+      textAlign: "",
+      textBaseline: "",
+    } as unknown as CanvasRenderingContext2D;
+    drawSnapshotAxisBadge(ctx, badge, 1200, 1);
+    expect(texts).toEqual(["3655.96", "7:33"]);
+    texts.length = 0;
+    drawSnapshotAxisBadge(ctx, { ...badge, priceText: undefined }, 1200, 1);
+    expect(texts).toEqual(["7:33"]);
+    texts.length = 0;
+    drawSnapshotAxisBadge(ctx, null, 1200, 1);
+    expect(texts).toEqual([]);
   });
 });
 
@@ -202,6 +283,25 @@ describe("snapshotScale", () => {
     expect(snapshotScale(0.5)).toBe(1);
     expect(snapshotScale(2)).toBe(2);
     expect(snapshotScale(4)).toBe(3);
+  });
+});
+
+describe("axis badge parity with on-chart PriceAxisCountdownBadge", () => {
+  it("constants match the overlay classes (min-w-58, 30/16px, 11/10px, r2)", () => {
+    expect(AXIS_BADGE_MIN_WIDTH).toBe(58);
+    expect(AXIS_BADGE_STACKED_HEIGHT).toBe(2 + 14 + 12 + 2);
+    expect(AXIS_BADGE_COUNTDOWN_HEIGHT).toBe(1 + 14 + 1);
+    expect(AXIS_BADGE_PRICE_PX).toBe(11);
+    expect(AXIS_BADGE_COUNTDOWN_PX).toBe(10);
+    expect(AXIS_BADGE_RADIUS).toBe(2);
+  });
+
+  it("snapshotPixelRatio derives scale from canvas vs CSS width, never assumes DPR", () => {
+    expect(snapshotPixelRatio(3696, 1848, 2)).toBe(2);
+    // CSS-sized canvas on a retina display must NOT double-scale overlays.
+    expect(snapshotPixelRatio(1848, 1848, 2)).toBe(1);
+    expect(snapshotPixelRatio(0, 1848, 2)).toBe(2);
+    expect(snapshotPixelRatio(1848, 0, undefined)).toBe(1);
   });
 });
 
