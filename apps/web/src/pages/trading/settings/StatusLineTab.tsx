@@ -136,7 +136,7 @@ export function StatusLineTab({ prefs }: { prefs: ChartPreferences }) {
               onChange={(e) => set({ statusBackgroundOpacity: Number(e.target.value) })}
               className="h-1.5 w-28 cursor-pointer accent-[#2962ff] disabled:opacity-40"
             />
-            <span className="w-8 text-right font-mono text-[11px] text-muted-foreground">
+            <span className="w-8 text-right font-mono text-xs text-muted-foreground">
               {prefs.statusBackgroundOpacity}%
             </span>
           </div>

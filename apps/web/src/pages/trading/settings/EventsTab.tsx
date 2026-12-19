@@ -45,7 +45,7 @@ export function EventsTab({
       />
 
       <SectionTitle>Economic Calendar &amp; News</SectionTitle>
-      <p className="text-[11px] leading-relaxed text-muted-foreground mb-2.5">
+      <p className="text-xs leading-relaxed text-muted-foreground mb-2.5">
         Overlay high-impact macro releases (CPI, NFP, FOMC) directly on the timeline.
       </p>
       <button

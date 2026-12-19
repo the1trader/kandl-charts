@@ -14,21 +14,32 @@ import {
   ArrowDown,
   ArrowUp,
   Bell,
+  Bookmark,
   Check,
   ChevronDown,
   ChevronRight,
+  Crown,
+  Diamond,
   Flag,
+  Flame,
   FolderPlus,
+  Globe,
   GripVertical,
+  LineChart,
+  List,
   Loader2,
   MoreHorizontal,
   Pencil,
   Plus,
+  Rocket,
   RotateCcw,
   Search,
   Star,
+  Target,
   Trash2,
   X,
+  Zap,
+  type LucideIcon,
 } from "lucide-react";
 import { kandlSymbolsApi, type HubSymbolSearchItem } from "../../adapter/kandl-hub.ts";
 import { getAdapter, hasAdapter } from "../../adapter/registry.ts";
@@ -40,8 +51,17 @@ import { formatSpreadPips, getPipDigits } from "./utils.ts";
 import { toast } from "../../services/toast.ts";
 import { isHyperliquidMode } from "../../hyperliquid/ui/mode.ts";
 import {
+  createNamedWatchlist,
   DEFAULT_WATCHLIST_COLS,
+  deleteNamedWatchlist,
+  getActiveWatchlist,
   insertWatchlistSection,
+  loadWatchlistLists,
+  MAIN_WATCHLIST_ID,
+  renameNamedWatchlist,
+  saveWatchlistLists,
+  switchActiveWatchlist,
+  WATCHLIST_ICONS,
   loadCustomSymbols,
   loadRemovedSymbols,
   loadWatchlistCols,
@@ -59,8 +79,36 @@ import {
   WATCHLIST_FLAG_COLORS,
   type WatchlistColumnPrefs,
   type WatchlistFlagColor,
+  type WatchlistIconId,
   type WatchlistItem,
+  type WatchlistListsState,
 } from "./watchlistStore.ts";
+
+const WATCHLIST_ICON_COMPONENTS: Record<WatchlistIconId, LucideIcon> = {
+  list: List,
+  star: Star,
+  bolt: Zap,
+  flame: Flame,
+  target: Target,
+  globe: Globe,
+  diamond: Diamond,
+  chart: LineChart,
+  flag: Flag,
+  bookmark: Bookmark,
+  crown: Crown,
+  rocket: Rocket,
+};
+
+export function WatchlistListIcon({
+  icon,
+  className,
+}: {
+  icon: WatchlistIconId;
+  className?: string;
+}) {
+  const Icon = WATCHLIST_ICON_COMPONENTS[icon] ?? List;
+  return <Icon className={className ?? "h-3.5 w-3.5"} />;
+}
 
 // The Hyperliquid watchlist (categories, search, windowing, risk badges) is
 // loaded on demand so it never reaches the default demo bundle.
@@ -149,6 +197,17 @@ function GenericWatchlistPanel({
   const [customSymbols, setCustomSymbols] = useState<string[]>(() => loadCustomSymbols());
   const [removedSymbols, setRemovedSymbols] = useState<string[]>(() => loadRemovedSymbols());
   const [persistedItems, setPersistedItems] = useState<WatchlistItem[]>(() => loadWatchlistItems());
+  const [listsState, setListsState] = useState<WatchlistListsState>(() => loadWatchlistLists());
+  const [showListMenu, setShowListMenu] = useState(false);
+  const [listEditor, setListEditor] = useState<{
+    mode: "create" | "rename";
+    name: string;
+    icon: WatchlistIconId;
+  } | null>(null);
+  const [confirmDeleteList, setConfirmDeleteList] = useState(false);
+  const [confirmReset, setConfirmReset] = useState(false);
+  const listMenuRef = useRef<HTMLDivElement>(null);
+  const activeList = getActiveWatchlist(listsState);
 
   // Cross-device sync applied a new watchlist snapshot: reload live.
   useEffect(() => {
@@ -158,6 +217,7 @@ function GenericWatchlistPanel({
       setCustomSymbols(loadCustomSymbols());
       setRemovedSymbols(loadRemovedSymbols());
       setPersistedItems(loadWatchlistItems());
+      setListsState(loadWatchlistLists());
       setFavorites(new Set(loadWatchlistFavorites()));
     };
     window.addEventListener("kandl-watchlist-changed", onChanged);
@@ -176,6 +236,19 @@ function GenericWatchlistPanel({
     return () => document.removeEventListener("mousedown", onDown);
   }, [showSettingsMenu]);
 
+  useEffect(() => {
+    if (!showListMenu) return;
+    const onDown = (e: MouseEvent) => {
+      if (listMenuRef.current && !listMenuRef.current.contains(e.target as Node)) {
+        setShowListMenu(false);
+        setListEditor(null);
+        setConfirmDeleteList(false);
+      }
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [showListMenu]);
+
   // Close context menu on Escape
   useEffect(() => {
     if (!ctxMenu) return;
@@ -192,7 +265,7 @@ function GenericWatchlistPanel({
     const row = document.querySelector(
       `[data-watchlist-symbol="${CSS.escape(selectedSymbol)}"]`,
     );
-    if (row instanceof HTMLElement) {
+    if (row instanceof HTMLElement && typeof row.scrollIntoView === "function") {
       row.scrollIntoView({ block: "nearest" });
     }
   }, [selectedSymbol]);
@@ -219,13 +292,16 @@ function GenericWatchlistPanel({
 
   const orderedItems = useMemo(
     () =>
-      reconcileWatchlistItems(
-        persistedItems,
-        activeFeedSymbols.map((s) => s.name),
-        customSymbols,
-        removedSet,
-      ),
-    [persistedItems, activeFeedSymbols, customSymbols, removedSet],
+      activeList.seeded
+        ? reconcileWatchlistItems(
+            persistedItems,
+            activeFeedSymbols.map((s) => s.name),
+            customSymbols,
+            removedSet,
+          )
+        : // User lists are explicit-only: never refill with the whole feed.
+          reconcileWatchlistItems(persistedItems, [], [], removedSet),
+    [persistedItems, activeFeedSymbols, customSymbols, removedSet, activeList.seeded],
   );
 
   const watchlistSymbolSet = useMemo(() => {
@@ -241,6 +317,46 @@ function GenericWatchlistPanel({
     setPersistedItems(next);
     saveWatchlistItems(next);
   }, []);
+
+  const handleSwitchList = useCallback((id: string) => {
+    setListsState(switchActiveWatchlist(id));
+    setShowListMenu(false);
+    setListEditor(null);
+    setSelectedCat(null);
+    setFilter("");
+    setSortKey("custom");
+  }, []);
+
+  const handleSaveListEditor = useCallback(() => {
+    if (!listEditor) return;
+    if (listEditor.mode === "create") {
+      const { state, id } = createNamedWatchlist(listsState, listEditor.name, listEditor.icon);
+      saveWatchlistLists(state);
+      setListsState(state);
+      handleSwitchList(id);
+      toast.success("Watchlist", `Created “${listEditor.name.trim() || "New list"}”`);
+    } else {
+      const next = renameNamedWatchlist(
+        listsState,
+        listsState.activeListId,
+        listEditor.name,
+        listEditor.icon,
+      );
+      saveWatchlistLists(next);
+      setListsState(next);
+      setListEditor(null);
+      setShowListMenu(false);
+    }
+  }, [listEditor, listsState, handleSwitchList]);
+
+  const handleDeleteActiveList = useCallback(() => {
+    const next = deleteNamedWatchlist(listsState, listsState.activeListId);
+    saveWatchlistLists(next);
+    setConfirmDeleteList(false);
+    setListsState(switchActiveWatchlist(next.activeListId));
+    setShowListMenu(false);
+    toast.info("Watchlist", "List deleted");
+  }, [listsState]);
 
   const toggleFavorite = useCallback((name: string) => {
     requireAuth("Sign up to save favorites", () => {
@@ -328,7 +444,10 @@ function GenericWatchlistPanel({
           const spec = await kandlSymbolsApi.subscribe(sym);
           useTradingStore.getState().upsertSymbol(spec);
         } catch {
-          /* allow fallback custom symbol entry if broker doesn't carry it */
+          toast.warning(
+            "No live feed",
+            `${sym} added without live prices — the broker may not carry it`,
+          );
         } finally {
           setSubscribingAddSym(null);
         }
@@ -615,8 +734,9 @@ function GenericWatchlistPanel({
           setDropIdx(null);
         }}
         onContextMenu={onRowContextMenu}
+        onClick={() => onSelect(s.name)}
         className={cn(
-          "relative w-full flex items-center justify-between px-2.5 py-2.5 sm:py-1.5 text-xs hover:bg-secondary/80 border-b border-border/30 group transition-colors",
+          "relative w-full flex items-center justify-between px-2.5 py-2.5 sm:py-2 text-[13px] cursor-pointer hover:bg-secondary border-b border-border group transition-colors",
           s.name === selectedSymbol && "bg-secondary",
           isDragging && "opacity-40",
           isDropTarget && "border-t-2 border-t-primary",
@@ -632,7 +752,7 @@ function GenericWatchlistPanel({
 
         <div className="flex items-center gap-1 min-w-0 flex-1">
           {orderedIndex != null && (
-            <GripVertical className="h-3 w-3 shrink-0 text-muted-foreground/20 group-hover:text-muted-foreground/60 cursor-grab" />
+            <GripVertical className="h-3.5 w-3.5 shrink-0 text-muted-foreground group-hover:text-foreground-secondary cursor-grab" />
           )}
           <button
             type="button"
@@ -643,10 +763,10 @@ function GenericWatchlistPanel({
             title={isFav ? "Remove from favorites" : "Add to favorites"}
             className={cn(
               "shrink-0",
-              isFav ? "text-yellow-400" : "text-muted-foreground/25 hover:text-yellow-400/70",
+              isFav ? "text-warning" : "text-muted-foreground hover:text-warning/70",
             )}
           >
-            <Star className="h-3 w-3" fill={isFav ? "currentColor" : "none"} />
+            <Star className="h-3.5 w-3.5" fill={isFav ? "currentColor" : "none"} />
           </button>
           <div
             onClick={() => onSelect(s.name)}
@@ -659,10 +779,10 @@ function GenericWatchlistPanel({
           >
             <div className="font-semibold truncate leading-tight">{s.name}</div>
             {cols.showCategory && (
-              <div className="text-[10px] text-muted-foreground/75 truncate leading-tight flex items-center gap-1.5">
+              <div className="text-[11px] text-muted-foreground truncate leading-tight flex items-center gap-1.5">
                 <span>{s.category || "Market"}</span>
                 {cols.showSpread && spread && (
-                  <span className="font-mono text-[9px] text-muted-foreground/60">
+                  <span className="font-mono text-[10px] text-muted-foreground">
                     {spread}p
                   </span>
                 )}
@@ -677,13 +797,13 @@ function GenericWatchlistPanel({
               <div className="text-right font-mono tabular-nums leading-tight">
                 {cols.showBidAsk ? (
                   <>
-                    <div className="text-buy text-[11px]">{formatNumber(t.bid, decimals)}</div>
-                    <div className="text-sell text-[10px] opacity-85">
+                    <div className="text-buy text-xs font-medium">{formatNumber(t.bid, decimals)}</div>
+                    <div className="text-sell text-[11px]">
                       {formatNumber(t.ask, decimals)}
                     </div>
                   </>
                 ) : (
-                  <div className="text-foreground text-[11px] font-medium">
+                  <div className="text-foreground text-xs font-medium">
                     {formatNumber(t.bid, decimals)}
                   </div>
                 )}
@@ -714,7 +834,7 @@ function GenericWatchlistPanel({
               )}
             </div>
           ) : (
-            <span className="text-muted-foreground font-mono text-[11px]">--</span>
+            <span className="text-muted-foreground font-mono text-xs">--</span>
           )}
 
           <button
@@ -725,7 +845,7 @@ function GenericWatchlistPanel({
             }}
             title={`Remove ${s.name}`}
             aria-label={`Remove ${s.name}`}
-            className="opacity-0 group-hover:opacity-100 p-0.5 rounded text-muted-foreground/60 hover:text-[#f23645] hover:bg-[#f23645]/10 transition-opacity"
+            className="opacity-0 group-hover:opacity-100 p-0.5 rounded text-muted-foreground hover:text-sell hover:bg-sell/10 transition-opacity"
           >
             <X className="h-3 w-3" />
           </button>
@@ -739,13 +859,166 @@ function GenericWatchlistPanel({
       {/* ── TradingView-style Watchlist Header ── */}
       <div className="px-2.5 py-2 border-b border-border bg-secondary/70">
         <div className="flex items-center justify-between gap-1 mb-1.5">
-          <div className="flex items-center gap-1.5 min-w-0">
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-foreground truncate">
-              Watchlist
-            </h3>
-            <span className="text-[10px] font-mono text-muted-foreground/70">
-              ({watchlistSymbolSet.size})
-            </span>
+          <div ref={listMenuRef} className="relative min-w-0">
+            <button
+              type="button"
+              onClick={() => setShowListMenu((v) => !v)}
+              title="Switch watchlist"
+              aria-label="Switch watchlist"
+              aria-haspopup="menu"
+              aria-expanded={showListMenu}
+              className="flex items-center gap-1.5 rounded-md px-1.5 py-1 text-left hover:bg-card transition-colors min-w-0"
+            >
+              <WatchlistListIcon
+                icon={activeList.icon}
+                className="h-4 w-4 shrink-0 text-primary"
+              />
+              <span className="text-[13px] font-semibold text-foreground truncate">
+                {activeList.name}
+              </span>
+              <span className="text-[11px] font-mono text-muted-foreground">
+                ({watchlistSymbolSet.size})
+              </span>
+              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+            </button>
+            {showListMenu && (
+              <div className="absolute left-0 top-full mt-1 z-40 w-64 rounded-lg border border-border-strong bg-card py-1 shadow-2xl text-[13px]">
+                {listEditor ? (
+                  <div className="px-3 py-2">
+                    <div className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                      {listEditor.mode === "create" ? "New watchlist" : "Rename watchlist"}
+                    </div>
+                    <input
+                      autoFocus
+                      value={listEditor.name}
+                      onChange={(e) =>
+                        setListEditor({ ...listEditor, name: e.target.value })
+                      }
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") handleSaveListEditor();
+                        if (e.key === "Escape") setListEditor(null);
+                      }}
+                      placeholder="List name (e.g. London open)"
+                      aria-label="Watchlist name"
+                      className="w-full rounded-md border border-border-strong bg-input px-2.5 py-1.5 text-[13px] text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
+                    />
+                    <div className="mt-2.5 flex flex-wrap gap-1">
+                      {WATCHLIST_ICONS.map((opt) => (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          title={opt.label}
+                          aria-label={`Icon: ${opt.label}`}
+                          onClick={() => setListEditor({ ...listEditor, icon: opt.id })}
+                          className={cn(
+                            "flex h-8 w-8 items-center justify-center rounded-md border transition-colors",
+                            listEditor.icon === opt.id
+                              ? "border-primary bg-primary/15 text-primary"
+                              : "border-border text-foreground-secondary hover:bg-secondary hover:text-foreground",
+                          )}
+                        >
+                          <WatchlistListIcon icon={opt.id} className="h-4 w-4" />
+                        </button>
+                      ))}
+                    </div>
+                    <div className="mt-3 flex items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setListEditor(null)}
+                        className="rounded-md border border-border-strong px-3 py-1.5 text-[13px] font-medium text-foreground hover:bg-secondary"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleSaveListEditor}
+                        className="rounded-md bg-primary px-3 py-1.5 text-[13px] font-semibold text-primary-foreground hover:bg-primary/90"
+                      >
+                        {listEditor.mode === "create" ? "Create" : "Save"}
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <>
+                    {listsState.lists.map((list) => (
+                      <button
+                        key={list.id}
+                        type="button"
+                        onClick={() => handleSwitchList(list.id)}
+                        className={cn(
+                          "flex w-full items-center gap-2.5 px-3 py-2 text-left hover:bg-secondary",
+                          list.id === listsState.activeListId && "bg-secondary",
+                        )}
+                      >
+                        <WatchlistListIcon
+                          icon={list.icon}
+                          className={cn(
+                            "h-4 w-4 shrink-0",
+                            list.id === listsState.activeListId
+                              ? "text-primary"
+                              : "text-foreground-secondary",
+                          )}
+                        />
+                        <span className="flex-1 truncate font-medium text-foreground">
+                          {list.name}
+                        </span>
+                        <span className="text-[11px] font-mono text-muted-foreground">
+                          {list.items.filter((i) => i.type === "symbol").length}
+                        </span>
+                        {list.id === listsState.activeListId && (
+                          <Check className="h-4 w-4 shrink-0 text-primary" />
+                        )}
+                      </button>
+                    ))}
+                    <div className="my-1 border-t border-border" />
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setListEditor({ mode: "create", name: "", icon: "star" })
+                      }
+                      className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-foreground hover:bg-secondary"
+                    >
+                      <Plus className="h-4 w-4 text-primary" />
+                      <span>New watchlist…</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setListEditor({
+                          mode: "rename",
+                          name: activeList.name,
+                          icon: activeList.icon,
+                        })
+                      }
+                      className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-foreground hover:bg-secondary"
+                    >
+                      <Pencil className="h-4 w-4 text-foreground-secondary" />
+                      <span>Rename / change icon…</span>
+                    </button>
+                    {activeList.id !== MAIN_WATCHLIST_ID && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!confirmDeleteList) {
+                            setConfirmDeleteList(true);
+                            return;
+                          }
+                          handleDeleteActiveList();
+                        }}
+                        className="flex w-full items-center gap-2.5 px-3 py-2 text-left text-sell hover:bg-sell/10"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                        <span>
+                          {confirmDeleteList
+                            ? `Tap again to delete “${activeList.name}”`
+                            : `Delete “${activeList.name}”`}
+                        </span>
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
+            )}
           </div>
 
           <div className="flex items-center gap-0.5">
@@ -757,16 +1030,16 @@ function GenericWatchlistPanel({
               }}
               title="Add symbol to watchlist"
               aria-label="Add symbol to watchlist"
-              className="flex h-9 w-9 sm:h-6 sm:w-6 items-center justify-center rounded text-muted-foreground hover:bg-card hover:text-foreground transition-colors"
+              className="flex h-9 w-9 sm:h-7 sm:w-7 items-center justify-center rounded text-foreground-secondary hover:bg-card hover:text-foreground transition-colors"
             >
-              <Plus className="h-3.5 w-3.5" />
+              <Plus className="h-4 w-4" />
             </button>
             <button
               type="button"
               onClick={() => handleAddSectionAt(0, "SECTION")}
               title="Add section divider"
               aria-label="Add section divider"
-              className="flex h-9 w-9 sm:h-6 sm:w-6 items-center justify-center rounded text-muted-foreground hover:bg-card hover:text-foreground transition-colors"
+              className="flex h-9 w-9 sm:h-7 sm:w-7 items-center justify-center rounded text-foreground-secondary hover:bg-card hover:text-foreground transition-colors"
             >
               <FolderPlus className="h-3.5 w-3.5" />
             </button>
@@ -776,19 +1049,19 @@ function GenericWatchlistPanel({
                 onClick={() => setShowSettingsMenu((v) => !v)}
                 title="Watchlist settings"
                 aria-label="Watchlist settings"
-                className="flex h-9 w-9 sm:h-6 sm:w-6 items-center justify-center rounded text-muted-foreground hover:bg-card hover:text-foreground transition-colors"
+                className="flex h-9 w-9 sm:h-7 sm:w-7 items-center justify-center rounded text-foreground-secondary hover:bg-card hover:text-foreground transition-colors"
               >
                 <MoreHorizontal className="h-3.5 w-3.5" />
               </button>
               {showSettingsMenu && (
-                <div className="absolute right-0 top-full mt-1 z-40 w-48 rounded-lg border border-border bg-card py-1 shadow-2xl text-xs">
-                  <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/70">
+                <div className="absolute right-0 top-full mt-1 z-40 w-52 rounded-lg border border-border-strong bg-card py-1 shadow-2xl text-[13px]">
+                  <div className="px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
                     Customize Columns
                   </div>
                   <button
                     type="button"
                     onClick={() => updateCols({ showBidAsk: !cols.showBidAsk })}
-                    className="flex w-full items-center justify-between px-3 py-1.5 hover:bg-secondary"
+                    className="flex w-full items-center justify-between px-3 py-2 hover:bg-secondary"
                   >
                     <span>Show Bid / Ask</span>
                     {cols.showBidAsk && <Check className="h-3.5 w-3.5 text-primary" />}
@@ -796,7 +1069,7 @@ function GenericWatchlistPanel({
                   <button
                     type="button"
                     onClick={() => updateCols({ showSpread: !cols.showSpread })}
-                    className="flex w-full items-center justify-between px-3 py-1.5 hover:bg-secondary"
+                    className="flex w-full items-center justify-between px-3 py-2 hover:bg-secondary"
                   >
                     <span>Show Spread (pips)</span>
                     {cols.showSpread && <Check className="h-3.5 w-3.5 text-primary" />}
@@ -804,7 +1077,7 @@ function GenericWatchlistPanel({
                   <button
                     type="button"
                     onClick={() => updateCols({ showCategory: !cols.showCategory })}
-                    className="flex w-full items-center justify-between px-3 py-1.5 hover:bg-secondary"
+                    className="flex w-full items-center justify-between px-3 py-2 hover:bg-secondary"
                   >
                     <span>Show Category</span>
                     {cols.showCategory && <Check className="h-3.5 w-3.5 text-primary" />}
@@ -816,7 +1089,7 @@ function GenericWatchlistPanel({
                       handleAddSectionAt(orderedItems.length, "SECTION");
                       setShowSettingsMenu(false);
                     }}
-                    className="flex w-full items-center gap-2 px-3 py-1.5 hover:bg-secondary"
+                    className="flex w-full items-center gap-2 px-3 py-2 hover:bg-secondary"
                   >
                     <FolderPlus className="h-3.5 w-3.5 text-muted-foreground" />
                     <span>Add section at bottom</span>
@@ -829,7 +1102,7 @@ function GenericWatchlistPanel({
                         saveWatchlistFlags({});
                         setShowSettingsMenu(false);
                       }}
-                      className="flex w-full items-center gap-2 px-3 py-1.5 hover:bg-secondary"
+                      className="flex w-full items-center gap-2 px-3 py-2 hover:bg-secondary"
                     >
                       <Flag className="h-3.5 w-3.5 text-muted-foreground" />
                       <span>Clear all flags</span>
@@ -838,14 +1111,19 @@ function GenericWatchlistPanel({
                   <button
                     type="button"
                     onClick={() => {
+                      if (!confirmReset) {
+                        setConfirmReset(true);
+                        return;
+                      }
+                      setConfirmReset(false);
                       updateCols(DEFAULT_WATCHLIST_COLS);
                       handleResetWatchlist();
                       setShowSettingsMenu(false);
                     }}
-                    className="flex w-full items-center gap-2 px-3 py-1.5 text-muted-foreground hover:bg-secondary hover:text-foreground"
+                    className="flex w-full items-center gap-2 px-3 py-2 text-foreground-secondary hover:bg-secondary hover:text-foreground"
                   >
                     <RotateCcw className="h-3.5 w-3.5" />
-                    <span>Reset default list</span>
+                    <span>{confirmReset ? "Tap again to confirm reset" : "Reset default list"}</span>
                   </button>
                 </div>
               )}
@@ -854,12 +1132,12 @@ function GenericWatchlistPanel({
         </div>
 
         <div className="relative">
-          <Search className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 h-3 w-3 text-muted-foreground/60" />
+          <Search className="pointer-events-none absolute left-2 top-1/2 -translate-y-1/2 h-3 w-3 text-muted-foreground" />
           <input
-            placeholder="Filter symbols..."
+            placeholder="Filter symbols…"
             value={filter}
             onChange={(e) => setFilter(e.target.value)}
-            className="w-full rounded border border-border/70 bg-background/80 pl-6 pr-6 py-2 sm:py-1 text-xs focus:border-primary focus:outline-none"
+            className="w-full rounded-md border border-border-strong bg-input pl-7 pr-6 py-2 sm:py-1.5 text-[13px] text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
           />
           {filter && (
             <button
@@ -874,12 +1152,12 @@ function GenericWatchlistPanel({
       </div>
 
       {/* ── Filter Tabs (All / ★ / ⚑ / Categories) ── */}
-      <div className="flex gap-1 px-2 py-1 border-b border-border overflow-x-auto text-[10px]">
+      <div className="flex gap-1 px-2 py-1.5 border-b border-border overflow-x-auto text-[11px] font-medium">
         <button
           type="button"
           onClick={() => setSelectedCat(null)}
           className={cn(
-            "px-2 py-0.5 rounded whitespace-nowrap transition-colors",
+            "px-2.5 py-1 rounded-md whitespace-nowrap text-foreground-secondary transition-colors",
             !selectedCat ? "bg-primary text-primary-foreground" : "hover:bg-secondary",
           )}
         >
@@ -889,28 +1167,28 @@ function GenericWatchlistPanel({
           type="button"
           onClick={() => setSelectedCat("★")}
           className={cn(
-            "px-2 py-0.5 rounded whitespace-nowrap flex items-center gap-0.5 transition-colors",
+            "px-2.5 py-1 rounded-md whitespace-nowrap flex items-center gap-1 transition-colors",
             selectedCat === "★"
               ? "bg-primary text-primary-foreground"
-              : "hover:bg-secondary text-yellow-400",
+              : "hover:bg-secondary text-warning",
           )}
         >
           <Star className="h-2.5 w-2.5" fill="currentColor" />
-          {favorites.size > 0 && <span className="text-[9px]">{favorites.size}</span>}
+          {favorites.size > 0 && <span className="text-[10px]">{favorites.size}</span>}
         </button>
         {flaggedCount > 0 && (
           <button
             type="button"
             onClick={() => setSelectedCat("⚑")}
             className={cn(
-              "px-2 py-0.5 rounded whitespace-nowrap flex items-center gap-0.5 transition-colors",
+              "px-2.5 py-1 rounded-md whitespace-nowrap flex items-center gap-1 transition-colors",
               selectedCat === "⚑"
                 ? "bg-primary text-primary-foreground"
-                : "hover:bg-secondary text-[#f23645]",
+                : "hover:bg-secondary text-sell",
             )}
           >
             <Flag className="h-2.5 w-2.5" fill="currentColor" />
-            <span className="text-[9px]">{flaggedCount}</span>
+            <span className="text-[10px]">{flaggedCount}</span>
           </button>
         )}
         {categories.map((c) => (
@@ -919,7 +1197,7 @@ function GenericWatchlistPanel({
             type="button"
             onClick={() => setSelectedCat(c)}
             className={cn(
-              "px-2 py-0.5 rounded whitespace-nowrap transition-colors",
+              "px-2.5 py-1 rounded-md whitespace-nowrap text-foreground-secondary transition-colors",
               selectedCat === c ? "bg-primary text-primary-foreground" : "hover:bg-secondary",
             )}
           >
@@ -929,7 +1207,7 @@ function GenericWatchlistPanel({
       </div>
 
       {/* ── Sortable Column Header ── */}
-      <div className="flex items-center justify-between px-3 py-1 border-b border-border/70 bg-secondary/30 text-[10px] font-medium text-muted-foreground">
+      <div className="flex items-center justify-between px-3 py-1.5 border-b border-border bg-secondary/50 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
         <button
           type="button"
           onClick={cycleNameSort}
@@ -952,7 +1230,20 @@ function GenericWatchlistPanel({
 
       {/* ── Watchlist Rows (Structured with Sections OR Flat Filtered/Sorted) ── */}
       <div className="flex-1 overflow-y-auto">
-        {isStructuredView ? (
+        {watchlistSymbolSet.size === 0 ? (
+          <div className="px-4 py-8 text-center">
+            <WatchlistListIcon
+              icon={activeList.icon}
+              className="mx-auto h-6 w-6 text-muted-foreground"
+            />
+            <p className="mt-2 text-[13px] font-medium text-foreground">
+              “{activeList.name}” is empty
+            </p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Tap + above to add symbols to this list.
+            </p>
+          </div>
+        ) : isStructuredView ? (
           (() => {
             let currentCollapsed = false;
             return orderedItems.map((item, idx) => {
@@ -1001,7 +1292,7 @@ function GenericWatchlistPanel({
                       });
                     }}
                     className={cn(
-                      "flex items-center gap-1 px-2 py-1 bg-secondary/55 border-y border-border/60 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground group",
+                      "flex items-center gap-1 px-2 py-1.5 bg-secondary border-y border-border text-[11px] font-semibold uppercase tracking-wider text-foreground-secondary group",
                       isDragging && "opacity-40",
                       isDropTarget && "border-t-2 border-t-primary",
                     )}
@@ -1029,7 +1320,7 @@ function GenericWatchlistPanel({
                           if (e.key === "Enter") handleCommitSectionRename(item.id);
                           if (e.key === "Escape") setEditingSectionId(null);
                         }}
-                        className="flex-1 min-w-0 rounded bg-background px-1.5 py-0.5 text-[10px] font-semibold uppercase text-foreground border border-primary focus:outline-none"
+                        className="flex-1 min-w-0 rounded bg-input px-1.5 py-1 text-[11px] font-semibold uppercase text-foreground border border-primary focus:outline-none"
                       />
                     ) : (
                       <span
@@ -1041,7 +1332,7 @@ function GenericWatchlistPanel({
                         title="Double-click to rename section"
                       >
                         {item.title}
-                        <span className="ml-1.5 font-mono text-[9px] text-muted-foreground/60">
+                        <span className="ml-1.5 font-mono text-[10px] text-muted-foreground">
                           {count}
                         </span>
                       </span>
@@ -1064,7 +1355,7 @@ function GenericWatchlistPanel({
                           type="button"
                           onClick={() => handleDeleteSection(item.id)}
                           title="Delete section (keeps symbols)"
-                          className="p-0.5 rounded hover:bg-[#f23645]/10 hover:text-[#f23645]"
+                          className="p-0.5 rounded hover:bg-sell/10 hover:text-sell"
                         >
                           <X className="h-2.5 w-2.5" />
                         </button>
@@ -1085,7 +1376,7 @@ function GenericWatchlistPanel({
         ) : flatFilteredSymbols.length > 0 ? (
           flatFilteredSymbols.map((s) => renderSymbolRow(s, null))
         ) : (
-          <div className="px-3 py-6 text-center text-xs text-muted-foreground">
+          <div className="px-3 py-6 text-center text-[13px] text-muted-foreground">
             No symbols match filter.
           </div>
         )}
@@ -1094,15 +1385,15 @@ function GenericWatchlistPanel({
       {/* ── Add Symbol Modal (TradingView "+" button) ── */}
       {showAddModal && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-[2px] p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
           onClick={() => setShowAddModal(false)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-md rounded-xl border border-border bg-card shadow-2xl overflow-hidden flex flex-col max-h-[75vh]"
+            className="w-full max-w-md rounded-xl border border-border-strong bg-card shadow-2xl overflow-hidden flex flex-col max-h-[75vh]"
           >
             <div className="flex items-center justify-between px-4 py-3 border-b border-border">
-              <h4 className="text-sm font-semibold text-foreground">Add Symbol to Watchlist</h4>
+              <h4 className="text-sm font-semibold text-foreground">Add symbol to {activeList.name}</h4>
               <button
                 type="button"
                 onClick={() => setShowAddModal(false)}
@@ -1127,7 +1418,7 @@ function GenericWatchlistPanel({
                       setAddQuery("");
                     }
                   }}
-                  className="w-full rounded-md border border-border bg-background pl-8 pr-8 py-1.5 text-xs focus:border-primary focus:outline-none"
+                  className="w-full rounded-md border border-border-strong bg-input pl-8 pr-8 py-2 text-[13px] text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
                 />
                 {isSearchingRemote && (
                   <Loader2 className="pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 animate-spin text-muted-foreground" />
@@ -1162,18 +1453,18 @@ function GenericWatchlistPanel({
                       if (inList) handleRemoveSymbolFromWatchlist(s.name);
                       else void handleAddSymbolToWatchlist(s.name);
                     }}
-                    className="flex w-full items-center justify-between px-4 py-2 text-left text-xs hover:bg-secondary/70 transition-colors"
+                    className="flex w-full items-center justify-between px-4 py-2.5 text-left text-[13px] hover:bg-secondary transition-colors"
                   >
                     <div className="min-w-0 pr-2">
                       <div className="flex items-center gap-2">
                         <span className="font-semibold text-foreground">{s.name}</span>
                         {s.category && (
-                          <span className="text-[9px] uppercase tracking-wider px-1.5 py-0.5 rounded bg-secondary text-muted-foreground">
+                          <span className="text-[10px] uppercase tracking-wider px-1.5 py-0.5 rounded bg-secondary text-foreground-secondary">
                             {s.category}
                           </span>
                         )}
                       </div>
-                      <div className="text-[10px] text-muted-foreground truncate">
+                      <div className="text-[11px] text-muted-foreground truncate">
                         {s.displayName || s.category || "Instrument"}
                       </div>
                     </div>
@@ -1197,7 +1488,7 @@ function GenericWatchlistPanel({
                 );
               })}
               {addCatalog.length === 0 && (
-                <div className="px-4 py-6 text-center text-xs text-muted-foreground">
+                <div className="px-4 py-6 text-center text-[13px] text-muted-foreground">
                   No catalog match. Press Enter to add{" "}
                   <span className="font-mono font-semibold text-foreground">
                     {addQuery.trim().toUpperCase()}
@@ -1223,12 +1514,12 @@ function GenericWatchlistPanel({
           />
           <div
             style={{ left: ctxMenu.x, top: ctxMenu.y }}
-            className="fixed z-50 w-52 rounded-lg border border-border bg-card/98 py-1 shadow-2xl backdrop-blur-xl text-xs"
+            className="fixed z-50 w-56 rounded-lg border border-border-strong bg-card py-1 shadow-2xl text-[13px]"
           >
             {ctxMenu.kind === "symbol" ? (
               <>
                 <div className="px-3 py-1 flex items-center justify-between">
-                  <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                  <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
                     Flag {ctxMenu.symbol}
                   </span>
                   {flags[ctxMenu.symbol] && (
@@ -1238,7 +1529,7 @@ function GenericWatchlistPanel({
                         setSymbolFlag(ctxMenu.symbol, null);
                         setCtxMenu(null);
                       }}
-                      className="text-[10px] text-muted-foreground hover:text-foreground"
+                      className="text-[11px] text-foreground-secondary hover:text-foreground"
                     >
                       Clear
                     </button>
@@ -1274,7 +1565,7 @@ function GenericWatchlistPanel({
                     handleAddSectionAt(ctxMenu.index, "SECTION");
                     setCtxMenu(null);
                   }}
-                  className="flex w-full items-center gap-2 px-3 py-1.5 hover:bg-secondary"
+                  className="flex w-full items-center gap-2 px-3 py-2 hover:bg-secondary"
                 >
                   <FolderPlus className="h-3.5 w-3.5 text-muted-foreground" />
                   <span>Add section above</span>
@@ -1285,7 +1576,7 @@ function GenericWatchlistPanel({
                     handleAddSectionAt(ctxMenu.index + 1, "SECTION");
                     setCtxMenu(null);
                   }}
-                  className="flex w-full items-center gap-2 px-3 py-1.5 hover:bg-secondary"
+                  className="flex w-full items-center gap-2 px-3 py-2 hover:bg-secondary"
                 >
                   <FolderPlus className="h-3.5 w-3.5 text-muted-foreground" />
                   <span>Add section below</span>
@@ -1297,9 +1588,9 @@ function GenericWatchlistPanel({
                     toggleFavorite(ctxMenu.symbol);
                     setCtxMenu(null);
                   }}
-                  className="flex w-full items-center gap-2 px-3 py-1.5 hover:bg-secondary"
+                  className="flex w-full items-center gap-2 px-3 py-2 hover:bg-secondary"
                 >
-                  <Star className="h-3.5 w-3.5 text-yellow-400" />
+                  <Star className="h-3.5 w-3.5 text-warning" />
                   <span>
                     {favorites.has(ctxMenu.symbol) ? "Remove favorite" : "Add to favorites"}
                   </span>
@@ -1312,7 +1603,7 @@ function GenericWatchlistPanel({
                       onAddAlert(ctxMenu.symbol);
                       setCtxMenu(null);
                     }}
-                    className="flex w-full items-center gap-2 px-3 py-1.5 hover:bg-secondary"
+                    className="flex w-full items-center gap-2 px-3 py-2 hover:bg-secondary"
                   >
                     <Bell className="h-3.5 w-3.5 text-amber-400" />
                     <span>Add alert on {ctxMenu.symbol}…</span>
@@ -1324,7 +1615,7 @@ function GenericWatchlistPanel({
                     handleMoveItem(ctxMenu.index, 0);
                     setCtxMenu(null);
                   }}
-                  className="flex w-full items-center gap-2 px-3 py-1.5 hover:bg-secondary"
+                  className="flex w-full items-center gap-2 px-3 py-2 hover:bg-secondary"
                 >
                   <ArrowUp className="h-3.5 w-3.5 text-muted-foreground" />
                   <span>Move to top</span>
@@ -1336,7 +1627,7 @@ function GenericWatchlistPanel({
                     handleRemoveSymbolFromWatchlist(ctxMenu.symbol);
                     setCtxMenu(null);
                   }}
-                  className="flex w-full items-center gap-2 px-3 py-1.5 text-[#f23645] hover:bg-[#f23645]/10"
+                  className="flex w-full items-center gap-2 px-3 py-1.5 text-sell hover:bg-sell/10"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                   <span>Remove {ctxMenu.symbol}</span>
@@ -1351,7 +1642,7 @@ function GenericWatchlistPanel({
                     setEditingTitle(ctxMenu.title);
                     setCtxMenu(null);
                   }}
-                  className="flex w-full items-center gap-2 px-3 py-1.5 hover:bg-secondary"
+                  className="flex w-full items-center gap-2 px-3 py-2 hover:bg-secondary"
                 >
                   <Pencil className="h-3.5 w-3.5 text-muted-foreground" />
                   <span>Rename section</span>
@@ -1362,7 +1653,7 @@ function GenericWatchlistPanel({
                     handleAddSectionAt(ctxMenu.index, "SECTION");
                     setCtxMenu(null);
                   }}
-                  className="flex w-full items-center gap-2 px-3 py-1.5 hover:bg-secondary"
+                  className="flex w-full items-center gap-2 px-3 py-2 hover:bg-secondary"
                 >
                   <FolderPlus className="h-3.5 w-3.5 text-muted-foreground" />
                   <span>Add section above</span>
@@ -1373,7 +1664,7 @@ function GenericWatchlistPanel({
                     handleAddSectionAt(ctxMenu.index + 1, "SECTION");
                     setCtxMenu(null);
                   }}
-                  className="flex w-full items-center gap-2 px-3 py-1.5 hover:bg-secondary"
+                  className="flex w-full items-center gap-2 px-3 py-2 hover:bg-secondary"
                 >
                   <FolderPlus className="h-3.5 w-3.5 text-muted-foreground" />
                   <span>Add section below</span>
@@ -1385,7 +1676,7 @@ function GenericWatchlistPanel({
                     handleDeleteSection(ctxMenu.id);
                     setCtxMenu(null);
                   }}
-                  className="flex w-full items-center gap-2 px-3 py-1.5 text-[#f23645] hover:bg-[#f23645]/10"
+                  className="flex w-full items-center gap-2 px-3 py-1.5 text-sell hover:bg-sell/10"
                 >
                   <Trash2 className="h-3.5 w-3.5" />
                   <span>Delete section</span>

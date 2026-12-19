@@ -94,20 +94,20 @@ export function TelegramSetupDialog({ onClose }: { onClose: () => void }) {
           <TelegramBotSetup variant="full" />
 
           {tgStatus?.botConfigured && tgStatus.isAdmin && (
-            <div className="rounded-lg border border-border/70 bg-secondary/20 px-2.5 py-2 space-y-1.5">
+            <div className="rounded-lg border border-border bg-secondary/20 px-2.5 py-2 space-y-1.5">
               <button
                 type="button"
                 onClick={() => {
                   setBroadcastOpen((v) => !v);
                   setBroadcastPreviewCount(null);
                 }}
-                className="w-full flex items-center justify-between text-[11px] text-muted-foreground hover:text-foreground"
+                className="w-full flex items-center justify-between text-xs text-muted-foreground hover:text-foreground"
               >
                 <span className="flex items-center gap-1 font-medium">
                   <Megaphone className="h-3 w-3" />
                   Admin Broadcast
                 </span>
-                <span className="text-[10px]">
+                <span className="text-xs">
                   {tgStatus.subscriberStats?.totalReachable ?? 0} subscribers
                 </span>
               </button>
@@ -119,7 +119,7 @@ export function TelegramSetupDialog({ onClose }: { onClose: () => void }) {
                       setBroadcastTier(e.target.value as "all" | "free" | "pro" | "premium");
                       setBroadcastPreviewCount(null);
                     }}
-                    className="w-full bg-background border border-border rounded px-1.5 py-1 text-[11px]"
+                    className="w-full bg-background border border-border rounded px-1.5 py-1 text-xs"
                   >
                     <option value="all">All opted-in subscribers</option>
                     <option value="free">Free tier only</option>
@@ -134,14 +134,14 @@ export function TelegramSetupDialog({ onClose }: { onClose: () => void }) {
                       setBroadcastMsg(e.target.value);
                       setBroadcastPreviewCount(null);
                     }}
-                    className="w-full bg-background border border-border rounded px-2 py-1 text-[11px] resize-none"
+                    className="w-full bg-background border border-border rounded px-2 py-1 text-xs resize-none"
                   />
                   {broadcastPreviewCount === null ? (
                     <button
                       type="button"
                       disabled={busy || !broadcastMsg.trim()}
                       onClick={() => void handlePreviewBroadcast()}
-                      className="w-full py-1 rounded bg-secondary hover:bg-secondary/80 text-[11px] font-medium"
+                      className="w-full py-1 rounded bg-secondary hover:bg-secondary/80 text-xs font-medium"
                     >
                       Preview Recipients
                     </button>
@@ -151,7 +151,7 @@ export function TelegramSetupDialog({ onClose }: { onClose: () => void }) {
                         type="button"
                         disabled={busy}
                         onClick={() => setBroadcastPreviewCount(null)}
-                        className="px-2 py-1 rounded bg-secondary text-[11px]"
+                        className="px-2 py-1 rounded bg-secondary text-xs"
                       >
                         Cancel
                       </button>
@@ -159,7 +159,7 @@ export function TelegramSetupDialog({ onClose }: { onClose: () => void }) {
                         type="button"
                         disabled={busy}
                         onClick={() => void handleConfirmBroadcast()}
-                        className="flex-1 py-1 rounded bg-primary text-primary-foreground text-[11px] font-medium hover:opacity-90"
+                        className="flex-1 py-1 rounded bg-primary text-primary-foreground text-xs font-medium hover:opacity-90"
                       >
                         Confirm &amp; Send ({broadcastPreviewCount})
                       </button>

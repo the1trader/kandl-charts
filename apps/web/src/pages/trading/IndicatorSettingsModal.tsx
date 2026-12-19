@@ -106,7 +106,7 @@ function BuiltInIndicatorDialog({ type, onClose }: { type: IndicatorType; onClos
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-[1px]"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55"
       onClick={handleCancel}
     >
       <div
@@ -115,7 +115,7 @@ function BuiltInIndicatorDialog({ type, onClose }: { type: IndicatorType; onClos
         data-drag-panel="indicator-settings"
         style={drag.style}
         onClick={(e) => e.stopPropagation()}
-        className="w-[400px] max-w-[94vw] rounded-xl border border-border/90 bg-card shadow-2xl overflow-hidden"
+        className="w-[400px] max-w-[94vw] rounded-xl border border-border bg-card shadow-2xl overflow-hidden"
       >
         <div
           onPointerDown={drag.onPointerDown}
@@ -134,7 +134,7 @@ function BuiltInIndicatorDialog({ type, onClose }: { type: IndicatorType; onClos
           </button>
         </div>
 
-        <div className="flex gap-5 border-b border-border/80 px-5">
+        <div className="flex gap-5 border-b border-border px-5">
           {(
             [
               ["inputs", "Inputs"],
@@ -178,7 +178,7 @@ function BuiltInIndicatorDialog({ type, onClose }: { type: IndicatorType; onClos
                           });
                         }
                       }}
-                      className="h-7 w-24 rounded-md border border-border/90 bg-background/80 px-2.5 font-mono text-xs text-foreground focus:border-primary focus:outline-none"
+                      className="h-7 w-24 rounded-md border border-border bg-background/80 px-2.5 font-mono text-xs text-foreground focus:border-primary focus:outline-none"
                     />
                   </TvRow>
                 );
@@ -218,7 +218,7 @@ function BuiltInIndicatorDialog({ type, onClose }: { type: IndicatorType; onClos
           )}
         </div>
 
-        <div className="flex items-center justify-between border-t border-border/80 px-5 py-3">
+        <div className="flex items-center justify-between border-t border-border px-5 py-3">
           <button
             type="button"
             onClick={() => resetIndicatorOverride(type)}
@@ -309,7 +309,7 @@ function CustomScriptIndicatorDialog({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 backdrop-blur-[1px]"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55"
       onClick={handleCancel}
     >
       <div
@@ -318,18 +318,18 @@ function CustomScriptIndicatorDialog({
         data-drag-panel="custom-indicator-settings"
         style={drag.style}
         onClick={(e) => e.stopPropagation()}
-        className="flex max-h-[84vh] w-[440px] max-w-[94vw] flex-col rounded-xl border border-border/90 bg-card shadow-2xl overflow-hidden"
+        className="flex max-h-[84vh] w-[440px] max-w-[94vw] flex-col rounded-xl border border-border bg-card shadow-2xl overflow-hidden"
       >
         <div
           onPointerDown={drag.onPointerDown}
-          className="flex cursor-grab select-none items-center justify-between border-b border-border/80 px-5 py-3.5 active:cursor-grabbing"
+          className="flex cursor-grab select-none items-center justify-between border-b border-border px-5 py-3.5 active:cursor-grabbing"
         >
           <div className="min-w-0">
             <h2 className="truncate text-[15px] font-semibold tracking-tight text-foreground">
               {script.name}
             </h2>
             {script.description && (
-              <p className="truncate text-[11px] text-muted-foreground">{script.description}</p>
+              <p className="truncate text-xs text-muted-foreground">{script.description}</p>
             )}
           </div>
           <button
@@ -420,7 +420,7 @@ function CustomScriptIndicatorDialog({
                             const n = Number(e.target.value);
                             if (Number.isFinite(n)) setInput(def.id, n);
                           }}
-                          className="h-7 w-28 rounded-md border border-border/90 bg-background/80 px-2.5 font-mono text-xs text-foreground focus:border-primary focus:outline-none"
+                          className="h-7 w-28 rounded-md border border-border bg-background/80 px-2.5 font-mono text-xs text-foreground focus:border-primary focus:outline-none"
                         />
                       </TvRow>
                     );
@@ -431,7 +431,7 @@ function CustomScriptIndicatorDialog({
                         type="text"
                         value={String(val)}
                         onChange={(e) => setInput(def.id, e.target.value)}
-                        className="h-7 w-44 rounded-md border border-border/90 bg-background/80 px-2.5 font-mono text-xs text-foreground focus:border-primary focus:outline-none"
+                        className="h-7 w-44 rounded-md border border-border bg-background/80 px-2.5 font-mono text-xs text-foreground focus:border-primary focus:outline-none"
                       />
                     </TvRow>
                   );
@@ -441,7 +441,7 @@ function CustomScriptIndicatorDialog({
           )}
         </div>
 
-        <div className="flex items-center justify-between border-t border-border/80 px-5 py-3">
+        <div className="flex items-center justify-between border-t border-border px-5 py-3">
           <button
             type="button"
             onClick={handleResetDefaults}

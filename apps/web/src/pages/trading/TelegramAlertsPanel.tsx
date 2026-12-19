@@ -203,13 +203,13 @@ export function TelegramAlertsPanel({
         <div className="min-w-0">
           <div className="font-medium truncate flex items-center gap-1.5">
             <span>{a.symbol}</span>
-            <span className="text-[10px] uppercase text-muted-foreground">{a.condition}</span>
+            <span className="text-xs uppercase text-muted-foreground">{a.condition}</span>
             <span className="font-mono">{a.targetPrice.toFixed(pipDigits)}</span>
             <span className="text-[9px] px-1 rounded bg-secondary text-muted-foreground">
               {a.oneShot ? "1×" : "∞"}
             </span>
           </div>
-          <div className="text-[10px] text-muted-foreground truncate">
+          <div className="text-xs text-muted-foreground truncate">
             {[a.note, dist].filter(Boolean).join(" · ") || (a.enabled ? "Active" : "Paused")}
           </div>
         </div>
@@ -258,7 +258,7 @@ export function TelegramAlertsPanel({
               type="button"
               onClick={onOpenCreateModal}
               title="Create alert (Alt+A)"
-              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-primary text-primary-foreground text-[11px] font-medium hover:opacity-90"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-primary text-primary-foreground text-xs font-medium hover:opacity-90"
             >
               <Plus className="h-3 w-3" />
               New
@@ -266,7 +266,7 @@ export function TelegramAlertsPanel({
           )}
         </div>
 
-        <div className="grid grid-cols-3 rounded bg-secondary/50 p-0.5 text-[11px]" role="tablist">
+        <div className="grid grid-cols-3 rounded bg-secondary/50 p-0.5 text-xs" role="tablist">
           {tabs.map((t) => (
             <button
               key={t.id}
@@ -286,7 +286,7 @@ export function TelegramAlertsPanel({
         </div>
 
         {loadError && (
-          <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
+          <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
             <span>{loadError}</span>
             <button
               type="button"
@@ -302,7 +302,7 @@ export function TelegramAlertsPanel({
       {tab === "active" && (
         <>
           <form onSubmit={(e) => void handleCreate(e)} className="p-3 border-b border-border space-y-2">
-            <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+            <div className="flex items-center justify-between text-xs text-muted-foreground">
               <span>Quick Alert ({symbol})</span>
               {currentPrice != null && (
                 <button
@@ -318,7 +318,7 @@ export function TelegramAlertsPanel({
               <select
                 value={condition}
                 onChange={(e) => setCondition(e.target.value as "above" | "below" | "cross")}
-                className="bg-background border border-border rounded px-1.5 py-1.5 text-[11px]"
+                className="bg-background border border-border rounded px-1.5 py-1.5 text-xs"
                 aria-label="Condition"
               >
                 <option value="cross">Cross</option>
@@ -337,7 +337,7 @@ export function TelegramAlertsPanel({
                 type="button"
                 onClick={() => setOneShot((v) => !v)}
                 title={oneShot ? "Triggers once" : "Triggers every cross"}
-                className="px-2 py-1 rounded border border-border bg-background text-[10px] text-muted-foreground hover:text-foreground whitespace-nowrap"
+                className="px-2 py-1 rounded border border-border bg-background text-xs text-muted-foreground hover:text-foreground whitespace-nowrap"
               >
                 {oneShot ? "1×" : "∞"}
               </button>
@@ -364,7 +364,7 @@ export function TelegramAlertsPanel({
           <div className="flex-1 overflow-y-auto p-3 space-y-3">
             {drawingAlerts.length > 0 && (
               <div>
-                <div className="text-[11px] font-medium text-muted-foreground mb-1.5">
+                <div className="text-xs font-medium text-muted-foreground mb-1.5">
                   Chart line alerts ({symbol}) · {drawingAlerts.length}
                 </div>
                 <div className="space-y-1">
@@ -384,13 +384,13 @@ export function TelegramAlertsPanel({
               </div>
             )}
             <div>
-              <div className="text-[11px] font-medium text-muted-foreground mb-1.5">
+              <div className="text-xs font-medium text-muted-foreground mb-1.5">
                 Price alerts · {activeAlerts.length}
               </div>
               {activeAlerts.length === 0 ? (
-                <p className="text-[11px] text-muted-foreground/70">
+                <p className="text-xs text-muted-foreground">
                   No active alerts. Press{" "}
-                  <kbd className="px-1 py-0.5 rounded bg-secondary text-[10px]">Alt+A</kbd> or click{" "}
+                  <kbd className="px-1 py-0.5 rounded bg-secondary text-xs">Alt+A</kbd> or click{" "}
                   <strong>+</strong> on the price axis.
                 </p>
               ) : (
@@ -404,7 +404,7 @@ export function TelegramAlertsPanel({
       {tab === "paused" && (
         <div className="flex-1 overflow-y-auto p-3">
           {pausedAlerts.length === 0 ? (
-            <p className="text-[11px] text-muted-foreground/70">
+            <p className="text-xs text-muted-foreground">
               No paused alerts. Pause an active alert and it waits here — resume it any time.
             </p>
           ) : (
@@ -416,7 +416,7 @@ export function TelegramAlertsPanel({
       {tab === "done" && (
         <div className="flex-1 overflow-y-auto p-3 space-y-1.5">
           {logs.length === 0 ? (
-            <div className="flex flex-col items-center justify-center py-8 text-center text-muted-foreground/70 gap-1.5">
+            <div className="flex flex-col items-center justify-center py-8 text-center text-muted-foreground gap-1.5">
               <Clock className="h-5 w-5 opacity-50" />
               <span>No triggered alerts yet.</span>
             </div>
@@ -433,7 +433,7 @@ export function TelegramAlertsPanel({
                       {entry.direction === "above" ? "▲" : "▼"} {entry.target}
                     </span>
                   </span>
-                  <span className="text-[10px] text-muted-foreground font-mono">
+                  <span className="text-xs text-muted-foreground font-mono">
                     {new Date(entry.timestamp).toLocaleString([], {
                       month: "short",
                       day: "numeric",
@@ -443,7 +443,7 @@ export function TelegramAlertsPanel({
                   </span>
                 </div>
                 {entry.label && (
-                  <div className="text-[10px] text-muted-foreground truncate">{entry.label}</div>
+                  <div className="text-xs text-muted-foreground truncate">{entry.label}</div>
                 )}
               </div>
             ))

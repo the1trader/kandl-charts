@@ -96,7 +96,7 @@ export interface DrawingToolbarProps {
 type ToolbarPopover = null | "templates" | "color" | "fill" | "width" | "style" | "more";
 
 function ToolbarDivider() {
-  return <div className="mx-0.5 h-4 border-l border-border/70" />;
+  return <div className="mx-0.5 h-4 border-l border-border" />;
 }
 
 export function DrawingFloatingToolbar({
@@ -138,19 +138,19 @@ export function DrawingFloatingToolbar({
       data-drag-panel="drawing-toolbar"
       style={drag.style}
       onMouseDown={(e) => e.stopPropagation()}
-      className="absolute top-3 right-[104px] z-30 flex items-center gap-0.5 rounded-lg border border-border/90 bg-card/95 px-1.5 py-1 shadow-2xl backdrop-blur-md select-none max-sm:left-2 max-sm:right-2 max-sm:top-2 max-sm:overflow-x-auto max-sm:no-scrollbar"
+      className="absolute top-3 right-[104px] z-30 flex items-center gap-0.5 rounded-lg border border-border bg-card px-1.5 py-1 shadow-2xl select-none max-sm:left-2 max-sm:right-2 max-sm:top-2 max-sm:overflow-x-auto max-sm:no-scrollbar"
     >
       {/* Drag grip */}
       <div
         onPointerDown={drag.onPointerDown}
         title="Drag toolbar"
-        className="flex h-7 w-4 cursor-grab items-center justify-center text-muted-foreground/50 hover:text-foreground active:cursor-grabbing"
+        className="flex h-7 w-4 cursor-grab items-center justify-center text-muted-foreground hover:text-foreground active:cursor-grabbing"
       >
         <GripVertical className="h-3.5 w-3.5" />
       </div>
 
       {isMulti && (
-        <span className="mr-0.5 rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-semibold text-primary tabular-nums">
+        <span className="mr-0.5 rounded bg-primary/15 px-1.5 py-0.5 text-xs font-semibold text-primary tabular-nums">
           {selectedCount} selected
         </span>
       )}
@@ -217,7 +217,7 @@ export function DrawingFloatingToolbar({
                         deleteTemplate(t.name, t.toolType);
                         setAllTemplates(getTemplates());
                       }}
-                      className="mr-1.5 rounded p-0.5 text-muted-foreground/60 opacity-0 group-hover:opacity-100 hover:bg-background hover:text-[#f23645]"
+                      className="mr-1.5 rounded p-0.5 text-muted-foreground opacity-0 group-hover:opacity-100 hover:bg-background hover:text-sell"
                     >
                       <X className="h-3 w-3" />
                     </button>
@@ -420,7 +420,7 @@ export function DrawingFloatingToolbar({
             patch({ posStatsMode: next, alwaysShowStats: next === "always" });
           }}
           className={cn(
-            "flex h-7 items-center gap-1 rounded px-1.5 text-[10px] font-medium hover:bg-secondary",
+            "flex h-7 items-center gap-1 rounded px-1.5 text-xs font-medium hover:bg-secondary",
             resolvePosStatsMode(drawing) === "always"
               ? "text-muted-foreground hover:text-foreground"
               : "bg-primary/15 text-primary",
@@ -456,7 +456,7 @@ export function DrawingFloatingToolbar({
           }}
           className={cn(
             "flex h-7 w-7 items-center justify-center rounded hover:bg-secondary",
-            drawing.alertEnabled ? "bg-amber-400/15 text-amber-400" : "text-muted-foreground hover:text-foreground",
+            drawing.alertEnabled ? "bg-warning/15 text-warning" : "text-muted-foreground hover:text-foreground",
           )}
         >
           <BellPlus className="h-3.5 w-3.5" />
@@ -481,7 +481,7 @@ export function DrawingFloatingToolbar({
         type="button"
         title={isMulti ? `Remove ${selectedCount} drawings (Del)` : "Remove (Del)"}
         onClick={onRemove}
-        className="flex h-7 w-7 items-center justify-center rounded text-muted-foreground hover:bg-[#f23645]/10 hover:text-[#f23645]"
+        className="flex h-7 w-7 items-center justify-center rounded text-muted-foreground hover:bg-sell/10 hover:text-sell"
       >
         <Trash2 className="h-3.5 w-3.5" />
       </button>
@@ -585,7 +585,7 @@ function NumRow({
         }}
         className="h-7 w-36 rounded-md border border-border bg-background/80 px-2.5 text-right font-mono text-xs text-foreground focus:border-primary focus:outline-none"
       />
-      {suffix && <span className="text-[11px] text-muted-foreground">{suffix}</span>}
+      {suffix && <span className="text-xs text-muted-foreground">{suffix}</span>}
     </DialogRow>
   );
 }
@@ -612,7 +612,7 @@ function OpacityRow({
         className="h-1.5 flex-1 cursor-pointer accent-primary"
         aria-label={label}
       />
-      <span className="w-9 text-right font-mono text-[11px] text-muted-foreground">
+      <span className="w-9 text-right font-mono text-xs text-muted-foreground">
         {Math.min(max, Math.round(valuePct))}%
       </span>
     </DialogRow>
@@ -777,7 +777,7 @@ function PlacementPicker({
           }),
         )}
       </div>
-      <span className="text-[11px] capitalize text-muted-foreground">
+      <span className="text-xs capitalize text-muted-foreground">
         {value.v} · {value.h}
       </span>
     </DialogRow>
@@ -876,7 +876,7 @@ function DrawingSettingsDialogInner({
       data-drag-panel="drawing-settings"
       role="dialog"
       aria-label={`${title} settings`}
-      className="fixed right-3 top-14 z-50 flex max-h-[calc(100dvh-72px)] w-[390px] max-w-[calc(100vw-24px)] flex-col overflow-y-auto rounded-xl border border-border/90 bg-card/95 shadow-2xl backdrop-blur-md"
+      className="fixed right-3 top-14 z-50 flex max-h-[calc(100dvh-72px)] w-[390px] max-w-[calc(100vw-24px)] flex-col overflow-y-auto rounded-xl border border-border bg-card shadow-2xl"
       style={drag.style}
     >
         {/* Header */}
@@ -886,7 +886,7 @@ function DrawingSettingsDialogInner({
         >
           <div className="flex items-center gap-2">
             <span className="text-[16px] font-semibold tracking-tight text-foreground">{title}</span>
-            <Pencil className="h-3.5 w-3.5 text-muted-foreground/60" />
+            <Pencil className="h-3.5 w-3.5 text-muted-foreground" />
           </div>
           <button
             type="button"
@@ -899,7 +899,7 @@ function DrawingSettingsDialogInner({
         </div>
 
         {/* TradingView 4-Tab Bar (Style | Text | Coordinates | Visibility) */}
-        <div role="tablist" className="flex gap-5 border-b border-border/80 px-5">
+        <div role="tablist" className="flex gap-5 border-b border-border px-5">
           {tabs.map((t) => {
             const active = activeTab === t.id;
             return (
@@ -952,7 +952,7 @@ function DrawingSettingsDialogInner({
 
               {isPos && (
                 <>
-                  <div className="pt-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/70">
+                  <div className="pt-3 pb-1 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
                     Position
                   </div>
                   <DialogRow label="Profit / Loss">
@@ -974,7 +974,7 @@ function DrawingSettingsDialogInner({
                       fallback="#d1d4dc"
                       onChange={(posEntryColor) => patch({ posEntryColor })}
                     />
-                    <span className="text-[11px] text-muted-foreground">profit · loss · entry</span>
+                    <span className="text-xs text-muted-foreground">profit · loss · entry</span>
                   </DialogRow>
                   <OpacityRow
                     label="Zone fill"
@@ -1117,7 +1117,7 @@ function DrawingSettingsDialogInner({
 
               {caps.stats && (
                 <>
-                  <div className="pt-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/70">
+                  <div className="pt-3 pb-1 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
                     Info
                   </div>
                   <DialogRow label="Stats">
@@ -1169,7 +1169,7 @@ function DrawingSettingsDialogInner({
                     onChange={(e) => patch({ fillOpacity: Number(e.target.value) / 100 })}
                     className="h-1.5 flex-1 cursor-pointer accent-primary"
                   />
-                  <span className="w-9 text-right font-mono text-[11px] text-muted-foreground">
+                  <span className="w-9 text-right font-mono text-xs text-muted-foreground">
                     {Math.round((drawing.fillOpacity ?? 0.14) * 100)}%
                   </span>
                 </DialogRow>
@@ -1445,7 +1445,7 @@ function DrawingSettingsDialogInner({
                     epochSec={drawing.time2}
                     onChange={(time2) => patch({ time2 })}
                   />
-                  <div className="pt-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground/70">
+                  <div className="pt-3 pb-1 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
                     Position calculator
                   </div>
                   <NumRow
@@ -1511,13 +1511,13 @@ function DrawingSettingsDialogInner({
                     const calc = calcPosition(input);
                     if (!calc.hasMoney) {
                       return (
-                        <p className="py-1.5 text-[11px] text-muted-foreground">
+                        <p className="py-1.5 text-xs text-muted-foreground">
                           Set account size to see quantity and $ risk.
                         </p>
                       );
                     }
                     return (
-                      <p className="py-1.5 font-mono text-[11px] text-muted-foreground">
+                      <p className="py-1.5 font-mono text-xs text-muted-foreground">
                         {formatLots(calc, drawing.qtyPrecision ?? 2)} {calc.qtyUnit} · TP{" "}
                         {formatMoney(calc.tpPnl)} · SL {formatMoney(calc.slPnl)} · RR{" "}
                         {calc.rr.toFixed(2)}
@@ -1532,7 +1532,7 @@ function DrawingSettingsDialogInner({
 
           {activeTab === "visibility" && (
             <div className="space-y-1">
-              <p className="pb-1 text-[11px] text-muted-foreground">
+              <p className="pb-1 text-xs text-muted-foreground">
                 Show this drawing on these timeframes:
               </p>
               {TF_CLASSES.map(({ id, label }) => {
@@ -1580,7 +1580,7 @@ function DrawingSettingsDialogInner({
         </div>
 
         {/* Footer: Template ▾ (left) | Cancel + Ok (right) */}
-        <div className="flex items-center justify-between border-t border-border/80 px-5 py-3">
+        <div className="flex items-center justify-between border-t border-border px-5 py-3">
           <div className="relative">
             <button
               type="button"
@@ -1642,7 +1642,7 @@ function DrawingSettingsDialogInner({
                             deleteTemplate(t.name, t.toolType);
                             setAllTemplates(getTemplates());
                           }}
-                          className="mr-1.5 rounded p-0.5 text-muted-foreground/60 opacity-0 group-hover:opacity-100 hover:bg-background hover:text-[#f23645]"
+                          className="mr-1.5 rounded p-0.5 text-muted-foreground opacity-0 group-hover:opacity-100 hover:bg-background hover:text-sell"
                         >
                           <X className="h-3 w-3" />
                         </button>
@@ -1707,7 +1707,7 @@ function MenuItem({
       onClick={onClick}
       className={cn(
         "flex w-full items-center gap-2 px-3 py-1.5 text-xs hover:bg-secondary text-left",
-        danger ? "text-[#f23645]" : "text-foreground",
+        danger ? "text-sell" : "text-foreground",
       )}
     >
       <Icon className="h-3.5 w-3.5" />

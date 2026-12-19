@@ -98,8 +98,8 @@ export function TelegramBotSetup({ variant = "compact", className }: TelegramBot
     return (
       <div
         className={cn(
-          "rounded-lg border border-border/70 bg-secondary/25 flex items-center gap-2 text-muted-foreground",
-          isFull ? "p-4 text-xs" : "p-2.5 text-[11px]",
+          "rounded-lg border border-border bg-secondary/25 flex items-center gap-2 text-muted-foreground",
+          isFull ? "p-4 text-xs" : "p-2.5 text-xs",
           className,
         )}
       >
@@ -115,25 +115,25 @@ export function TelegramBotSetup({ variant = "compact", className }: TelegramBot
       <div
         className={cn(
           "rounded-lg border border-amber-500/35 bg-amber-500/5 space-y-2",
-          isFull ? "p-4 text-xs" : "p-2.5 text-[11px]",
+          isFull ? "p-4 text-xs" : "p-2.5 text-xs",
           className,
         )}
       >
         <div className="flex items-center justify-between gap-2">
-          <span className="flex items-center gap-1.5 font-medium text-amber-400">
+          <span className="flex items-center gap-1.5 font-medium text-warning">
             <AlertCircle className="h-3.5 w-3.5 shrink-0" />
             Telegram status unavailable
           </span>
           <button
             type="button"
             onClick={() => void refresh()}
-            className="inline-flex items-center gap-1 rounded border border-border px-2 py-0.5 text-[10px] text-foreground hover:bg-secondary"
+            className="inline-flex items-center gap-1 rounded border border-border px-2 py-0.5 text-xs text-foreground hover:bg-secondary"
           >
             <RefreshCw className="h-2.5 w-2.5" />
             Retry
           </button>
         </div>
-        <p className="text-[11px] text-muted-foreground leading-relaxed">
+        <p className="text-xs text-muted-foreground leading-relaxed">
           {error || "Sign in with your Kandl access key and ensure the Hub is online to link your personal Telegram account."}
         </p>
       </div>
@@ -145,16 +145,16 @@ export function TelegramBotSetup({ variant = "compact", className }: TelegramBot
     return (
       <div
         className={cn(
-          "rounded-lg border border-border/70 bg-secondary/20 space-y-1",
-          isFull ? "p-4 text-xs" : "p-2.5 text-[11px]",
+          "rounded-lg border border-border bg-secondary/20 space-y-1",
+          isFull ? "p-4 text-xs" : "p-2.5 text-xs",
           className,
         )}
       >
-        <div className="flex items-center gap-1.5 font-medium text-amber-400">
+        <div className="flex items-center gap-1.5 font-medium text-warning">
           <AlertCircle className="h-3.5 w-3.5 shrink-0" />
           Telegram Bot not configured on Hub
         </div>
-        <p className="text-[11px] text-muted-foreground">
+        <p className="text-xs text-muted-foreground">
           Set <code className="font-mono text-foreground">TELEGRAM_BOT_TOKEN</code> on the Hub server to enable per-user 24/7 Telegram alerts.
         </p>
       </div>
@@ -176,8 +176,8 @@ export function TelegramBotSetup({ variant = "compact", className }: TelegramBot
           ? "border-emerald-500/35"
           : challenge
             ? "border-primary/50"
-            : "border-border/80",
-        isFull ? "p-4 text-xs" : "p-2.5 text-[11px]",
+            : "border-border",
+        isFull ? "p-4 text-xs" : "p-2.5 text-xs",
         className,
       )}
     >
@@ -189,10 +189,10 @@ export function TelegramBotSetup({ variant = "compact", className }: TelegramBot
               className={cn(
                 "h-3.5 w-3.5 shrink-0",
                 status.verified
-                  ? "text-emerald-400"
+                  ? "text-success"
                   : challenge
                     ? "text-primary"
-                    : "text-amber-400",
+                    : "text-warning",
               )}
             />
             <span className="font-semibold text-foreground">
@@ -203,13 +203,13 @@ export function TelegramBotSetup({ variant = "compact", className }: TelegramBot
                   : `Connect @${botUsername}`}
             </span>
             {status.verified && (
-              <span className="inline-flex items-center gap-0.5 rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-400">
+              <span className="inline-flex items-center gap-0.5 rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-xs font-medium text-success">
                 <CheckCircle2 className="h-2.5 w-2.5" />
                 {status.alertsEnabled ? "Active" : "Paused"}
               </span>
             )}
           </div>
-          <div className="text-[10px] text-muted-foreground flex items-center gap-1.5 flex-wrap">
+          <div className="text-xs text-muted-foreground flex items-center gap-1.5 flex-wrap">
             {status.userId && (
               <span>
                 Account: <code className="font-mono text-foreground/90">{status.userId}</code>
@@ -220,7 +220,7 @@ export function TelegramBotSetup({ variant = "compact", className }: TelegramBot
                 <span>·</span>
                 <span className="text-foreground/90 font-medium">{verifiedIdentity}</span>
                 {status.tgUsername && status.tgChatId && (
-                  <span className="font-mono text-muted-foreground/80">
+                  <span className="font-mono text-muted-foreground">
                     (ID: {status.tgChatId})
                   </span>
                 )}
@@ -242,7 +242,7 @@ export function TelegramBotSetup({ variant = "compact", className }: TelegramBot
 
       {/* Owner fallback hint (when admin hasn't completed per-user verification yet) */}
       {!status.verified && status.usingOwnerFallback && (
-        <div className="rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-1.5 text-[10.5px] text-amber-200/90 leading-relaxed">
+        <div className="rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-1.5 text-xs text-amber-200/90 leading-relaxed">
           Using server fallback chat (<code className="font-mono">{status.tgChatId}</code>). Complete verification below to bind your Telegram account directly and unlock per-user preferences.
         </div>
       )}
@@ -252,7 +252,7 @@ export function TelegramBotSetup({ variant = "compact", className }: TelegramBot
         <div className="space-y-2">
           {!challenge ? (
             <form onSubmit={(e) => void handleSubmitConnect(e)} className="space-y-2">
-              <p className="text-[11px] text-muted-foreground leading-relaxed">
+              <p className="text-xs text-muted-foreground leading-relaxed">
                 {switchingAccount
                   ? `Enter the new Telegram @username or numeric ID you want to link to ${status.userId || "this account"}.`
                   : "Enter your Telegram @username or numeric ID (from @kandlchartsbot) to receive private 24/7 alerts:"}
@@ -263,12 +263,12 @@ export function TelegramBotSetup({ variant = "compact", className }: TelegramBot
                   placeholder="@username or numeric ID (e.g. 7959300177)"
                   value={handleInput}
                   onChange={(e) => setHandleInput(e.target.value)}
-                  className="flex-1 min-w-0 h-8 bg-background border border-border rounded-md px-2 text-[11px] text-foreground placeholder:text-muted-foreground/60 focus:border-primary focus:outline-none"
+                  className="flex-1 min-w-0 h-8 bg-background border border-border rounded-md px-2 text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
                 />
                 <button
                   type="submit"
                   disabled={busy}
-                  className="inline-flex h-8 items-center justify-center gap-1.5 px-3 rounded-md bg-primary text-primary-foreground text-[11px] font-semibold hover:opacity-90 disabled:opacity-50 shrink-0 whitespace-nowrap"
+                  className="inline-flex h-8 items-center justify-center gap-1.5 px-3 rounded-md bg-primary text-primary-foreground text-xs font-semibold hover:opacity-90 disabled:opacity-50 shrink-0 whitespace-nowrap"
                 >
                   {busy ? (
                     <Loader2 className="h-3 w-3 animate-spin" />
@@ -278,7 +278,7 @@ export function TelegramBotSetup({ variant = "compact", className }: TelegramBot
                   Connect @{botUsername}
                 </button>
               </div>
-              <div className="flex items-center justify-between gap-2 text-[10px] text-muted-foreground/80">
+              <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
                 <span>Leave blank to verify whichever Telegram chat taps the link.</span>
                 {switchingAccount && (
                   <button
@@ -295,20 +295,20 @@ export function TelegramBotSetup({ variant = "compact", className }: TelegramBot
             /* Active Confirmation Challenge with Auto-Polling */
             <div className="rounded-md border border-primary/45 bg-background/90 p-2.5 space-y-2">
               <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-primary">
+                <span className="inline-flex items-center gap-1.5 text-xs font-medium text-primary">
                   <span className="relative flex h-2 w-2">
                     <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-primary opacity-75" />
                     <span className="relative inline-flex rounded-full h-2 w-2 bg-primary" />
                   </span>
                   Waiting for confirmation in Telegram…
                 </span>
-                <span className="font-mono text-[10px] text-muted-foreground tabular-nums">
+                <span className="font-mono text-xs text-muted-foreground tabular-nums">
                   {formatCountdown(challenge.expiresAt, now)}
                 </span>
               </div>
 
               {challenge.expectedHandle && (
-                <div className="text-[10.5px] text-muted-foreground">
+                <div className="text-xs text-muted-foreground">
                   Locked to:{" "}
                   <code className="font-mono text-foreground font-medium">
                     {/^\d+$/.test(challenge.expectedHandle)
@@ -323,7 +323,7 @@ export function TelegramBotSetup({ variant = "compact", className }: TelegramBot
                 href={challenge.deepLink}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="w-full inline-flex items-center justify-center gap-1.5 rounded-md bg-sky-500 hover:bg-sky-400 text-slate-950 font-semibold py-2 px-3 text-[11.5px] transition-colors"
+                className="w-full inline-flex items-center justify-center gap-1.5 rounded-md bg-sky-500 hover:bg-primary text-slate-950 font-semibold py-2 px-3 text-[11.5px] transition-colors"
               >
                 <Send className="h-3.5 w-3.5" />
                 Open @{challenge.botUsername} &amp; Confirm
@@ -332,21 +332,21 @@ export function TelegramBotSetup({ variant = "compact", className }: TelegramBot
 
               {/* Manual /verify CODE fallback */}
               <div className="space-y-1">
-                <div className="text-[10px] text-muted-foreground">
+                <div className="text-xs text-muted-foreground">
                   Or copy &amp; send this command directly inside @{challenge.botUsername}:
                 </div>
-                <div className="flex items-center gap-1.5 rounded border border-border/80 bg-secondary/40 px-2 py-1">
-                  <code className="flex-1 min-w-0 truncate font-mono text-[11px] text-foreground select-all">
+                <div className="flex items-center gap-1.5 rounded border border-border bg-secondary/40 px-2 py-1">
+                  <code className="flex-1 min-w-0 truncate font-mono text-xs text-foreground select-all">
                     /verify {challenge.code}
                   </code>
                   <button
                     type="button"
                     onClick={() => void handleCopyVerifyCmd()}
-                    className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium bg-background border border-border hover:bg-secondary text-foreground shrink-0"
+                    className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-xs font-medium bg-background border border-border hover:bg-secondary text-foreground shrink-0"
                   >
                     {copied ? (
                       <>
-                        <Check className="h-2.5 w-2.5 text-emerald-400" />
+                        <Check className="h-2.5 w-2.5 text-success" />
                         Copied
                       </>
                     ) : (
@@ -359,7 +359,7 @@ export function TelegramBotSetup({ variant = "compact", className }: TelegramBot
                 </div>
               </div>
 
-              <div className="flex items-center justify-between gap-2 pt-0.5 text-[10.5px]">
+              <div className="flex items-center justify-between gap-2 pt-0.5 text-xs">
                 <span className="text-muted-foreground">Auto-checks every 2.5s</span>
                 <div className="flex items-center gap-2">
                   <button
@@ -392,7 +392,7 @@ export function TelegramBotSetup({ variant = "compact", className }: TelegramBot
           <label className="flex items-center justify-between gap-2 cursor-pointer select-none">
             <span className="flex items-center gap-1.5 min-w-0">
               {status.alertsEnabled ? (
-                <Bell className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+                <Bell className="h-3.5 w-3.5 text-success shrink-0" />
               ) : (
                 <BellOff className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
               )}
@@ -401,7 +401,7 @@ export function TelegramBotSetup({ variant = "compact", className }: TelegramBot
                   24/7 Price &amp; Drawing Alerts
                 </span>
                 {isFull && (
-                  <span className="block text-[10.5px] text-muted-foreground mt-0.5">
+                  <span className="block text-xs text-muted-foreground mt-0.5">
                     Deliver triggered alerts privately to {verifiedIdentity} even when Kandl is closed (synced with /mute &amp; /unmute)
                   </span>
                 )}
@@ -422,7 +422,7 @@ export function TelegramBotSetup({ variant = "compact", className }: TelegramBot
               <Megaphone
                 className={cn(
                   "h-3.5 w-3.5 shrink-0",
-                  status.broadcastOptIn ? "text-sky-400" : "text-muted-foreground",
+                  status.broadcastOptIn ? "text-primary" : "text-muted-foreground",
                 )}
               />
               <span className="min-w-0">
@@ -430,7 +430,7 @@ export function TelegramBotSetup({ variant = "compact", className }: TelegramBot
                   Announcements &amp; Updates
                 </span>
                 {isFull && (
-                  <span className="block text-[10.5px] text-muted-foreground mt-0.5">
+                  <span className="block text-xs text-muted-foreground mt-0.5">
                     Receive occasional Kandl product releases &amp; promos (synced with /promo on &amp; /promo off)
                   </span>
                 )}
@@ -451,9 +451,9 @@ export function TelegramBotSetup({ variant = "compact", className }: TelegramBot
               type="button"
               disabled={busy}
               onClick={() => void sendTest()}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-secondary hover:bg-secondary/80 text-foreground text-[11px] font-medium transition-colors"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-secondary hover:bg-secondary/80 text-foreground text-xs font-medium transition-colors"
             >
-              <Send className="h-3 w-3 text-sky-400" />
+              <Send className="h-3 w-3 text-primary" />
               Send Test
             </button>
             <button
@@ -464,7 +464,7 @@ export function TelegramBotSetup({ variant = "compact", className }: TelegramBot
                 setSwitchStartVerifiedAt(status.verifiedAt ?? null);
                 setConfirmUnlink(false);
               }}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-border/80 bg-background hover:bg-secondary text-muted-foreground hover:text-foreground text-[11px] transition-colors"
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-border bg-background hover:bg-secondary text-muted-foreground hover:text-foreground text-xs transition-colors"
             >
               <UserCheck className="h-3 w-3" />
               Switch
@@ -475,7 +475,7 @@ export function TelegramBotSetup({ variant = "compact", className }: TelegramBot
                 type="button"
                 disabled={busy}
                 onClick={() => setConfirmUnlink(true)}
-                className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-border/80 bg-background hover:border-destructive/50 hover:text-destructive text-muted-foreground text-[11px] transition-colors ml-auto"
+                className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-border bg-background hover:border-destructive/50 hover:text-destructive text-muted-foreground text-xs transition-colors ml-auto"
               >
                 <Unlink className="h-3 w-3" />
                 Disconnect
@@ -486,7 +486,7 @@ export function TelegramBotSetup({ variant = "compact", className }: TelegramBot
                   type="button"
                   disabled={busy}
                   onClick={() => setConfirmUnlink(false)}
-                  className="px-2 py-1 rounded bg-secondary text-[10.5px] text-foreground"
+                  className="px-2 py-1 rounded bg-secondary text-xs text-foreground"
                 >
                   Cancel
                 </button>
@@ -497,7 +497,7 @@ export function TelegramBotSetup({ variant = "compact", className }: TelegramBot
                     setConfirmUnlink(false);
                     void unlink();
                   }}
-                  className="px-2 py-1 rounded bg-destructive text-destructive-foreground text-[10.5px] font-medium"
+                  className="px-2 py-1 rounded bg-destructive text-destructive-foreground text-xs font-medium"
                 >
                   Confirm Unlink
                 </button>
@@ -510,7 +510,7 @@ export function TelegramBotSetup({ variant = "compact", className }: TelegramBot
             <button
               type="button"
               onClick={() => setShowCommands((v) => !v)}
-              className="w-full flex items-center justify-between text-[10.5px] text-muted-foreground hover:text-foreground"
+              className="w-full flex items-center justify-between text-xs text-muted-foreground hover:text-foreground"
             >
               <span>Bot commands in @{botUsername}</span>
               {showCommands ? (
@@ -520,7 +520,7 @@ export function TelegramBotSetup({ variant = "compact", className }: TelegramBot
               )}
             </button>
             {showCommands && (
-              <div className="mt-1.5 grid grid-cols-2 gap-1 text-[10px] text-muted-foreground font-mono bg-background/60 rounded p-2 border border-border/50">
+              <div className="mt-1.5 grid grid-cols-2 gap-1 text-xs text-muted-foreground font-mono bg-background/60 rounded p-2 border border-border/50">
                 <span>/status — check link</span>
                 <span>/mute — pause alerts</span>
                 <span>/unmute — resume</span>

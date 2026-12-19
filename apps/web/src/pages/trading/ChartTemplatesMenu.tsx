@@ -224,7 +224,7 @@ function TemplateList({
   onDelete: (t: ChartTemplate) => void;
 }) {
   if (templates.length === 0) {
-    return <div className="px-3 py-2 text-[11px] text-muted-foreground">No templates yet</div>;
+    return <div className="px-3 py-2 text-xs text-muted-foreground">No templates yet</div>;
   }
   return (
     <>
@@ -243,7 +243,7 @@ function TemplateList({
             <button
               onClick={() => onDelete(t)}
               title={`Delete "${t.name}"`}
-              className="px-2 text-red-400/70 hover:text-red-400"
+              className="px-2 text-destructive/70 hover:text-destructive"
             >
               <Trash2 className="h-3.5 w-3.5" />
             </button>
@@ -330,11 +330,11 @@ export function ChartTemplatesMenu(props: ChartTemplatesMenuProps) {
       {open && (
         <>
           <div className="fixed inset-0 z-40" onClick={() => setOpen(false)} />
-          <div className="absolute right-0 top-full z-50 mt-1 w-60 rounded-lg border border-border bg-card/95 py-1 shadow-2xl backdrop-blur-xl">
-            <div className="px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+          <div className="absolute right-0 top-full z-50 mt-1 w-60 rounded-lg border border-border bg-card py-1 shadow-2xl">
+            <div className="px-3 py-1.5 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
               Layout templates
             </div>
-            <div className="px-3 pb-1.5 text-[11px] text-muted-foreground">
+            <div className="px-3 pb-1.5 text-xs text-muted-foreground">
               {templates.length} of {plan.limits.maxTemplates} templates · {plan.limits.label}
               {plan.tier !== "premium" ? " (Free: 2, Pro: 5, Premium: 7)" : ""}
             </div>
@@ -358,7 +358,7 @@ export function ChartTemplatesMenu(props: ChartTemplatesMenuProps) {
               onClick={() => setManageMode((v) => !v)}
             />
             <div className="my-1 border-t border-border" />
-            <div className="px-3 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+            <div className="px-3 py-1 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
               Recently used
             </div>
             <div className="max-h-48 overflow-y-auto">
