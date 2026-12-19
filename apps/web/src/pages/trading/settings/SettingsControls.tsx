@@ -34,7 +34,7 @@ export function TvCheckbox({
     <div
       data-setting={label}
       className={cn(
-        "flex items-center justify-between gap-3 py-2",
+        "flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 py-2",
         indent && "pl-6",
         disabled && "opacity-40 pointer-events-none",
       )}
@@ -60,7 +60,7 @@ export function TvCheckbox({
           {hint && <div className="mt-0.5 text-xs leading-snug text-muted-foreground">{hint}</div>}
         </div>
       </label>
-      {right && <div className="flex items-center gap-2 shrink-0">{right}</div>}
+      {right && <div className="flex min-w-0 flex-wrap items-center gap-2">{right}</div>}
     </div>
   );
 }
@@ -81,7 +81,7 @@ export function TvRow({
     <div
       data-setting={label}
       className={cn(
-        "grid grid-cols-[195px_minmax(0,1fr)] items-center gap-4 py-2",
+        "grid grid-cols-[minmax(0,1fr)] items-center gap-x-4 gap-y-1.5 py-2 min-[560px]:grid-cols-[195px_minmax(0,1fr)]",
         disabled && "opacity-40 pointer-events-none",
       )}
     >
@@ -169,7 +169,7 @@ export function TvSelect<T extends string = string>({
       value={value}
       onChange={(e) => onChange(e.target.value as T)}
       className={cn(
-        "h-8 min-w-[150px] rounded-md border border-border-strong bg-input px-2.5 text-[13px] text-foreground focus:border-primary focus:outline-none disabled:cursor-not-allowed",
+        "h-8 min-w-0 max-w-full rounded-md border border-border-strong bg-input px-2.5 text-[13px] text-foreground focus:border-primary focus:outline-none disabled:cursor-not-allowed",
         className,
       )}
     >
@@ -199,7 +199,7 @@ export function TvNumberBox({
   onChange: (v: number) => void;
 }) {
   return (
-    <div className="flex items-center gap-2">
+    <div className="flex min-w-0 items-center gap-2">
       <input
         type="number"
         min={min}
@@ -210,9 +210,11 @@ export function TvNumberBox({
           const n = Number(e.target.value);
           if (Number.isFinite(n)) onChange(Math.min(max, Math.max(min, Math.round(n))));
         }}
-        className="h-8 w-20 rounded-md border border-border-strong bg-input px-2.5 font-mono text-[13px] text-foreground focus:border-primary focus:outline-none"
+        className="h-8 w-20 min-w-0 max-w-full rounded-md border border-border-strong bg-input px-2.5 font-mono text-[13px] text-foreground focus:border-primary focus:outline-none"
       />
-      {suffix && <span className="text-xs text-muted-foreground">{suffix}</span>}
+      {suffix && (
+        <span className="shrink-0 whitespace-nowrap text-xs text-muted-foreground">{suffix}</span>
+      )}
     </div>
   );
 }
@@ -369,9 +371,9 @@ export function SliderRow({
         disabled={disabled}
         value={value}
         onChange={(e) => onChange(Number(e.target.value))}
-        className="h-1.5 w-28 cursor-pointer accent-primary disabled:cursor-not-allowed"
+        className="h-1.5 w-28 min-w-0 flex-1 cursor-pointer accent-primary disabled:cursor-not-allowed min-[560px]:max-w-44"
       />
-      <span className="w-12 font-mono text-xs text-foreground-secondary">
+      <span className="w-12 shrink-0 whitespace-nowrap font-mono text-xs text-foreground-secondary">
         {formatValue ? formatValue(value) : String(value)}
       </span>
     </TvRow>
@@ -423,7 +425,7 @@ export function TextRow({
         value={value}
         placeholder={placeholder}
         onChange={(e) => onChange(e.target.value)}
-        className="h-8 w-44 rounded-md border border-border-strong bg-input px-2.5 text-[13px] text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none disabled:cursor-not-allowed"
+        className="h-8 w-44 min-w-0 max-w-full rounded-md border border-border-strong bg-input px-2.5 text-[13px] text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none disabled:cursor-not-allowed"
       />
     </TvRow>
   );

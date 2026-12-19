@@ -18,7 +18,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useDragOffset } from "../../hooks/useDragOffset.ts";
 import { FIB_EXT_LEVELS, FIB_LEVELS } from "../../lib/chart-plugins/drawing-tools/resolve.ts";
 import {
@@ -77,6 +77,219 @@ const FILLABLE = new Set([
   "date-range",
   "price-range",
 ]);
+
+/**
+ * In-panel drawing-template menu (TradingView-style), shared by the floating
+ * toolbar and the settings footer. Saving is an inline name field inside the
+ * menu — never a native browser dialog. Esc backs out of the
+ * inline save (then closes the menu) without touching the drawing or closing
+ * the settings panel; Enter saves. Drawing templates are unlimited local
+ * style presets — the free2/pro5/premium7 quota is for chart templates and
+ * layouts, not these, so no limit messaging applies here.
+ */
+function DrawingTemplateMenu({
+  templates,
+  onApply,
+  onSave,
+  onSetDefault,
+  onDelete,
+  onClose,
+  className,
+}: {
+  templates: DrawingTemplate[];
+  onApply: (t: DrawingTemplate) => void;
+  /** overwrite=true when the user confirmed replacing a same-named template. */
+  onSave: (name: string, overwrite: boolean) => void;
+  onSetDefault: () => void;
+  onDelete: (t: DrawingTemplate) => void;
+  onClose: () => void;
+  className?: string;
+}) {
+  const nameInputId = useId();
+  const menuRef = useRef<HTMLDivElement>(null);
+  // Outside click closes the menu (the toggle button is excluded so its
+  // own click can toggle instead of close-then-reopen).
+  useEffect(() => {
+    const onDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (!target || menuRef.current?.contains(target)) return;
+      if (target.closest('[data-template-toggle="true"]')) return;
+      onClose();
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [onClose]);
+  const [mode, setMode] = useState<"list" | "save" | "overwrite">("list");
+  const [name, setName] = useState("");
+  const trimmed = name.trim();
+  const duplicate = templates.find((t) => t.name.toLowerCase() === trimmed.toLowerCase());
+
+  const submit = (force = false) => {
+    if (!trimmed) return;
+    if (duplicate && !force) {
+      setMode("overwrite");
+      return;
+    }
+    onSave(duplicate ? duplicate.name : trimmed, Boolean(duplicate));
+    onClose();
+  };
+
+  const cancelSave = () => {
+    setName("");
+    setMode("list");
+  };
+
+  return (
+    <div
+      ref={menuRef}
+      role="menu"
+      aria-label="Drawing templates"
+      data-template-menu="true"
+      onKeyDown={(e) => {
+        if (e.key !== "Escape") return;
+        e.preventDefault();
+        e.stopPropagation();
+        if (mode === "overwrite") setMode("save");
+        else if (mode === "save") cancelSave();
+        else onClose();
+      }}
+      className={cn(
+        "z-50 max-h-[320px] w-64 max-w-[calc(100vw-32px)] overflow-y-auto rounded-lg border border-border bg-card py-1 text-xs shadow-2xl",
+        className,
+      )}
+    >
+      {mode === "save" && (
+        <div className="space-y-2 p-3">
+          <label
+            htmlFor={nameInputId}
+            className="block text-xs font-medium text-foreground"
+          >
+            Template name
+          </label>
+          <input
+            id={nameInputId}
+            type="text"
+            autoFocus
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            onKeyDown={(e) => {
+              // Keep chart shortcuts / panel Enter+Esc handling out of typing.
+              e.stopPropagation();
+              if (e.key === "Enter") {
+                e.preventDefault();
+                submit();
+              } else if (e.key === "Escape") {
+                e.preventDefault();
+                cancelSave();
+              }
+            }}
+            placeholder="e.g. My trendline"
+            className="h-8 w-full min-w-0 rounded-md border border-border bg-background/80 px-2.5 text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
+          />
+          <div className="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={cancelSave}
+              className="h-7 rounded-md border border-border px-3 text-xs font-medium text-foreground hover:bg-secondary"
+            >
+              Cancel
+            </button>
+            <button
+              type="button"
+              disabled={!trimmed}
+              onClick={() => submit()}
+              className="h-7 rounded-md bg-foreground px-3 text-xs font-semibold text-background hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-40"
+            >
+              Save
+            </button>
+          </div>
+        </div>
+      )}
+
+      {mode === "overwrite" && duplicate && (
+        <div className="space-y-2 p-3">
+          <p className="text-xs leading-snug text-foreground">
+            A template named <span className="font-semibold">“{duplicate.name}”</span> already
+            exists. Replace it with the current style?
+          </p>
+          <div className="flex items-center justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setMode("save")}
+              className="h-7 rounded-md border border-border px-3 text-xs font-medium text-foreground hover:bg-secondary"
+            >
+              Rename
+            </button>
+            <button
+              type="button"
+              autoFocus
+              onClick={() => submit(true)}
+              className="h-7 rounded-md bg-foreground px-3 text-xs font-semibold text-background hover:opacity-90"
+            >
+              Overwrite
+            </button>
+          </div>
+        </div>
+      )}
+
+      {mode === "list" && (
+        <>
+          <button
+            type="button"
+            onClick={() => setMode("save")}
+            className="flex w-full items-center px-3 py-1.5 text-left text-foreground hover:bg-secondary"
+          >
+            Save as…
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              onSetDefault();
+              onClose();
+            }}
+            className="flex w-full items-center px-3 py-1.5 text-left text-foreground hover:bg-secondary"
+          >
+            Set as default
+          </button>
+          <div className="my-1 border-t border-border" />
+          {templates.length === 0 ? (
+            <p className="px-3 py-1.5 text-muted-foreground">No saved templates yet.</p>
+          ) : (
+            templates.map((t) => (
+              <div
+                key={`${t.toolType ?? "any"}:${t.name}`}
+                className="group flex w-full items-center hover:bg-secondary"
+              >
+                <button
+                  type="button"
+                  onClick={() => {
+                    onApply(t);
+                    onClose();
+                  }}
+                  className="min-w-0 flex-1 truncate px-3 py-1.5 text-left text-foreground"
+                >
+                  {t.name}
+                </button>
+                <button
+                  type="button"
+                  title={`Delete template "${t.name}"`}
+                  aria-label={`Delete template "${t.name}"`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onDelete(t);
+                  }}
+                  className="mr-1.5 shrink-0 rounded p-0.5 text-muted-foreground opacity-60 hover:bg-background hover:text-sell focus:opacity-100 group-hover:opacity-100"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            ))
+          )}
+        </>
+      )}
+    </div>
+  );
+}
 
 // ── Floating toolbar (TradingView-style — Screenshots #3 & #4) ──────────────
 
@@ -138,7 +351,7 @@ export function DrawingFloatingToolbar({
       data-drag-panel="drawing-toolbar"
       style={drag.style}
       onMouseDown={(e) => e.stopPropagation()}
-      className="absolute top-3 right-[104px] z-30 flex items-center gap-0.5 rounded-lg border border-border bg-card px-1.5 py-1 shadow-2xl select-none max-sm:left-2 max-sm:right-2 max-sm:top-2 max-sm:overflow-x-auto max-sm:no-scrollbar"
+      className="absolute top-3 right-[104px] z-30 flex items-center gap-0.5 rounded-lg border border-border bg-card px-1.5 py-1 shadow-2xl select-none max-sm:left-2 max-sm:right-2 max-sm:top-2 max-sm:flex-wrap"
     >
       {/* Drag grip */}
       <div
@@ -160,72 +373,31 @@ export function DrawingFloatingToolbar({
         <button
           type="button"
           title="Templates"
+          data-template-toggle="true"
+          aria-haspopup="menu"
+          aria-expanded={openPopover === "templates"}
           onClick={() => setOpenPopover((p) => (p === "templates" ? null : "templates"))}
           className="flex h-7 w-7 items-center justify-center rounded text-muted-foreground hover:bg-secondary hover:text-foreground"
         >
           <Bookmark className="h-3.5 w-3.5" />
         </button>
         {openPopover === "templates" && (
-          <div className="absolute left-0 top-full mt-1.5 z-50 w-48 rounded-lg border border-border bg-card py-1 shadow-2xl text-xs">
-            <button
-              type="button"
-              onClick={() => {
-                const name = window.prompt("Template name")?.trim();
-                if (name) {
-                  saveTemplate(name, drawing);
-                  setAllTemplates(getTemplates());
-                }
-                setOpenPopover(null);
-              }}
-              className="flex w-full items-center px-3 py-1.5 text-left hover:bg-secondary"
-            >
-              Save drawing template as…
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setTypeDefault(drawing.type, drawing);
-                setOpenPopover(null);
-              }}
-              className="flex w-full items-center px-3 py-1.5 text-left hover:bg-secondary"
-            >
-              Set as default style
-            </button>
-            {templates.length > 0 && (
-              <>
-                <div className="my-1 border-t border-border" />
-                {templates.map((t) => (
-                  <div
-                    key={`${t.toolType ?? "any"}:${t.name}`}
-                    className="group flex w-full items-center hover:bg-secondary"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => {
-                        patch(t.style);
-                        setOpenPopover(null);
-                      }}
-                      className="flex-1 truncate px-3 py-1.5 text-left"
-                    >
-                      {t.name}
-                    </button>
-                    <button
-                      type="button"
-                      title={`Delete template "${t.name}"`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        deleteTemplate(t.name, t.toolType);
-                        setAllTemplates(getTemplates());
-                      }}
-                      className="mr-1.5 rounded p-0.5 text-muted-foreground opacity-0 group-hover:opacity-100 hover:bg-background hover:text-sell"
-                    >
-                      <X className="h-3 w-3" />
-                    </button>
-                  </div>
-                ))}
-              </>
-            )}
-          </div>
+          <DrawingTemplateMenu
+            templates={templates}
+            onApply={(t) => patch(t.style)}
+            onSave={(name, overwrite) => {
+              if (overwrite) deleteTemplate(name);
+              saveTemplate(name, drawing);
+              setAllTemplates(getTemplates());
+            }}
+            onSetDefault={() => setTypeDefault(drawing.type, drawing)}
+            onDelete={(t) => {
+              deleteTemplate(t.name, t.toolType);
+              setAllTemplates(getTemplates());
+            }}
+            onClose={() => setOpenPopover(null)}
+            className="absolute left-0 top-full mt-1.5"
+          />
         )}
       </div>
 
@@ -555,9 +727,9 @@ const FONT_SIZES = [8, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 40, 48];
 
 function DialogRow({ label, children }: { label: string; children: React.ReactNode }) {
   return (
-    <div className="grid grid-cols-[120px_1fr] items-center gap-3 py-1.5">
-      <span className="text-[12.5px] text-foreground">{label}</span>
-      <div className="flex items-center gap-2">{children}</div>
+    <div className="grid grid-cols-[88px_minmax(0,1fr)] items-center gap-3 py-1.5 sm:grid-cols-[110px_minmax(0,1fr)]">
+      <span className="min-w-0 text-[12.5px] leading-snug text-foreground">{label}</span>
+      <div className="flex min-w-0 flex-wrap items-center gap-2">{children}</div>
     </div>
   );
 }
@@ -583,9 +755,11 @@ function NumRow({
           const v = Number.parseFloat(e.target.value);
           if (Number.isFinite(v)) onChange(v);
         }}
-        className="h-7 w-36 rounded-md border border-border bg-background/80 px-2.5 text-right font-mono text-xs text-foreground focus:border-primary focus:outline-none"
+        className="h-7 w-36 min-w-0 max-w-full flex-1 rounded-md border border-border bg-background/80 px-2.5 text-right font-mono text-xs text-foreground focus:border-primary focus:outline-none sm:flex-none"
       />
-      {suffix && <span className="text-xs text-muted-foreground">{suffix}</span>}
+      {suffix && (
+        <span className="shrink-0 whitespace-nowrap text-xs text-muted-foreground">{suffix}</span>
+      )}
     </DialogRow>
   );
 }
@@ -594,26 +768,27 @@ function OpacityRow({
   label,
   valuePct,
   onChange,
-  max = 100,
 }: {
   label: string;
   valuePct: number;
   onChange: (pct: number) => void;
-  max?: number;
 }) {
+  // Opacity is always the full 0–100% range; a tasteful default must never
+  // become the slider cap.
+  const pct = Math.min(100, Math.max(0, Math.round(valuePct)));
   return (
     <DialogRow label={label}>
       <input
         type="range"
         min={0}
-        max={max}
-        value={Math.min(max, Math.round(valuePct))}
+        max={100}
+        value={pct}
         onChange={(e) => onChange(Number(e.target.value))}
-        className="h-1.5 flex-1 cursor-pointer accent-primary"
+        className="h-1.5 min-w-0 flex-1 cursor-pointer accent-primary"
         aria-label={label}
       />
-      <span className="w-9 text-right font-mono text-xs text-muted-foreground">
-        {Math.min(max, Math.round(valuePct))}%
+      <span className="w-9 shrink-0 whitespace-nowrap text-right font-mono text-xs text-muted-foreground">
+        {pct}%
       </span>
     </DialogRow>
   );
@@ -638,7 +813,7 @@ function TimeRow({
           const v = datetimeLocalToEpoch(e.target.value);
           if (v != null) onChange(v);
         }}
-        className="h-7 w-full rounded-md border border-border bg-background/80 px-2 font-mono text-xs text-foreground focus:border-primary focus:outline-none"
+        className="h-7 w-full min-w-0 rounded-md border border-border bg-background/80 px-2 font-mono text-xs text-foreground focus:border-primary focus:outline-none"
       />
     </DialogRow>
   );
@@ -667,14 +842,14 @@ function LineStyleSegmented({
           aria-pressed={value === style}
           onClick={() => onChange(style)}
           className={cn(
-            "flex h-7 w-10 items-center justify-center border-l border-border first:border-l-0",
+            "flex h-7 w-9 items-center justify-center border-l border-border first:border-l-0",
             value === style
               ? "bg-primary/20 text-primary"
               : "text-muted-foreground hover:bg-secondary hover:text-foreground",
           )}
         >
           <span
-            className="block w-6"
+            className="block w-5"
             style={{ borderTop: `2px ${style === "solid" ? "solid" : style} currentColor` }}
           />
         </button>
@@ -708,7 +883,7 @@ function WidthSegmented({
           aria-pressed={value === w}
           onClick={() => onChange(w)}
           className={cn(
-            "flex h-7 w-8 items-center justify-center border-l border-border first:border-l-0",
+            "flex h-7 w-7 items-center justify-center border-l border-border first:border-l-0",
             value === w
               ? "bg-primary/20 text-primary"
               : "text-muted-foreground hover:bg-secondary hover:text-foreground",
@@ -777,7 +952,7 @@ function PlacementPicker({
           }),
         )}
       </div>
-      <span className="text-xs capitalize text-muted-foreground">
+      <span className="whitespace-nowrap text-xs capitalize text-muted-foreground">
         {value.v} · {value.h}
       </span>
     </DialogRow>
@@ -849,6 +1024,10 @@ function DrawingSettingsDialogInner({
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (templateMenuOpen) {
+        if (e.key === "Escape") setTemplateMenuOpen(false);
+        return;
+      }
       if (e.key === "Escape") {
         onUpdate(snapshot);
         onClose();
@@ -864,7 +1043,7 @@ function DrawingSettingsDialogInner({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [snapshot, drawing, onUpdate, onClose]);
+  }, [snapshot, drawing, onUpdate, onClose, templateMenuOpen]);
 
   const title =
     drawing.type === "trendline"
@@ -876,13 +1055,13 @@ function DrawingSettingsDialogInner({
       data-drag-panel="drawing-settings"
       role="dialog"
       aria-label={`${title} settings`}
-      className="fixed right-3 top-14 z-50 flex max-h-[calc(100dvh-72px)] w-[390px] max-w-[calc(100vw-24px)] flex-col overflow-y-auto rounded-xl border border-border bg-card shadow-2xl"
+      className="fixed right-3 top-14 z-50 flex max-h-[calc(100dvh-72px)] w-[440px] max-w-[calc(100vw-24px)] flex-col rounded-xl border border-border bg-card shadow-2xl"
       style={drag.style}
     >
         {/* Header */}
         <div
           onPointerDown={drag.onPointerDown}
-          className="flex cursor-grab select-none items-center justify-between px-5 pt-4 pb-2 active:cursor-grabbing"
+          className="flex cursor-grab select-none items-center justify-between px-4 pt-4 pb-2 active:cursor-grabbing sm:px-5"
         >
           <div className="flex items-center gap-2">
             <span className="text-[16px] font-semibold tracking-tight text-foreground">{title}</span>
@@ -890,7 +1069,7 @@ function DrawingSettingsDialogInner({
           </div>
           <button
             type="button"
-            onClick={handleCancel}
+            onClick={handleOk}
             aria-label="Close"
             className="rounded-md p-1 text-muted-foreground hover:bg-secondary hover:text-foreground"
           >
@@ -899,7 +1078,7 @@ function DrawingSettingsDialogInner({
         </div>
 
         {/* TradingView 4-Tab Bar (Style | Text | Coordinates | Visibility) */}
-        <div role="tablist" className="flex gap-5 border-b border-border px-5">
+        <div role="tablist" className="flex gap-4 border-b border-border px-4 sm:gap-5 sm:px-5">
           {tabs.map((t) => {
             const active = activeTab === t.id;
             return (
@@ -923,7 +1102,7 @@ function DrawingSettingsDialogInner({
         </div>
 
         {/* Tab Body */}
-        <div className="max-h-[380px] overflow-y-auto px-5 py-4 space-y-1">
+        <div className="max-h-[380px] min-h-0 overflow-y-auto px-4 py-4 space-y-1 sm:px-5">
           {activeTab === "style" && (
             <>
               <DialogRow label="Line">
@@ -955,30 +1134,50 @@ function DrawingSettingsDialogInner({
                   <div className="pt-3 pb-1 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
                     Position
                   </div>
-                  <DialogRow label="Profit / Loss">
-                    <TvColorBox
-                      title="Profit zone color"
-                      value={drawing.profitColor ?? "#089981"}
-                      fallback="#089981"
-                      onChange={(profitColor) => patch({ profitColor })}
-                    />
-                    <TvColorBox
-                      title="Loss zone color"
-                      value={drawing.lossColor ?? "#f23645"}
-                      fallback="#f23645"
-                      onChange={(lossColor) => patch({ lossColor })}
-                    />
-                    <TvColorBox
-                      title="Entry line color"
-                      value={drawing.posEntryColor ?? "#d1d4dc"}
-                      fallback="#d1d4dc"
-                      onChange={(posEntryColor) => patch({ posEntryColor })}
-                    />
-                    <span className="text-xs text-muted-foreground">profit · loss · entry</span>
+                  <DialogRow label="Zone colors">
+                    {(
+                      [
+                        {
+                          label: "Profit",
+                          title: "Profit zone color",
+                          value: drawing.profitColor ?? "#089981",
+                          fallback: "#089981",
+                          onChange: (profitColor: string) => patch({ profitColor }),
+                        },
+                        {
+                          label: "Loss",
+                          title: "Loss zone color",
+                          value: drawing.lossColor ?? "#f23645",
+                          fallback: "#f23645",
+                          onChange: (lossColor: string) => patch({ lossColor }),
+                        },
+                        {
+                          label: "Entry",
+                          title: "Entry line color",
+                          value: drawing.posEntryColor ?? "#d1d4dc",
+                          fallback: "#d1d4dc",
+                          onChange: (posEntryColor: string) => patch({ posEntryColor }),
+                        },
+                      ] as const
+                    ).map((swatch) => (
+                      <span
+                        key={swatch.label}
+                        className="flex shrink-0 flex-col items-center gap-1"
+                      >
+                        <TvColorBox
+                          title={swatch.title}
+                          value={swatch.value}
+                          fallback={swatch.fallback}
+                          onChange={swatch.onChange}
+                        />
+                        <span className="whitespace-nowrap text-[11px] leading-none text-muted-foreground">
+                          {swatch.label}
+                        </span>
+                      </span>
+                    ))}
                   </DialogRow>
                   <OpacityRow
                     label="Zone fill"
-                    max={12}
                     valuePct={(drawing.fillOpacity ?? 0.07) * 100}
                     onChange={(pct) => patch({ fillOpacity: pct / 100 })}
                   />
@@ -1004,7 +1203,7 @@ function DrawingSettingsDialogInner({
                       className="w-full"
                     />
                   </DialogRow>
-                  <div className="flex items-center gap-4 py-1.5">
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 py-1.5">
                     <span className="text-[12.5px] text-foreground">Show</span>
                     {(
                       [
@@ -1158,11 +1357,12 @@ function DrawingSettingsDialogInner({
                     type="range"
                     min={0}
                     max={100}
+                    aria-label="Background opacity"
                     value={Math.round((drawing.fillOpacity ?? 0.14) * 100)}
                     onChange={(e) => patch({ fillOpacity: Number(e.target.value) / 100 })}
-                    className="h-1.5 flex-1 cursor-pointer accent-primary"
+                    className="h-1.5 min-w-0 flex-1 cursor-pointer accent-primary"
                   />
-                  <span className="w-9 text-right font-mono text-xs text-muted-foreground">
+                  <span className="w-9 shrink-0 whitespace-nowrap text-right font-mono text-xs text-muted-foreground">
                     {Math.round((drawing.fillOpacity ?? 0.14) * 100)}%
                   </span>
                 </DialogRow>
@@ -1183,7 +1383,7 @@ function DrawingSettingsDialogInner({
                         .filter((n) => Number.isFinite(n));
                       if (levels.length > 0) patch({ fibLevels: levels });
                     }}
-                    className="h-7 w-full rounded-md border border-border bg-background/80 px-2 text-xs text-foreground"
+                    className="h-7 w-full min-w-0 rounded-md border border-border bg-background/80 px-2 text-xs text-foreground"
                   />
                 </DialogRow>
               )}
@@ -1199,7 +1399,7 @@ function DrawingSettingsDialogInner({
 
           {activeTab === "text" && (
             <div className="space-y-3">
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <TvColorBox
                   title="Text color"
                   value={textColorOf(drawing)}
@@ -1210,7 +1410,7 @@ function DrawingSettingsDialogInner({
                   value={String(drawing.fontSize ?? 14)}
                   options={FONT_SIZES.map((s) => ({ value: String(s), label: `${s}` }))}
                   onChange={(v) => patch({ fontSize: Number(v) })}
-                  className="min-w-0 w-18"
+                  className="w-[72px] shrink-0"
                 />
                 <button
                   type="button"
@@ -1247,7 +1447,7 @@ function DrawingSettingsDialogInner({
                 }
                 onChange={(textAlignH, textAlignV) => patch({ textAlignH, textAlignV })}
               />
-              <div className="flex items-center gap-5">
+              <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
                 <label className="flex cursor-pointer items-center gap-2 text-xs">
                   <input
                     type="checkbox"
@@ -1463,12 +1663,12 @@ function DrawingSettingsDialogInner({
                           drawing.riskMode === "amount" ? { riskAmount: v } : { riskPct: v },
                         );
                       }}
-                      className="h-7 w-28 rounded-md border border-border bg-background/80 px-2.5 text-right font-mono text-xs text-foreground focus:border-primary focus:outline-none"
+                      className="h-7 w-28 min-w-0 flex-1 rounded-md border border-border bg-background/80 px-2.5 text-right font-mono text-xs text-foreground focus:border-primary focus:outline-none sm:flex-none"
                     />
                     <TvSelect
                       value={drawing.riskMode === "amount" ? "amount" : "pct"}
                       options={[
-                        { value: "pct", label: "% of account" },
+                        { value: "pct", label: "% of acc." },
                         { value: "amount", label: "$ amount" },
                       ]}
                       onChange={(v) => patch({ riskMode: v })}
@@ -1478,7 +1678,7 @@ function DrawingSettingsDialogInner({
                   <NumRow
                     label="Contract size"
                     value={drawing.contractSize ?? (symbolContractSize > 0 ? symbolContractSize : 1)}
-                    suffix="units / lot"
+                    suffix="units/lot"
                     onChange={(contractSize) => patch({ contractSize })}
                   />
                   <NumRow
@@ -1490,7 +1690,7 @@ function DrawingSettingsDialogInner({
                   <NumRow
                     label="Qty precision"
                     value={drawing.qtyPrecision ?? 2}
-                    suffix="decimals"
+                    suffix="dec."
                     onChange={(qtyPrecision) =>
                       patch({ qtyPrecision: Math.min(8, Math.max(0, Math.round(qtyPrecision))) })
                     }
@@ -1510,7 +1710,7 @@ function DrawingSettingsDialogInner({
                       );
                     }
                     return (
-                      <p className="py-1.5 font-mono text-xs text-muted-foreground">
+                      <p className="py-1.5 font-mono text-xs leading-relaxed text-muted-foreground">
                         {formatLots(calc, drawing.qtyPrecision ?? 2)} {calc.qtyUnit} · TP{" "}
                         {formatMoney(calc.tpPnl)} · SL {formatMoney(calc.slPnl)} · RR{" "}
                         {calc.rr.toFixed(2)}
@@ -1545,7 +1745,7 @@ function DrawingSettingsDialogInner({
                   />
                 );
               })}
-              <div className="flex gap-2 pt-2">
+              <div className="flex flex-wrap gap-2 pt-2">
                 <button
                   type="button"
                   onClick={() =>
@@ -1573,10 +1773,13 @@ function DrawingSettingsDialogInner({
         </div>
 
         {/* Footer: Template ▾ (left) | Cancel + Ok (right) */}
-        <div className="flex items-center justify-between border-t border-border px-5 py-3">
+        <div className="flex items-center justify-between gap-2 border-t border-border px-4 py-3 sm:px-5">
           <div className="relative">
             <button
               type="button"
+              data-template-toggle="true"
+              aria-haspopup="menu"
+              aria-expanded={templateMenuOpen}
               onClick={() => setTemplateMenuOpen((v) => !v)}
               className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border px-3 text-xs font-medium text-foreground hover:bg-secondary"
             >
@@ -1584,66 +1787,22 @@ function DrawingSettingsDialogInner({
               <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
             </button>
             {templateMenuOpen && (
-              <div className="absolute left-0 bottom-full mb-1.5 z-50 w-48 rounded-lg border border-border bg-card py-1 shadow-2xl text-xs">
-                <button
-                  type="button"
-                  onClick={() => {
-                    const name = window.prompt("Template name")?.trim();
-                    if (name) {
-                      saveTemplate(name, drawing);
-                      setAllTemplates(getTemplates());
-                    }
-                    setTemplateMenuOpen(false);
-                  }}
-                  className="flex w-full items-center px-3 py-1.5 text-left hover:bg-secondary"
-                >
-                  Save as…
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setTypeDefault(drawing.type, drawing);
-                    setTemplateMenuOpen(false);
-                  }}
-                  className="flex w-full items-center px-3 py-1.5 text-left hover:bg-secondary"
-                >
-                  Set as default
-                </button>
-                {templates.length > 0 && (
-                  <>
-                    <div className="my-1 border-t border-border" />
-                    {templates.map((t) => (
-                      <div
-                        key={`${t.toolType ?? "any"}:${t.name}`}
-                        className="group flex w-full items-center hover:bg-secondary"
-                      >
-                        <button
-                          type="button"
-                          onClick={() => {
-                            patch(t.style);
-                            setTemplateMenuOpen(false);
-                          }}
-                          className="flex-1 truncate px-3 py-1.5 text-left"
-                        >
-                          {t.name}
-                        </button>
-                        <button
-                          type="button"
-                          title={`Delete template "${t.name}"`}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            deleteTemplate(t.name, t.toolType);
-                            setAllTemplates(getTemplates());
-                          }}
-                          className="mr-1.5 rounded p-0.5 text-muted-foreground opacity-0 group-hover:opacity-100 hover:bg-background hover:text-sell"
-                        >
-                          <X className="h-3 w-3" />
-                        </button>
-                      </div>
-                    ))}
-                  </>
-                )}
-              </div>
+              <DrawingTemplateMenu
+                templates={templates}
+                onApply={(t) => patch(t.style)}
+                onSave={(name, overwrite) => {
+                  if (overwrite) deleteTemplate(name);
+                  saveTemplate(name, drawing);
+                  setAllTemplates(getTemplates());
+                }}
+                onSetDefault={() => setTypeDefault(drawing.type, drawing)}
+                onDelete={(t) => {
+                  deleteTemplate(t.name, t.toolType);
+                  setAllTemplates(getTemplates());
+                }}
+                onClose={() => setTemplateMenuOpen(false)}
+                className="absolute bottom-full left-0 mb-1.5"
+              />
             )}
           </div>
 

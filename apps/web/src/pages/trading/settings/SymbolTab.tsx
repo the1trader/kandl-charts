@@ -190,7 +190,7 @@ export function SymbolTab({ prefs, isDark }: { prefs: ChartPreferences; isDark: 
       <SliderRow
         label="Body opacity"
         value={prefs.candleOpacity}
-        min={20}
+        min={0}
         max={100}
         formatValue={(v) => `${v}%`}
         onChange={(v) => set({ candleOpacity: v })}

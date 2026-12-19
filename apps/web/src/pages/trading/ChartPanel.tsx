@@ -136,8 +136,8 @@ import {
   type PriceAlertItem,
 } from "../../adapter/kandl-hub.ts";
 import {
+  barCloseCountdownText,
   detectSeriesAlignment,
-  formatCountdown,
   getCandleBucketTime,
   getCandleCloseTimeMs,
   getMinMove,
@@ -145,6 +145,7 @@ import {
   toUnixMs,
   toUnixSeconds,
 } from "./utils.ts";
+import { isMarketOpenNow } from "./marketHours.ts";
 
 // ── Staleness recovery ─────────────────────────────────────────────────────
 // Shared by the live-candle and tick-smoothing effects so either path can
@@ -1572,12 +1573,12 @@ export function ChartPanel({
 
   // OHLCV legend state
   const [legend, setLegend] = useState<OhlcvLegend | null>(null);
-  // Candle countdown state. `countdownText` blanks it for weekly bars (>24h)
-  // while showing accurate session-aligned close countdowns on 1m..1d.
+  // Candle countdown state: session-aligned time to the forming bar's
+  // close for every timeframe (W/M show the period close as "Xd H:MM").
+  // Empty while the market is closed or replaying — there is no forming
+  // bar to count to, and the banner already carries the opens-in time.
   const [countdown, setCountdown] = useState("");
-  const countdownIntervalMs = timeframeMs(timeframe);
-  const countdownText =
-    countdownIntervalMs && countdownIntervalMs <= 86_400_000 ? countdown : "";
+  const countdownText = countdown;
   // True once the legend has been restored to the latest bar after the crosshair
   // left the series — prevents re-setting (and re-rendering) on every off-series
   // mouse move while the cursor sits outside the plotted data.
@@ -1713,6 +1714,7 @@ export function ChartPanel({
   const stayInModeRef = useRef(stayInDrawingMode);
   const accountEquityRef = useRef(accountEquity);
   const symbolInfoRef = useRef(symbolInfo);
+  const tickTimestampRef = useRef<number | null>(null);
   const styleDefaultsRef = useRef(getStyleDefaults());
   const onAddDrawingRef = useRef(onAddDrawing);
   const onUpdateDrawingRef = useRef(onUpdateDrawing);
@@ -1737,6 +1739,9 @@ export function ChartPanel({
     accountEquityRef.current = accountEquity;
     drawingManagerRef.current?.setAccountEquity(accountEquity);
   }, [accountEquity]);
+  useEffect(() => {
+    tickTimestampRef.current = tick ? toUnixMs(tick.timestamp) : null;
+  }, [tick]);
   useEffect(() => {
     symbolInfoRef.current = symbolInfo;
     drawingManagerRef.current?.setContractSize(symbolInfo?.contractSize ?? 0);
@@ -2618,7 +2623,7 @@ export function ChartPanel({
       window.removeEventListener("kandl:reset-view", onReset);
       window.removeEventListener("kandl:open-object-tree", onOpenObjTree);
     };
-  }, [isActivePane, selectedSymbol, timeframe, useUnifiedPriceCountdown, lastPriceY, chartPrefs.showSymbolLastPriceLabel, countdownAnchorPrice, effectiveDigits, countdownText, legend, colors, isDark, chartPrefs.timezone, lastPriceMetric.scaleWidth, activeScaleSide, handleResetView, openChartSettings]);
+  }, [isActivePane, selectedSymbol, timeframe, tick, useUnifiedPriceCountdown, lastPriceY, chartPrefs.showSymbolLastPriceLabel, countdownAnchorPrice, effectiveDigits, countdownText, legend, colors, isDark, marketStatus, sessionAlignment, chartPrefs.timezone, lastPriceMetric.scaleWidth, activeScaleSide, handleResetView, openChartSettings, symbolInfo, isReplaying]);
 
   // ── Replay trade event markers ─────────────────────────────
   useEffect(() => {
@@ -2652,22 +2657,25 @@ export function ChartPanel({
   ]);
 
   // ── Candle close countdown timer ───────────────────────────
-  // Aligns 4H and 1D countdowns to the active series session alignment (NY 5pm
-  // close vs UTC midnight) so the timer matches actual bar close boundaries.
+  // Counts to the forming bar's close on the active series session
+  // alignment (NY 5pm close vs UTC midnight), for every timeframe.
+  // Hidden while the market is closed (same marketHours decision as the
+  // Market closed banner — bucket math alone invents a phantom weekend
+  // bar and counts to it) and while replaying (wall clock is not the
+  // replay cursor). Hyperliquid markets trade around the clock.
   useEffect(() => {
-    const intervalMs = timeframeMs(timeframe);
-    if (!intervalMs || intervalMs > 86_400_000) return;
     const tick = () => {
       const now = Date.now();
-      const bucketStartSec = getCandleBucketTime(now, timeframe, sessionAlignment);
-      const nextBucketStart = getCandleCloseTimeMs(bucketStartSec, timeframe, sessionAlignment);
-      const remainingSec = Math.max(0, (nextBucketStart - now) / 1000);
-      setCountdown(formatCountdown(remainingSec));
+      const marketOpen =
+        !isReplaying &&
+        (isHyperliquidMode() ||
+          isMarketOpenNow(symbolInfoRef.current, now, tickTimestampRef.current));
+      setCountdown(barCloseCountdownText(now, timeframe, sessionAlignment, marketOpen) ?? "");
     };
     tick();
     const id = setInterval(tick, 1000);
     return () => clearInterval(id);
-  }, [timeframe, sessionAlignment]);
+  }, [timeframe, sessionAlignment, isReplaying]);
 
   // ── Create / destroy the chart instance ────────────────────
   useEffect(() => {

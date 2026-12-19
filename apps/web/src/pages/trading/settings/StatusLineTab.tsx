@@ -134,7 +134,7 @@ export function StatusLineTab({ prefs }: { prefs: ChartPreferences }) {
               disabled={!prefs.showStatusBackground}
               value={prefs.statusBackgroundOpacity}
               onChange={(e) => set({ statusBackgroundOpacity: Number(e.target.value) })}
-              className="h-1.5 w-28 cursor-pointer accent-[#2962ff] disabled:opacity-40"
+              className="h-1.5 w-28 min-w-0 flex-1 cursor-pointer accent-[#2962ff] disabled:opacity-40"
             />
             <span className="w-8 text-right font-mono text-xs text-muted-foreground">
               {prefs.statusBackgroundOpacity}%

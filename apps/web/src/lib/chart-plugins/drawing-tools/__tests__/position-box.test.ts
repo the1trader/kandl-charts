@@ -2,9 +2,14 @@ import { describe, expect, it } from "vitest";
 import { hexToRgba, posFillAlpha, POS_FILL_MAX } from "../renderers";
 
 describe("position box translucency", () => {
-  it("clamps heavy saved fillOpacity to the clean max", () => {
-    expect(posFillAlpha(0.45)).toBe(POS_FILL_MAX);
-    expect(posFillAlpha(1)).toBe(POS_FILL_MAX);
+  it("honours the full 0-100% zone fill range (default 7% is not a cap)", () => {
+    // Regression: slider + renderer both capped zone fill at 12%.
+    expect(POS_FILL_MAX).toBe(1);
+    expect(posFillAlpha(0.45)).toBe(0.45);
+    expect(posFillAlpha(1)).toBe(1);
+    expect(posFillAlpha(1.5)).toBe(1);
+    expect(posFillAlpha(-0.2)).toBe(0);
+    // New positions keep the tasteful default; existing values are kept.
     expect(posFillAlpha(undefined)).toBe(0.07);
     expect(posFillAlpha(0.05)).toBe(0.05);
     expect(posFillAlpha(0)).toBe(0);

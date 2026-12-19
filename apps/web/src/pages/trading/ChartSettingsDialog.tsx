@@ -341,10 +341,10 @@ function ChartSettingsDialogInner(props: ChartSettingsDialogProps) {
         </div>
 
         {/* 2-Column TradingView Body */}
-        <div className="flex min-h-0 flex-1">
+        <div className="flex min-h-0 flex-1 flex-col min-[640px]:flex-row">
           <nav
             aria-label="Settings categories"
-            className="w-[208px] shrink-0 border-r border-border p-2.5 space-y-0.5 select-none"
+            className="flex shrink-0 gap-0.5 overflow-x-auto border-b border-border p-2 select-none min-[640px]:block min-[640px]:w-[208px] min-[640px]:space-y-0.5 min-[640px]:overflow-x-visible min-[640px]:border-b-0 min-[640px]:border-r min-[640px]:p-2.5"
           >
             {TABS.map((t) => {
               const active = tab === t.id;
@@ -354,7 +354,7 @@ function ChartSettingsDialogInner(props: ChartSettingsDialogProps) {
                   type="button"
                   onClick={() => setTab(t.id)}
                   className={cn(
-                    "flex w-full items-center gap-2.5 rounded-md px-3 py-2.5 text-left text-[13.5px] transition-colors",
+                    "flex shrink-0 items-center gap-2.5 whitespace-nowrap rounded-md px-3 py-2.5 text-left text-[13.5px] transition-colors min-[640px]:w-full",
                     active
                       ? "bg-secondary text-foreground font-semibold"
                       : "text-foreground-secondary hover:bg-secondary hover:text-foreground",
@@ -369,7 +369,7 @@ function ChartSettingsDialogInner(props: ChartSettingsDialogProps) {
             })}
           </nav>
 
-          <div ref={bodyRef} className="min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-6 py-4 [scrollbar-width:thin]">
+          <div ref={bodyRef} className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden px-4 py-4 [scrollbar-width:thin] min-[640px]:px-6">
             {tab === "symbol" && <SymbolTab prefs={prefs} isDark={isDark} />}
             {tab === "status" && <StatusLineTab prefs={prefs} />}
             {tab === "scales" && <ScalesLinesTab prefs={prefs} isDark={isDark} />}
