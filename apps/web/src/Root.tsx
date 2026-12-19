@@ -6,6 +6,8 @@ import type { OpenChartsAdapter } from "./adapter/types.ts";
 import { chooseAdapter } from "./adapterChoice.ts";
 import { LandingPage } from "./landing/LandingPage.tsx";
 import {
+  ADMIN_DESCRIPTION,
+  ADMIN_TITLE,
   CHART_DESCRIPTION,
   CHART_TITLE,
   FORGOT_PASSWORD_DESCRIPTION,
@@ -29,6 +31,7 @@ import { AuthGateProvider } from "./auth/index.ts";
 import { ForgotPasswordPage } from "./auth/ForgotPasswordPage.tsx";
 import { ResetPasswordPage } from "./auth/ResetPasswordPage.tsx";
 import { VerifyEmailPage } from "./auth/VerifyEmailPage.tsx";
+import { AdminPage } from "./auth/AdminPage.tsx";
 import { captureInviteCode } from "./auth/invite.ts";
 import { registerAllSyncEntities } from "./sync/registerEntities.ts";
 import { bootstrapUserSync } from "./sync/userSync.ts";
@@ -171,7 +174,9 @@ export function Root() {
               ? RESET_PASSWORD_TITLE
               : route === "invite"
                 ? INVITE_TITLE
-                : LANDING_TITLE;
+                : route === "admin"
+                  ? ADMIN_TITLE
+                  : LANDING_TITLE;
     let meta = document.querySelector<HTMLMetaElement>('meta[name="description"]');
     if (!meta) {
       meta = document.createElement("meta");
@@ -189,7 +194,9 @@ export function Root() {
               ? RESET_PASSWORD_DESCRIPTION
               : route === "invite"
                 ? INVITE_DESCRIPTION
-                : LANDING_DESCRIPTION;
+                : route === "admin"
+                  ? ADMIN_DESCRIPTION
+                  : LANDING_DESCRIPTION;
   }, [route]);
 
   const navigate = (href: string) => {
@@ -210,6 +217,14 @@ export function Root() {
   }
 
   if (route === "chart") return <TerminalRoute />;
+
+  if (route === "admin") {
+    return (
+      <div className="opencharts" style={{ height: "100%", width: "100%" }}>
+        <AdminPage onNavigate={navigate} />
+      </div>
+    );
+  }
 
   if (route === "forgot-password") {
     return (

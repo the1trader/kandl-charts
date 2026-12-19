@@ -1083,7 +1083,7 @@ function AccountCluster({
                 className={itemClass}
                 onClick={() => {
                   setMenuOpen(false);
-                  window.dispatchEvent(new CustomEvent("kandl:open-profile"));
+                  window.location.assign("/admin");
                 }}
               >
                 Club invites &amp; stats

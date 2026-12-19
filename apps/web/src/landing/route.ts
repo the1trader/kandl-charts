@@ -18,7 +18,8 @@ export type AppRoute =
   | "invite"
   | "verify-email"
   | "forgot-password"
-  | "reset-password";
+  | "reset-password"
+  | "admin";
 
 export const LANDING_TITLE = "Kandl Charts — Live Forex & Metals Charting, Free to Watch";
 export const LANDING_DESCRIPTION =
@@ -39,6 +40,10 @@ export const FORGOT_PASSWORD_DESCRIPTION =
 export const RESET_PASSWORD_TITLE = "Set a new password — Kandl Charts";
 export const RESET_PASSWORD_DESCRIPTION =
   "Choose a new password for your Kandl Charts account.";
+
+export const ADMIN_TITLE = "Kandl Admin";
+export const ADMIN_DESCRIPTION =
+  "Kandl club admin: live stats, access requests, members and invites.";
 
 export const INVITE_TITLE = "Club member invite — Kandl Charts";
 export const INVITE_DESCRIPTION =
@@ -77,6 +82,7 @@ export function resolveRoute(pathname: string): AppRoute {
   if (path === "/verify-email") return "verify-email";
   if (path === "/forgot-password") return "forgot-password";
   if (path === "/reset-password") return "reset-password";
+  if (path === "/admin") return "admin";
   return "landing";
 }
 
@@ -89,7 +95,8 @@ export function isUnknownPath(pathname: string): boolean {
     path !== "/invite" &&
     path !== "/verify-email" &&
     path !== "/forgot-password" &&
-    path !== "/reset-password"
+    path !== "/reset-password" &&
+    path !== "/admin"
   );
 }
 
