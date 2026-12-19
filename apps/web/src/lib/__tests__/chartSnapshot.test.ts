@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  AXIS_BADGE_COUNTDOWN_HEIGHT,
+  AXIS_BADGE_COUNTDOWN_PX,
+  AXIS_BADGE_MIN_WIDTH,
+  AXIS_BADGE_PRICE_PX,
+  AXIS_BADGE_RADIUS,
+  AXIS_BADGE_STACKED_HEIGHT,
   drawKandlMark,
   drawSnapshotAxisBadge,
   normalizeSnapshotUsername,
@@ -18,6 +24,7 @@ import {
   snapshotOverlayLayout,
   snapshotPillLayout,
   snapshotPillText,
+  snapshotPixelRatio,
   snapshotScale,
   snapshotTimestampLabel,
   snapshotUsernameLabel,
@@ -276,6 +283,25 @@ describe("snapshotScale", () => {
     expect(snapshotScale(0.5)).toBe(1);
     expect(snapshotScale(2)).toBe(2);
     expect(snapshotScale(4)).toBe(3);
+  });
+});
+
+describe("axis badge parity with on-chart PriceAxisCountdownBadge", () => {
+  it("constants match the overlay classes (min-w-58, 30/16px, 11/10px, r2)", () => {
+    expect(AXIS_BADGE_MIN_WIDTH).toBe(58);
+    expect(AXIS_BADGE_STACKED_HEIGHT).toBe(2 + 14 + 12 + 2);
+    expect(AXIS_BADGE_COUNTDOWN_HEIGHT).toBe(1 + 14 + 1);
+    expect(AXIS_BADGE_PRICE_PX).toBe(11);
+    expect(AXIS_BADGE_COUNTDOWN_PX).toBe(10);
+    expect(AXIS_BADGE_RADIUS).toBe(2);
+  });
+
+  it("snapshotPixelRatio derives scale from canvas vs CSS width, never assumes DPR", () => {
+    expect(snapshotPixelRatio(3696, 1848, 2)).toBe(2);
+    // CSS-sized canvas on a retina display must NOT double-scale overlays.
+    expect(snapshotPixelRatio(1848, 1848, 2)).toBe(1);
+    expect(snapshotPixelRatio(0, 1848, 2)).toBe(2);
+    expect(snapshotPixelRatio(1848, 0, undefined)).toBe(1);
   });
 });
 

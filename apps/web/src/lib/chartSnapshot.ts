@@ -117,6 +117,38 @@ export function snapshotScale(pixelRatio: number | null | undefined): number {
 }
 
 /**
+ * True device-px-per-CSS-px of a captured canvas, derived from the
+ * canvas itself vs the chart element's CSS width — never assumed from
+ * window.devicePixelRatio. If takeScreenshot ever returns a CSS-sized
+ * canvas on a retina display, assuming DPR would draw every overlay
+ * (badge, pill, logo) at double size; deriving it cannot. Falls back
+ * to the supplied ratio when widths are unavailable.
+ */
+export function snapshotPixelRatio(
+  canvasWidth: number,
+  cssWidth: number,
+  fallback?: number,
+): number {
+  if (canvasWidth > 0 && cssWidth > 0) return canvasWidth / cssWidth;
+  return fallback && Number.isFinite(fallback) && fallback > 0 ? fallback : 1;
+}
+
+/**
+ * On-chart axis badge geometry (CSS px), mirroring
+ * PriceAxisCountdownBadge in ChartOverlayWidgets.tsx exactly:
+ * min-w-[58px], stacked py-[2px] + 11px/14 price + 10px/12 countdown
+ * = 30px, countdown-only py-[1px] + 10px/14 = 16px, rounded-[2px]
+ * inner corner. Single source for the snapshot replication; the
+ * parity test pins these numbers to the overlay's classes.
+ */
+export const AXIS_BADGE_MIN_WIDTH = 58;
+export const AXIS_BADGE_STACKED_HEIGHT = 30;
+export const AXIS_BADGE_COUNTDOWN_HEIGHT = 16;
+export const AXIS_BADGE_RADIUS = 2;
+export const AXIS_BADGE_PRICE_PX = 11;
+export const AXIS_BADGE_COUNTDOWN_PX = 10;
+
+/**
  * Snapshot branding geometry (CSS px, scaled by pixel ratio at draw
  * time). Fine-tuned glass pill (Thomas, 2026-12-19 v4: v3 pill a bit
  * too big/ugly — smaller, lighter glass, no price in the pill since
@@ -333,7 +365,7 @@ export function snapshotAxisBadgeLayout(
   const width =
     badge.scaleWidth && badge.scaleWidth >= 46
       ? Math.round(badge.scaleWidth)
-      : 58;
+      : AXIS_BADGE_MIN_WIDTH;
   const hasPrice = Boolean(badge.priceText);
   return {
     x: badge.side === "left" ? 0 : outWidthCss - width,
@@ -341,7 +373,7 @@ export function snapshotAxisBadgeLayout(
       ? Math.max(4, Math.round(badge.y - 10))
       : Math.max(12, Math.round(badge.y + 9)),
     width,
-    height: hasPrice ? 30 : 16,
+    height: hasPrice ? AXIS_BADGE_STACKED_HEIGHT : AXIS_BADGE_COUNTDOWN_HEIGHT,
     hasPrice,
   };
 }
@@ -388,7 +420,7 @@ export function drawSnapshotAxisBadge(
   const y = layout.y * s;
   const width = layout.width * s;
   const height = layout.height * s;
-  const r = 2 * s;
+  const r = AXIS_BADGE_RADIUS * s;
   const bg = opaqueBadgeColor(badge.color || "#363a45");
   ctx.save();
   ctx.fillStyle = bg;
@@ -413,13 +445,13 @@ export function drawSnapshotAxisBadge(
   const centreX = x + width / 2;
   if (layout.hasPrice) {
     // py-[2px]: price line 14px, countdown line 12px.
-    ctx.font = font(600, 11);
+    ctx.font = font(600, AXIS_BADGE_PRICE_PX);
     ctx.fillText(badge.priceText as string, centreX, y + (2 + 7) * s);
     ctx.globalAlpha = 0.9;
-    ctx.font = font(500, 10);
+    ctx.font = font(500, AXIS_BADGE_COUNTDOWN_PX);
     ctx.fillText(badge.countdownText, centreX, y + (2 + 14 + 6) * s);
   } else {
-    ctx.font = font(600, 10);
+    ctx.font = font(600, AXIS_BADGE_COUNTDOWN_PX);
     ctx.fillText(badge.countdownText, centreX, y + height / 2);
   }
   ctx.restore();

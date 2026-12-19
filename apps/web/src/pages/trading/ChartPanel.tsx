@@ -38,6 +38,7 @@ import {
   copyChartSnapshotToClipboard,
   downloadChartSnapshot,
   resolveSnapshotUsername,
+  snapshotPixelRatio,
 } from "../../lib/chartSnapshot.ts";
 import { applyPaneMargins } from "../../lib/custom-indicators/pane-layout.ts";
 import { BandsIndicator } from "../../lib/chart-plugins/bands-indicator/bands-indicator.ts";
@@ -2529,7 +2530,7 @@ export function ChartPanel({
   // Global toolbar / hotkey command bridge (snapshot, settings, reset view, object tree)
   useEffect(() => {
     if (!isActivePane) return;
-    const captureMeta = () => {
+    const captureMeta = (canvas: HTMLCanvasElement) => {
       // Photo = chart as rendered, no restructuring (Thomas 2026-12-19):
       // price/countdown honour user settings. takeScreenshot captures
       // the axes + native last-price label, but NOT the HTML unified
@@ -2562,7 +2563,13 @@ export function ChartPanel({
         // Capture stamp in the chart's timezone, not UTC.
         timezone: chartPrefs.timezone,
         axisBadge,
-        pixelRatio: window.devicePixelRatio,
+        // Derive scale from the captured canvas vs chart CSS width so
+        // overlays (badge/pill/logo) can never double-scale on retina.
+        pixelRatio: snapshotPixelRatio(
+          canvas.width,
+          chartRef.current?.chartElement().clientWidth ?? 0,
+          window.devicePixelRatio,
+        ),
       };
     };
     const onSnapshotCopy = () => {
@@ -2570,7 +2577,7 @@ export function ChartPanel({
       if (!chart) return;
       try {
         const canvas = chart.takeScreenshot();
-        void copyChartSnapshotToClipboard(canvas, captureMeta())
+        void copyChartSnapshotToClipboard(canvas, captureMeta(canvas))
           .then((outcome) => {
             if (outcome === "copied") {
               toast.success("Snapshot copied", "Chart PNG copied to your clipboard");
@@ -2588,7 +2595,7 @@ export function ChartPanel({
       if (!chart) return;
       try {
         const canvas = chart.takeScreenshot();
-        void downloadChartSnapshot(canvas, captureMeta())
+        void downloadChartSnapshot(canvas, captureMeta(canvas))
           .then(() => toast.success("Snapshot downloaded", `${selectedSymbol} ${intervalLabel(timeframe)} PNG`))
           .catch(() => toast.error("Download failed", "Could not export PNG"));
       } catch {
