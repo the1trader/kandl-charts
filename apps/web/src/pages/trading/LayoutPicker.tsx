@@ -107,7 +107,7 @@ export function LayoutPicker({
           aria-label="Select chart layout"
           className="fixed left-1/2 top-14 z-50 w-[248px] -translate-x-1/2 rounded-lg border border-border bg-card p-2.5 shadow-2xl sm:absolute sm:left-auto sm:right-0 sm:top-full sm:mt-1 sm:translate-x-0"
         >
-          <div className="px-0.5 pb-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+          <div className="px-0.5 pb-1.5 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
             Layout
           </div>
           <div className="grid grid-cols-3 gap-1">
@@ -132,7 +132,7 @@ export function LayoutPicker({
           </div>
 
           <div className="mt-2 border-t border-border pt-2">
-            <div className="px-0.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+            <div className="px-0.5 pb-1 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
               Sync in layout
             </div>
             {SYNC_ROWS.map(({ key, label, hint }) => {
@@ -149,7 +149,7 @@ export function LayoutPicker({
                 >
                   <span className="flex-1">
                     <span className="block text-xs font-medium text-foreground">{label}</span>
-                    <span className="block text-[10px] leading-tight text-muted-foreground">
+                    <span className="block text-xs leading-tight text-muted-foreground">
                       {hint}
                     </span>
                   </span>
@@ -172,7 +172,7 @@ export function LayoutPicker({
             })}
           </div>
 
-          <div className="px-0.5 pt-1.5 text-[10px] leading-tight text-muted-foreground">
+          <div className="px-0.5 pt-1.5 text-xs leading-tight text-muted-foreground">
             Tab switches chart · Alt+Enter maximizes
           </div>
         </div>

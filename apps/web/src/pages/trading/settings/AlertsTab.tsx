@@ -118,7 +118,7 @@ export function AlertsTab({ prefs }: { prefs: ChartPreferences }) {
           onTouchEnd={() => playAlertSound(prefs.alertSoundType, { force: true })}
           className="h-1.5 w-36 cursor-pointer accent-[#2962ff] disabled:opacity-40"
         />
-        <span className="w-9 text-right font-mono text-[11px] tabular-nums text-muted-foreground">
+        <span className="w-9 text-right font-mono text-xs tabular-nums text-muted-foreground">
           {soundVolPct}%
         </span>
       </TvRow>

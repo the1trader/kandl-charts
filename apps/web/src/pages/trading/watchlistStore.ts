@@ -31,6 +31,249 @@ const CUSTOM_KEY = "kandl_watchlist_custom_v1";
 const FLAGS_KEY = "kandl_watchlist_flags_v1";
 const COLS_KEY = "kandl_watchlist_cols_v1";
 const FAVORITES_KEY = "watchlist_favorites";
+const LISTS_KEY = "kandl_watchlist_lists_v1";
+export const MAIN_WATCHLIST_ID = "main";
+
+// ── Named watchlists ────────────────────────────────────────────────────
+// One account can hold several named lists, each with its own icon and
+// its own items/removed/custom slices. Favorites (★), flags and column
+// prefs stay global. The legacy slice keys above always mirror the
+// ACTIVE list, so existing readers (arrow-key navigation, panel state)
+// keep working unchanged; every legacy save also patches the active
+// list inside the lists slice. The main list is seeded (auto-appends
+// new feed symbols, today's behavior) and undeletable; user lists are
+// explicit-only so they never refill with the whole feed.
+
+export type WatchlistIconId =
+  | "list"
+  | "star"
+  | "bolt"
+  | "flame"
+  | "target"
+  | "globe"
+  | "diamond"
+  | "chart"
+  | "flag"
+  | "bookmark"
+  | "crown"
+  | "rocket";
+
+export const WATCHLIST_ICONS: ReadonlyArray<{ id: WatchlistIconId; label: string }> = [
+  { id: "list", label: "List" },
+  { id: "star", label: "Star" },
+  { id: "bolt", label: "Bolt" },
+  { id: "flame", label: "Flame" },
+  { id: "target", label: "Target" },
+  { id: "globe", label: "Globe" },
+  { id: "diamond", label: "Diamond" },
+  { id: "chart", label: "Chart" },
+  { id: "flag", label: "Flag" },
+  { id: "bookmark", label: "Bookmark" },
+  { id: "crown", label: "Crown" },
+  { id: "rocket", label: "Rocket" },
+];
+
+export interface NamedWatchlist {
+  id: string;
+  name: string;
+  icon: WatchlistIconId;
+  items: WatchlistItem[];
+  removed: string[];
+  custom: string[];
+  /** Seeded lists auto-append newly discovered feed symbols (main only). */
+  seeded: boolean;
+}
+
+export interface WatchlistListsState {
+  lists: NamedWatchlist[];
+  activeListId: string;
+}
+
+function isIconId(v: unknown): v is WatchlistIconId {
+  return WATCHLIST_ICONS.some((i) => i.id === v);
+}
+
+function sanitizeItems(raw: unknown): WatchlistItem[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.filter(
+    (item): item is WatchlistItem =>
+      Boolean(item) &&
+      typeof item === "object" &&
+      ((item as WatchlistItem).type === "section"
+        ? typeof (item as { id?: unknown }).id === "string" &&
+          typeof (item as { title?: unknown }).title === "string"
+        : (item as WatchlistItem).type === "symbol" &&
+          typeof (item as { symbol?: unknown }).symbol === "string"),
+  );
+}
+
+function sanitizeStrings(raw: unknown): string[] {
+  return Array.isArray(raw) ? raw.filter((x): x is string => typeof x === "string") : [];
+}
+
+function sanitizeList(raw: unknown): NamedWatchlist | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  if (typeof r.id !== "string" || typeof r.name !== "string") return null;
+  return {
+    id: r.id,
+    name: r.name,
+    icon: isIconId(r.icon) ? r.icon : "list",
+    items: sanitizeItems(r.items),
+    removed: sanitizeStrings(r.removed),
+    custom: sanitizeStrings(r.custom),
+    seeded: r.seeded === true,
+  };
+}
+
+/** Wrap legacy single-list slices into the main named list (migration). */
+export function migrateLegacyToLists(
+  items: WatchlistItem[],
+  removed: string[],
+  custom: string[],
+): WatchlistListsState {
+  return {
+    lists: [
+      {
+        id: MAIN_WATCHLIST_ID,
+        name: "Watchlist",
+        icon: "list",
+        items,
+        removed,
+        custom,
+        seeded: true,
+      },
+    ],
+    activeListId: MAIN_WATCHLIST_ID,
+  };
+}
+
+export function loadWatchlistLists(): WatchlistListsState {
+  const raw = readJson<unknown>(LISTS_KEY, null);
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+    const r = raw as Record<string, unknown>;
+    const lists = (Array.isArray(r.lists) ? r.lists : [])
+      .map(sanitizeList)
+      .filter((l): l is NamedWatchlist => l !== null);
+    if (lists.length > 0) {
+      if (!lists.some((l) => l.id === MAIN_WATCHLIST_ID)) {
+        lists.unshift(migrateLegacyToLists([], [], []).lists[0]!);
+      }
+      const activeListId =
+        typeof r.activeListId === "string" && lists.some((l) => l.id === r.activeListId)
+          ? r.activeListId
+          : MAIN_WATCHLIST_ID;
+      return { lists, activeListId };
+    }
+  }
+  // Pre-named-lists state: migrate the legacy slices verbatim.
+  return migrateLegacyToLists(loadWatchlistItems(), loadRemovedSymbols(), loadCustomSymbols());
+}
+
+export function saveWatchlistLists(state: WatchlistListsState): void {
+  writeJson(LISTS_KEY, state);
+}
+
+export function getActiveWatchlist(state: WatchlistListsState): NamedWatchlist {
+  return state.lists.find((l) => l.id === state.activeListId) ?? state.lists[0]!;
+}
+
+export function loadActiveWatchlist(): NamedWatchlist {
+  return getActiveWatchlist(loadWatchlistLists());
+}
+
+export function createNamedWatchlist(
+  state: WatchlistListsState,
+  name: string,
+  icon: WatchlistIconId,
+): { state: WatchlistListsState; id: string } {
+  const id = `list_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const list: NamedWatchlist = {
+    id,
+    name: name.trim() || "New list",
+    icon,
+    items: [],
+    removed: [],
+    custom: [],
+    seeded: false,
+  };
+  return { state: { lists: [...state.lists, list], activeListId: id }, id };
+}
+
+export function renameNamedWatchlist(
+  state: WatchlistListsState,
+  id: string,
+  name: string,
+  icon: WatchlistIconId,
+): WatchlistListsState {
+  return {
+    ...state,
+    lists: state.lists.map((l) =>
+      l.id === id ? { ...l, name: name.trim() || l.name, icon } : l,
+    ),
+  };
+}
+
+/** Delete a user list. The main list is undeletable; deleting the active
+ *  list falls back to main. */
+export function deleteNamedWatchlist(
+  state: WatchlistListsState,
+  id: string,
+): WatchlistListsState {
+  if (id === MAIN_WATCHLIST_ID) return state;
+  const lists = state.lists.filter((l) => l.id !== id);
+  return {
+    lists,
+    activeListId: state.activeListId === id ? MAIN_WATCHLIST_ID : state.activeListId,
+  };
+}
+
+export function updateNamedWatchlistSlices(
+  state: WatchlistListsState,
+  id: string,
+  patch: Partial<Pick<NamedWatchlist, "items" | "removed" | "custom">>,
+): WatchlistListsState {
+  return {
+    ...state,
+    lists: state.lists.map((l) => (l.id === id ? { ...l, ...patch } : l)),
+  };
+}
+
+/** Mirror a list's slices into the legacy keys the panel/nav read. */
+function mirrorListToLegacy(list: NamedWatchlist): void {
+  writeScoped(ITEMS_KEY, JSON.stringify(list.items));
+  writeScoped(REMOVED_KEY, JSON.stringify(list.removed));
+  writeScoped(CUSTOM_KEY, JSON.stringify(list.custom));
+}
+
+/**
+ * Switch the active list: persist, mirror its slices into the legacy
+ * keys, and notify the panel to reload. Returns the new state.
+ */
+export function switchActiveWatchlist(id: string): WatchlistListsState {
+  const state = loadWatchlistLists();
+  const target = state.lists.find((l) => l.id === id);
+  if (!target) return state;
+  const next = { ...state, activeListId: id };
+  saveWatchlistLists(next);
+  mirrorListToLegacy(target);
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent("kandl-watchlist-changed"));
+  }
+  return next;
+}
+
+/** Patch the active list's slices inside the lists state (legacy saves). */
+function patchActiveListSlices(
+  patch: Partial<Pick<NamedWatchlist, "items" | "removed" | "custom">>,
+): void {
+  // Only once named-lists state exists; before that the legacy slices
+  // ARE the main list and migration wraps them on first load.
+  if (readScoped(LISTS_KEY) === null) return;
+  const state = loadWatchlistLists();
+  saveWatchlistLists(updateNamedWatchlistSlices(state, state.activeListId, patch));
+}
+
 
 export const DEFAULT_WATCHLIST_COLS: WatchlistColumnPrefs = {
   showBidAsk: true,
@@ -64,12 +307,19 @@ function writeJson(key: string, value: unknown): void {
  * not overwrite the account copy with defaults.
  */
 export function readWatchlistSnapshot(): string | null {
-  const keys = [ITEMS_KEY, REMOVED_KEY, CUSTOM_KEY, FLAGS_KEY, COLS_KEY, FAVORITES_KEY];
+  const keys = [ITEMS_KEY, REMOVED_KEY, CUSTOM_KEY, FLAGS_KEY, COLS_KEY, FAVORITES_KEY, LISTS_KEY];
   if (keys.every((key) => readScoped(key) === null)) return null;
+  const { lists, activeListId } = loadWatchlistLists();
+  const main = lists.find((l) => l.id === MAIN_WATCHLIST_ID) ?? lists[0]!;
   return JSON.stringify({
-    items: loadWatchlistItems(),
-    removed: loadRemovedSymbols(),
-    custom: loadCustomSymbols(),
+    version: 2,
+    lists,
+    activeListId,
+    // Legacy mirror of the main list: older builds reading this snapshot
+    // still see a sane single watchlist.
+    items: main.items,
+    removed: main.removed,
+    custom: main.custom,
     flags: loadWatchlistFlags(),
     cols: loadWatchlistCols(),
     favorites: loadWatchlistFavorites(),
@@ -92,15 +342,38 @@ export function applyWatchlistSnapshot(value: string): void {
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
   const snap = parsed as Record<string, unknown>;
   const slices: Array<[string, unknown]> = [
-    [ITEMS_KEY, snap.items],
-    [REMOVED_KEY, snap.removed],
-    [CUSTOM_KEY, snap.custom],
     [FLAGS_KEY, snap.flags],
     [COLS_KEY, snap.cols],
     [FAVORITES_KEY, snap.favorites],
   ];
   for (const [key, slice] of slices) {
     if (slice !== undefined) writeScoped(key, JSON.stringify(slice));
+  }
+  if (Array.isArray(snap.lists)) {
+    // v2 snapshot: store lists, mirror the ACTIVE list into legacy keys.
+    const lists = snap.lists
+      .map(sanitizeList)
+      .filter((l): l is NamedWatchlist => l !== null);
+    if (lists.length > 0) {
+      const activeListId =
+        typeof snap.activeListId === "string" &&
+        lists.some((l) => l.id === snap.activeListId)
+          ? snap.activeListId
+          : MAIN_WATCHLIST_ID;
+      writeScoped(LISTS_KEY, JSON.stringify({ lists, activeListId }));
+      mirrorListToLegacy(lists.find((l) => l.id === activeListId) ?? lists[0]!);
+    }
+  } else {
+    // Legacy snapshot: slices are the main list; drop any lists state so
+    // migration re-wraps them verbatim.
+    const legacy: Array<[string, unknown]> = [
+      [ITEMS_KEY, snap.items],
+      [REMOVED_KEY, snap.removed],
+      [CUSTOM_KEY, snap.custom],
+    ];
+    for (const [key, slice] of legacy) {
+      if (slice !== undefined) writeScoped(key, JSON.stringify(slice));
+    }
   }
   if (typeof window !== "undefined") {
     window.dispatchEvent(new CustomEvent("kandl-watchlist-changed"));
@@ -117,22 +390,12 @@ export function saveWatchlistFavorites(favorites: string[]): void {
 }
 
 export function loadWatchlistItems(): WatchlistItem[] {
-  const raw = readJson<unknown>(ITEMS_KEY, []);
-  if (!Array.isArray(raw)) return [];
-  return raw.filter(
-    (item): item is WatchlistItem =>
-      Boolean(item) &&
-      typeof item === "object" &&
-      ((item as WatchlistItem).type === "section"
-        ? typeof (item as { id?: unknown }).id === "string" &&
-          typeof (item as { title?: unknown }).title === "string"
-        : (item as WatchlistItem).type === "symbol" &&
-          typeof (item as { symbol?: unknown }).symbol === "string"),
-  );
+  return sanitizeItems(readJson<unknown>(ITEMS_KEY, []));
 }
 
 export function saveWatchlistItems(items: WatchlistItem[]): void {
   writeJson(ITEMS_KEY, items);
+  patchActiveListSlices({ items });
 }
 
 export function loadRemovedSymbols(): string[] {
@@ -142,6 +405,7 @@ export function loadRemovedSymbols(): string[] {
 
 export function saveRemovedSymbols(symbols: string[]): void {
   writeJson(REMOVED_KEY, symbols);
+  patchActiveListSlices({ removed: symbols });
 }
 
 export function loadCustomSymbols(): string[] {
@@ -151,6 +415,7 @@ export function loadCustomSymbols(): string[] {
 
 export function saveCustomSymbols(symbols: string[]): void {
   writeJson(CUSTOM_KEY, symbols);
+  patchActiveListSlices({ custom: symbols });
 }
 
 export function loadWatchlistFlags(): Record<string, WatchlistFlagColor> {

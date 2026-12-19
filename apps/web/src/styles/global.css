@@ -5,36 +5,43 @@
 @layer base {
   /* Deep dark trading theme — inspired by E8 Markets aesthetic */
   :root {
-    --background: 220 20% 4.5%;
-    --foreground: 210 20% 88%;
-    --card: 220 18% 7%;
-    --card-foreground: 210 20% 88%;
-    --primary: 168 80% 48%;
+    /* Readability pass (2026-12-19): solid elevated surfaces, no glass.
+       Text hierarchy comes from three tokens, never opacity cuts:
+       foreground 14.8:1, foreground-secondary 9.4:1, muted-foreground
+       6.9:1 on --card (all WCAG AA for small text). */
+    --background: 223 19% 7.3%;
+    --foreground: 228 16% 93%;
+    --foreground-secondary: 222 13% 75%;
+    --card: 223 14% 10%;
+    --card-foreground: 228 16% 93%;
+    --primary: 172 66% 50%;
     --primary-foreground: 220 20% 4.5%;
-    --secondary: 220 16% 11%;
-    --secondary-foreground: 210 20% 88%;
-    --muted: 220 14% 15%;
-    --muted-foreground: 215 12% 48%;
-    --accent: 168 80% 48%;
+    --secondary: 222 15% 12.9%;
+    --secondary-foreground: 228 16% 93%;
+    --muted: 222 16% 16.3%;
+    --muted-foreground: 222 11% 65%;
+    --accent: 172 66% 50%;
     --accent-foreground: 220 20% 4.5%;
-    --destructive: 0 72% 56%;
+    --destructive: 350 90% 62%;
     --destructive-foreground: 210 40% 98%;
-    --border: 220 14% 14%;
-    --input: 220 16% 11%;
-    --ring: 168 80% 48%;
+    --border: 222 16% 21.4%;
+    --border-strong: 224 15% 28.2%;
+    --input: 222 16% 16.3%;
+    --ring: 172 66% 50%;
     --radius: 0.5rem;
-    --success: 160 84% 44%;
-    --warning: 38 92% 50%;
-    --buy: 160 84% 44%;
-    --sell: 0 72% 56%;
-    --panel-header: 220 16% 9%;
-    --glow: 168 80% 48%;
+    --success: 155 61% 46%;
+    --warning: 47 92% 49%;
+    --buy: 155 61% 46%;
+    --sell: 350 90% 62%;
+    --panel-header: 222 15% 12.9%;
+    --glow: 172 66% 50%;
   }
 
   /* Light theme */
   .light {
     --background: 0 0% 98%;
     --foreground: 222.2 84% 4.9%;
+    --foreground-secondary: 219 18% 29%;
     --card: 0 0% 100%;
     --card-foreground: 222.2 84% 4.9%;
     --primary: 168 80% 38%;
@@ -48,11 +55,12 @@
     --destructive: 0 72% 51%;
     --destructive-foreground: 0 0% 100%;
     --border: 214 32% 91%;
+    --border-strong: 213 27% 84%;
     --input: 214 32% 91%;
     --ring: 168 80% 38%;
     --radius: 0.5rem;
     --success: 160 84% 35%;
-    --warning: 38 92% 45%;
+    --warning: 36 92% 36%;
     --buy: 160 84% 35%;
     --sell: 0 72% 51%;
     --panel-header: 210 40% 96%;
@@ -167,7 +175,8 @@
 
 /* ─── Panel Styles ───────────────────────────────────────── */
 .panel-glass {
-  @apply bg-card/80 backdrop-blur-sm border border-border/40 rounded-lg;
+  /* Solid surface (was glass): readability over translucency. */
+  @apply bg-card border border-border rounded-lg shadow-xl;
 }
 
 /* ─── Elegant tab styles ─────────────────────────────────── */

@@ -55,13 +55,13 @@ function MenuRow({
       disabled={disabled}
       className={cn(
         "flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs hover:bg-secondary disabled:opacity-40 disabled:hover:bg-transparent",
-        danger ? "text-red-400" : "text-foreground",
+        danger ? "text-destructive" : "text-foreground",
       )}
     >
       <span
         className={cn(
           "flex h-3.5 w-3.5 shrink-0 items-center justify-center",
-          danger ? "text-red-400/70" : "text-muted-foreground",
+          danger ? "text-destructive/70" : "text-muted-foreground",
         )}
       >
         {icon}
@@ -209,13 +209,13 @@ export function LayoutMenu() {
         <div
           role="dialog"
           aria-label="Layouts"
-          className="z-50 rounded-lg border border-border bg-card/95 py-1 shadow-2xl backdrop-blur-xl max-md:fixed max-md:inset-x-2 max-md:top-[calc(2.75rem+env(safe-area-inset-top))] max-md:max-h-[70dvh] max-md:overflow-y-auto md:absolute md:left-0 md:top-full md:mt-1 md:w-64"
+          className="z-50 rounded-lg border border-border bg-card py-1 shadow-2xl max-md:fixed max-md:inset-x-2 max-md:top-[calc(2.75rem+env(safe-area-inset-top))] max-md:max-h-[70dvh] max-md:overflow-y-auto md:absolute md:left-0 md:top-full md:mt-1 md:w-64"
         >
-          <div className="px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+          <div className="px-3 py-1.5 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
             Layouts
           </div>
           {limit !== null && (
-            <div className="px-3 pb-1.5 text-[11px] text-muted-foreground">
+            <div className="px-3 pb-1.5 text-xs text-muted-foreground">
               {used} of {limit} layouts{tierLabel ? ` · ${tierLabel}` : ""}
               {atLimit && tier !== "premium"
                 ? " — delete one or upgrade for more (Free: 2, Pro: 5, Premium: 7)"
@@ -223,7 +223,7 @@ export function LayoutMenu() {
             </div>
           )}
           {error && (
-            <div role="alert" className="px-3 pb-1.5 text-[11px] text-red-400">
+            <div role="alert" className="px-3 pb-1.5 text-xs text-destructive">
               {error}
             </div>
           )}
@@ -243,7 +243,7 @@ export function LayoutMenu() {
                     {isCurrent && <Check className="h-3.5 w-3.5" />}
                   </span>
                   <span className="min-w-0 flex-1 truncate">{layout.name}</span>
-                  <span className="shrink-0 text-[10px] text-muted-foreground">
+                  <span className="shrink-0 text-xs text-muted-foreground">
                     {formatLayoutUpdatedAgo(layout.updatedAt)}
                   </span>
                 </button>

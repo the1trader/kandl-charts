@@ -92,6 +92,7 @@ import { TelegramSetupDialog } from "./trading/TelegramSetupDialog.tsx";
 import type { PriceAlertItem } from "../adapter/kandl-hub.ts";
 import { WatchlistPanel } from "./trading/WatchlistPanel.tsx";
 import {
+  loadActiveWatchlist,
   loadCustomSymbols,
   loadRemovedSymbols,
   loadWatchlistItems,
@@ -112,10 +113,13 @@ const ALT_CHART_STYLE_MAP: Record<string, ChartStyle> = {
 };
 
 function getVisibleWatchlistSymbols(feedSymbolNames: readonly string[]): string[] {
+  // Legacy keys mirror the active named list; only the seeded main list
+  // auto-appends feed symbols, user lists navigate their explicit symbols.
+  const seeded = loadActiveWatchlist().seeded;
   const reconciled = reconcileWatchlistItems(
     loadWatchlistItems(),
-    feedSymbolNames,
-    loadCustomSymbols(),
+    seeded ? feedSymbolNames : [],
+    seeded ? loadCustomSymbols() : [],
     new Set(loadRemovedSymbols()),
   );
   const visible: string[] = [];

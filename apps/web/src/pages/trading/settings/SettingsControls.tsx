@@ -6,7 +6,7 @@ import { TvColorPalettePopover } from "./TvColorPicker.tsx";
 /** TradingView uppercase muted section label. */
 export function SectionTitle({ children }: { children: ReactNode }) {
   return (
-    <div className="mb-2 mt-5 text-[10px] font-semibold uppercase tracking-[0.06em] text-muted-foreground/75 first:mt-0">
+    <div className="mb-2.5 mt-6 text-[11px] font-semibold uppercase tracking-[0.07em] text-muted-foreground first:mt-0">
       {children}
     </div>
   );
@@ -32,8 +32,9 @@ export function TvCheckbox({
 }) {
   return (
     <div
+      data-setting={label}
       className={cn(
-        "flex items-center justify-between gap-3 py-1.5",
+        "flex items-center justify-between gap-3 py-2",
         indent && "pl-6",
         disabled && "opacity-40 pointer-events-none",
       )}
@@ -46,17 +47,17 @@ export function TvCheckbox({
           disabled={disabled}
           onClick={() => onChange(!checked)}
           className={cn(
-            "mt-[1px] flex h-[16px] w-[16px] shrink-0 items-center justify-center rounded-[3px] border transition-colors",
+            "mt-[1px] flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-[3px] border transition-colors",
             checked
               ? "border-foreground bg-foreground text-background"
-              : "border-muted-foreground/50 bg-transparent hover:border-foreground/70",
+              : "border-border-strong bg-input hover:border-foreground-secondary",
           )}
         >
           {checked && <Check className="h-3 w-3 stroke-[3]" />}
         </button>
         <div className="min-w-0">
-          <div className="text-[12.5px] leading-tight text-foreground">{label}</div>
-          {hint && <div className="mt-0.5 text-[10.5px] text-muted-foreground/75">{hint}</div>}
+          <div className="text-[13.5px] leading-snug text-foreground">{label}</div>
+          {hint && <div className="mt-0.5 text-xs leading-snug text-muted-foreground">{hint}</div>}
         </div>
       </label>
       {right && <div className="flex items-center gap-2 shrink-0">{right}</div>}
@@ -78,14 +79,15 @@ export function TvRow({
 }) {
   return (
     <div
+      data-setting={label}
       className={cn(
-        "grid grid-cols-[185px_minmax(0,1fr)] items-center gap-4 py-1.5",
+        "grid grid-cols-[195px_minmax(0,1fr)] items-center gap-4 py-2",
         disabled && "opacity-40 pointer-events-none",
       )}
     >
       <div className="min-w-0">
-        <div className="text-[12.5px] text-foreground leading-tight">{label}</div>
-        {hint && <div className="mt-0.5 text-[10.5px] text-muted-foreground/75">{hint}</div>}
+        <div className="text-[13.5px] text-foreground leading-snug">{label}</div>
+        {hint && <div className="mt-0.5 text-xs leading-snug text-muted-foreground">{hint}</div>}
       </div>
       <div className="flex flex-wrap items-center gap-2 min-w-0">{children}</div>
     </div>
@@ -120,7 +122,7 @@ export function TvColorBox({
           setAnchor((prev) => (prev ? null : e.currentTarget.getBoundingClientRect()));
         }}
         className={cn(
-          "relative flex h-7 w-8 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-md border border-border/90 bg-background/60 p-0.5 transition-colors hover:border-foreground/50",
+          "relative flex h-8 w-9 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-md border border-border-strong bg-input p-0.5 transition-colors hover:border-foreground/50",
           anchor && "border-primary ring-1 ring-primary/40",
           disabled && "opacity-40 cursor-not-allowed",
         )}
@@ -167,7 +169,7 @@ export function TvSelect<T extends string = string>({
       value={value}
       onChange={(e) => onChange(e.target.value as T)}
       className={cn(
-        "h-7 min-w-[140px] rounded-md border border-border/90 bg-background/80 px-2.5 text-xs text-foreground focus:border-primary focus:outline-none disabled:cursor-not-allowed",
+        "h-8 min-w-[150px] rounded-md border border-border-strong bg-input px-2.5 text-[13px] text-foreground focus:border-primary focus:outline-none disabled:cursor-not-allowed",
         className,
       )}
     >
@@ -208,7 +210,7 @@ export function TvNumberBox({
           const n = Number(e.target.value);
           if (Number.isFinite(n)) onChange(Math.min(max, Math.max(min, Math.round(n))));
         }}
-        className="h-7 w-20 rounded-md border border-border/90 bg-background/80 px-2.5 font-mono text-xs text-foreground focus:border-primary focus:outline-none"
+        className="h-8 w-20 rounded-md border border-border-strong bg-input px-2.5 font-mono text-[13px] text-foreground focus:border-primary focus:outline-none"
       />
       {suffix && <span className="text-xs text-muted-foreground">{suffix}</span>}
     </div>
@@ -235,7 +237,7 @@ export function Switch({
       onClick={() => onChange(!checked)}
       className={cn(
         "inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border-0 p-0 transition-colors disabled:cursor-not-allowed",
-        checked ? "bg-primary" : "bg-secondary",
+        checked ? "bg-primary" : "bg-muted",
       )}
     >
       <span
@@ -308,7 +310,7 @@ export function ColorRow({
         <button
           type="button"
           onClick={() => onChange("")}
-          className="text-[11px] text-muted-foreground hover:text-foreground"
+          className="text-xs text-foreground-secondary hover:text-foreground"
         >
           Reset
         </button>
@@ -369,7 +371,7 @@ export function SliderRow({
         onChange={(e) => onChange(Number(e.target.value))}
         className="h-1.5 w-28 cursor-pointer accent-primary disabled:cursor-not-allowed"
       />
-      <span className="w-12 font-mono text-[11px] text-muted-foreground">
+      <span className="w-12 font-mono text-xs text-foreground-secondary">
         {formatValue ? formatValue(value) : String(value)}
       </span>
     </TvRow>
@@ -421,7 +423,7 @@ export function TextRow({
         value={value}
         placeholder={placeholder}
         onChange={(e) => onChange(e.target.value)}
-        className="h-7 w-44 rounded-md border border-border/90 bg-background/80 px-2.5 text-xs text-foreground placeholder:text-muted-foreground/50 focus:border-primary focus:outline-none disabled:cursor-not-allowed"
+        className="h-8 w-44 rounded-md border border-border-strong bg-input px-2.5 text-[13px] text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none disabled:cursor-not-allowed"
       />
     </TvRow>
   );

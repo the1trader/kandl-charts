@@ -58,6 +58,18 @@ export function scopedStorageKey(base: string): string {
 export function readScoped(base: string): string | null {
   const scoped = safeStorage.getItem(scopedStorageKey(base));
   if (scoped != null) return scoped;
+  // Copy-on-first-login: work done anonymously (watchlist edits, prefs)
+  // lives under the anon scope; when an account scope has nothing yet,
+  // adopt the anon value instead of silently resetting to defaults.
+  // (Favorites never hit this because their toggle is auth-gated, which
+  // made the watchlist look half-broken: stars survived, edits didn't.)
+  if (currentSyncScope() !== "anon") {
+    const anon = safeStorage.getItem(`kandl:u:anon:${base}`);
+    if (anon != null) {
+      safeStorage.setItem(scopedStorageKey(base), anon);
+      return anon;
+    }
+  }
   const legacy = safeStorage.getItem(base);
   if (legacy != null) {
     safeStorage.setItem(scopedStorageKey(base), legacy);
@@ -201,7 +213,13 @@ function adapterStorage() {
  * Anonymous scope is local-only — nothing uploads until sign-in,
  * when bootstrap's copy-on-first-login picks the local value up.
  */
+/** Entities with a local change not yet confirmed uploaded. Bootstrap
+ *  must not let the server snapshot overwrite these (server-wins race:
+ *  edit → reload/auth event before the debounced upload lands → revert). */
+const pendingDirty = new Set<string>();
+
 export function markSyncDirty(serverKey: string): void {
+  pendingDirty.add(serverKey);
   // Layout open: section changes dirty the layout document, not the
   // singleton entity (no dual-write after migration).
   if (LAYOUT_SECTION_KEYS.has(serverKey) && layoutModeActive()) {
@@ -224,9 +242,11 @@ export function markSyncDirty(serverKey: string): void {
       const value = entity.readLocal();
       if (value == null) return;
       try {
-        void Promise.resolve(storage.set(serverKey, value)).catch(() => {
-          /* hub unreachable: scoped cache still holds the value */
-        });
+        void Promise.resolve(storage.set(serverKey, value))
+          .then(() => pendingDirty.delete(serverKey))
+          .catch(() => {
+            /* hub unreachable: scoped cache still holds the value */
+          });
       } catch {
         /* storage driver threw synchronously: cache still holds it */
       }
@@ -295,6 +315,15 @@ async function runBootstrap(): Promise<void> {
       )
       .map(async (entity) => {
         try {
+          if (pendingDirty.has(entity.serverKey)) {
+            // Local change not yet uploaded: local wins this round.
+            const local = entity.readLocal();
+            if (local != null) {
+              await storage.set(entity.serverKey, local);
+              pendingDirty.delete(entity.serverKey);
+            }
+            return;
+          }
           const remote = await storage.get(entity.serverKey);
           if (remote != null) {
             entity.applyRemote(remote);

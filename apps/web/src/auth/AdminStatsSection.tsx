@@ -193,7 +193,7 @@ export function AdminStatsSection() {
           Live stats
         </h4>
         {stale && (
-          <p className="text-xs text-amber-600 dark:text-amber-400">
+          <p className="text-xs text-warning">
             Couldn&apos;t refresh — showing last numbers.
           </p>
         )}

@@ -206,7 +206,7 @@ function ProfileDialogInner({ onClose }: { onClose: () => void }) {
 
   return (
     <div
-      className="fixed inset-0 z-[110] flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-[110] flex items-center justify-center bg-black/60 p-4"
       onClick={onClose}
     >
       <div
@@ -218,7 +218,7 @@ function ProfileDialogInner({ onClose }: { onClose: () => void }) {
       >
         <div className="mb-5 flex items-start justify-between gap-4">
           <div>
-            <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-widest text-muted-foreground">
+            <div className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-widest text-muted-foreground">
               <KandlMark className="h-4 w-4" />
               Kandl Charts
             </div>
@@ -290,11 +290,11 @@ function ProfileDialogInner({ onClose }: { onClose: () => void }) {
             <div className="mb-3 flex items-center gap-2 text-sm">
               <span className="font-medium">{user.email}</span>
               {verified ? (
-                <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-600 dark:text-emerald-400">
+                <span className="inline-flex items-center gap-1 text-xs font-medium text-success">
                   <BadgeCheck className="h-3.5 w-3.5" /> Verified
                 </span>
               ) : (
-                <span className="text-xs font-medium text-amber-600 dark:text-amber-400">
+                <span className="text-xs font-medium text-warning">
                   Not verified
                 </span>
               )}

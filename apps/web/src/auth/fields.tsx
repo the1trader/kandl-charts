@@ -9,7 +9,7 @@ import { cn } from "../lib/utils.ts";
 
 export function authInputClass(invalid = false): string {
   return cn(
-    "w-full rounded-md border bg-input px-3 py-2 text-sm text-foreground outline-none transition-colors placeholder:text-muted-foreground/60",
+    "w-full rounded-md border bg-input px-3 py-2 text-sm text-foreground outline-none transition-colors placeholder:text-muted-foreground",
     invalid
       ? "border-destructive/70 focus:border-destructive focus:ring-1 focus:ring-destructive/30"
       : "border-border focus:border-accent/60 focus:ring-1 focus:ring-accent/30",
@@ -35,7 +35,7 @@ export function Field({
         {label}
       </label>
       {children}
-      {hint && !error && <p className="mt-1 text-xs text-muted-foreground/80">{hint}</p>}
+      {hint && !error && <p className="mt-1 text-xs text-muted-foreground">{hint}</p>}
       {error && (
         <p id={`${id}-error`} className="mt-1 text-xs text-destructive">
           {error}
@@ -123,9 +123,9 @@ export function Notice({
         "rounded-md border px-3 py-2.5 text-sm",
         tone === "error" && "border-destructive/30 bg-destructive/10 text-destructive",
         tone === "info" &&
-          "border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-400",
+          "border-warning/40 bg-warning/10 text-warning",
         tone === "success" &&
-          "border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400",
+          "border-success/40 bg-success/10 text-success",
       )}
     >
       {children}

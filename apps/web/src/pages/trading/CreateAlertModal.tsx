@@ -133,7 +133,7 @@ function CreateAlertModalInner({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[1px]"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4"
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -141,7 +141,7 @@ function CreateAlertModalInner({
       <div
         role="dialog"
         aria-label={editingAlert ? "Edit Alert" : "Create Alert"}
-        className="w-full max-w-[420px] rounded-xl border border-border/90 bg-card shadow-2xl overflow-hidden"
+        className="w-full max-w-[420px] rounded-xl border border-border bg-card shadow-2xl overflow-hidden"
       >
         {/* Clean TradingView Header */}
         <div className="flex items-center justify-between px-5 pt-4 pb-2">
@@ -152,7 +152,7 @@ function CreateAlertModalInner({
             </h2>
             <span
               title={`${plan.limits.label}: ${plan.limits.maxActiveAlerts} active alerts, ${plan.limits.telegramNotificationsPerDay} Telegram notifications/day, ${plan.limits.alertCooldownSec}s repeat cooldown`}
-              className="shrink-0 rounded bg-secondary px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground"
+              className="shrink-0 rounded bg-secondary px-1.5 py-0.5 font-mono text-xs text-muted-foreground"
             >
               {plan.activeAlerts}/{plan.limits.maxActiveAlerts} active
             </span>
@@ -168,7 +168,7 @@ function CreateAlertModalInner({
         </div>
 
         {/* Minimalist Tabs: Settings | Notifications */}
-        <div className="flex gap-5 border-b border-border/80 px-5">
+        <div className="flex gap-5 border-b border-border px-5">
           {(
             [
               ["settings", "Settings"],
@@ -237,14 +237,14 @@ function CreateAlertModalInner({
                     required
                     value={targetPrice}
                     onChange={(e) => setTargetPrice(e.target.value)}
-                    className="h-8 w-full rounded-md border border-border/90 bg-background/80 px-2.5 font-mono text-xs text-foreground tabular-nums focus:border-primary focus:outline-none"
+                    className="h-8 w-full rounded-md border border-border bg-background/80 px-2.5 font-mono text-xs text-foreground tabular-nums focus:border-primary focus:outline-none"
                     placeholder="Target price"
                   />
                 </div>
 
                 <div className="grid grid-cols-[100px_1fr] items-center gap-3">
                   <span className="text-[12.5px] text-muted-foreground">Trigger</span>
-                  <div className="grid grid-cols-2 rounded-md border border-border/90 bg-background/60 p-0.5">
+                  <div className="grid grid-cols-2 rounded-md border border-border bg-background/60 p-0.5">
                     <button
                       type="button"
                       onClick={() => setOneShot(true)}
@@ -280,7 +280,7 @@ function CreateAlertModalInner({
                       value={note}
                       onChange={(e) => setNote(e.target.value)}
                       placeholder={`${selectedSymbol} crossing {{target}} (price {{close}})`}
-                      className="w-full resize-none rounded-md border border-border/90 bg-background/80 px-2.5 py-2 text-xs text-foreground placeholder:text-muted-foreground/50 focus:border-primary focus:outline-none"
+                      className="w-full resize-none rounded-md border border-border bg-background/80 px-2.5 py-2 text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
                     />
                     <div className="flex flex-wrap items-center gap-1">
                       {(
@@ -302,7 +302,7 @@ function CreateAlertModalInner({
                               prev && !prev.endsWith(" ") ? `${prev} ${token}` : `${prev}${token}`,
                             )
                           }
-                          className="rounded border border-border/70 bg-secondary/40 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground hover:bg-secondary hover:text-foreground transition-colors"
+                          className="rounded border border-border bg-secondary/40 px-1.5 py-0.5 font-mono text-xs text-muted-foreground hover:bg-secondary hover:text-foreground transition-colors"
                         >
                           {token}
                         </button>
@@ -318,15 +318,15 @@ function CreateAlertModalInner({
                   hint={`24/7 server-side delivery even when browser is closed · ${plan.telegramToday}/${plan.limits.telegramNotificationsPerDay} Telegram notifications today on ${plan.limits.label}`}
                   checked={telegramEnabled}
                   onChange={setTelegramEnabled}
-                  right={<Send className="h-3.5 w-3.5 text-sky-400" />}
+                  right={<Send className="h-3.5 w-3.5 text-primary" />}
                 />
 
                 {telegramEnabled && (
                   <div className="space-y-2">
                     {tg.status?.verified ? (
-                      <div className="flex items-center justify-between gap-2 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-[11px]">
+                      <div className="flex items-center justify-between gap-2 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-xs">
                         <span className="flex items-center gap-1.5 text-emerald-300 min-w-0 truncate">
-                          <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+                          <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-success" />
                           <span className="truncate">
                             Delivering privately to{" "}
                             <strong className="text-foreground">
@@ -341,7 +341,7 @@ function CreateAlertModalInner({
                           <button
                             type="button"
                             onClick={() => void tg.updatePrefs({ alertsEnabled: true })}
-                            className="shrink-0 rounded bg-emerald-500/20 px-2 py-0.5 text-[10px] font-semibold text-emerald-300 hover:bg-emerald-500/30"
+                            className="shrink-0 rounded bg-emerald-500/20 px-2 py-0.5 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/30"
                           >
                             Resume
                           </button>
@@ -349,9 +349,9 @@ function CreateAlertModalInner({
                       </div>
                     ) : (
                       <div className="space-y-2">
-                        <div className="flex items-center justify-between gap-2 rounded-md border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 text-[11px]">
+                        <div className="flex items-center justify-between gap-2 rounded-md border border-amber-500/35 bg-amber-500/10 px-2.5 py-1.5 text-xs">
                           <span className="flex items-center gap-1.5 text-amber-200 min-w-0">
-                            <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-amber-400" />
+                            <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-warning" />
                             <span className="truncate">
                               {tg.challenge
                                 ? "Waiting for Telegram confirmation…"
@@ -361,7 +361,7 @@ function CreateAlertModalInner({
                           <button
                             type="button"
                             onClick={() => setShowTgSetup((v) => !v)}
-                            className="shrink-0 rounded bg-primary px-2 py-0.5 text-[10px] font-semibold text-primary-foreground hover:opacity-90"
+                            className="shrink-0 rounded bg-primary px-2 py-0.5 text-xs font-semibold text-primary-foreground hover:opacity-90"
                           >
                             {showTgSetup ? "Hide" : tg.challenge ? "Show Link" : "Connect"}
                           </button>
@@ -402,7 +402,7 @@ function CreateAlertModalInner({
           </div>
 
           {/* Clean TradingView Footer */}
-          <div className="flex items-center justify-end gap-2 border-t border-border/80 px-5 py-3">
+          <div className="flex items-center justify-end gap-2 border-t border-border px-5 py-3">
             <button
               type="button"
               onClick={onClose}

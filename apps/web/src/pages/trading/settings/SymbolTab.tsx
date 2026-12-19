@@ -212,7 +212,7 @@ export function SymbolTab({ prefs, isDark }: { prefs: ChartPreferences; isDark: 
                   candleWickDownColor: p.wickDown,
                 })
               }
-              className="inline-flex items-center gap-1 rounded-md border border-border/80 bg-secondary/40 px-2 py-1 text-[11px] text-foreground hover:bg-secondary transition-colors"
+              className="inline-flex items-center gap-1 rounded-md border border-border bg-secondary/40 px-2 py-1 text-xs text-foreground hover:bg-secondary transition-colors"
             >
               <span className="h-2.5 w-2.5 rounded-[2px] border border-white/15" style={{ backgroundColor: p.up }} />
               <span className="h-2.5 w-2.5 rounded-[2px] border border-white/15" style={{ backgroundColor: p.down }} />
