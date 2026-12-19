@@ -23,16 +23,20 @@ import {
   positionCalcInput,
   resolvePosStatsMode,
   shouldShowPosStats,
+  type PosStatsMode,
   type PositionCalc,
 } from "./position-calc";
 import {
+  effectivePositionLevels,
   formatHitTime,
   formatR,
+  isProfitSide,
+  normalizedPositionDrawing,
   type PositionLiveState,
   type PositionMarketMode,
 } from "./position-live";
 import { textColorOf } from "./settings-model";
-import type { DrawCtxInfo, ResolvedEntry, ResolvedFibLevel } from "./types";
+import type { DrawCtxInfo, EntryState, ResolvedEntry, ResolvedFibLevel } from "./types";
 
 const HANDLE_RADIUS = 4;
 const LINE_WIDTH = 1;
@@ -679,6 +683,153 @@ function renderText(scope: BitmapCoordinatesRenderingScope, e: ResolvedEntry): v
 
 const POS_GREEN = "#089981";
 const POS_RED = "#f23645";
+const POS_AMBER = "#f0b90b";
+const POS_NEUTRAL = "#787b86";
+
+/**
+ * Readability tokens for the position info surfaces (PR #9): solid card,
+ * primary/secondary text. The card is opaque so stats stay legible over
+ * candles; only the resting chip is slightly translucent (quiet).
+ */
+export const POSITION_CARD_TOKENS = {
+  card: "#16181d",
+  border: "#2e333f",
+  text: "#e8eaef",
+  secondary: "#b8bdc9",
+  muted: "#9aa1b1",
+} as const;
+
+/**
+ * Colour of the zone between entry and `level`, by DIRECTION +
+ * side-of-entry — never by stored target/stop identity. Long: above
+ * entry = profit colour, below = loss colour. Short: inverse. This is
+ * what keeps a legacy inverted-anchor drawing (target saved on the loss
+ * side) from painting its profit zone red; geometry is untouched.
+ */
+export function positionLevelColor(
+  side: "long" | "short",
+  entry: number,
+  level: number,
+  profitColor: string,
+  lossColor: string,
+): string {
+  if (level === entry) return POS_NEUTRAL;
+  return isProfitSide(side, entry, level) ? profitColor : lossColor;
+}
+
+/** Accent colour for a live state: profit/loss by direction, amber ambiguous. */
+export function positionStateAccent(
+  live: PositionLiveState | null,
+  profitColor: string,
+  lossColor: string,
+): string {
+  if (!live || live.status === "pending") return POS_NEUTRAL;
+  if (live.status === "ambiguous") return POS_AMBER;
+  if (live.status === "tp-hit") return profitColor;
+  if (live.status === "sl-hit") return lossColor;
+  if (live.rMultiple === 0) return POS_NEUTRAL;
+  return live.inProfit ? profitColor : lossColor;
+}
+
+export type PositionInfoSurface = "chip" | "card" | "none";
+
+/**
+ * Exactly ONE info surface per position, in every mode — the expanded
+ * card REPLACES the resting chip, never stacks with it (the old full
+ * mode drew TP + SL + centre pills plus a completed badge at once).
+ *
+ * Resting-chip rule (design call): the chip is the resting surface
+ * whenever the stats mode hides the card at rest. "Always" makes the
+ * card itself the resting surface, so the chip never appears; "On
+ * hover" shows chip at rest, card on hover/select/preview; "On select"
+ * shows chip at rest and on hover, card on select (tap) / preview.
+ * If the card has no data to show, the chip still shows rather than
+ * leaving the position mute.
+ */
+export function positionInfoSurface(
+  mode: PosStatsMode,
+  state: EntryState,
+  hasCardData: boolean,
+  hasChip: boolean,
+): PositionInfoSurface {
+  if (shouldShowPosStats(mode, state) && hasCardData) return "card";
+  if (hasChip) return "chip";
+  return "none";
+}
+
+export interface PositionSurfacePlacement {
+  x: number;
+  y: number;
+  side: "right" | "left" | "above" | "below";
+}
+
+/**
+ * Place an info surface OUTSIDE the box: right of the box edge first
+ * (future whitespace, vertically centred on entry), flipping to the
+ * left edge near the pane's right side, then above/below the box when
+ * the box spans too much width for either side. Final clamp keeps it
+ * in-pane; the box itself never moves, so chip↔card has no layout jump.
+ * All coords are media px.
+ */
+export function placePositionSurface(args: {
+  xa: number;
+  xb: number;
+  yTop: number;
+  yBottom: number;
+  yEntry: number;
+  width: number;
+  height: number;
+  paneWidth: number;
+  paneHeight: number;
+  gap?: number;
+}): PositionSurfacePlacement {
+  const gap = args.gap ?? 8;
+  const margin = 4;
+  const clampX = (x: number) =>
+    Math.min(Math.max(x, margin), Math.max(margin, args.paneWidth - args.width - margin));
+  const clampY = (y: number) =>
+    Math.min(Math.max(y, margin), Math.max(margin, args.paneHeight - args.height - margin));
+  const centredY = clampY(args.yEntry - args.height / 2);
+
+  const rightX = args.xb + gap;
+  if (rightX + args.width <= args.paneWidth - margin) {
+    return { x: rightX, y: centredY, side: "right" };
+  }
+  const leftX = args.xa - gap - args.width;
+  if (leftX >= margin) {
+    return { x: leftX, y: centredY, side: "left" };
+  }
+  const centredX = clampX((args.xa + args.xb) / 2 - args.width / 2);
+  const aboveY = args.yTop - gap - args.height;
+  if (aboveY >= margin) {
+    return { x: centredX, y: aboveY, side: "above" };
+  }
+  return { x: centredX, y: clampY(args.yBottom + gap), side: "below" };
+}
+
+/**
+ * Subtle fade-in for chip↔card swaps. The canvas has no repaint loop of
+ * its own, so the ramp floors at 0.88: the first frame after a swap is
+ * already fully legible, and the next tick/hover repaint completes the
+ * fade instead of leaving a stuck translucent card.
+ */
+export function positionSurfaceAlpha(elapsedMs: number): number {
+  if (!Number.isFinite(elapsedMs) || elapsedMs <= 0) return 0.88;
+  return Math.min(1, 0.88 + 0.12 * (elapsedMs / 140));
+}
+
+const surfaceFade = new Map<string, { surface: PositionInfoSurface; since: number }>();
+
+function surfaceAlphaFor(id: string, surface: PositionInfoSurface): number {
+  const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+  const prev = surfaceFade.get(id);
+  if (!prev || prev.surface !== surface) {
+    if (surfaceFade.size > 128) surfaceFade.clear();
+    surfaceFade.set(id, { surface, since: now });
+    return positionSurfaceAlpha(0);
+  }
+  return positionSurfaceAlpha(now - prev.since);
+}
 
 function renderPosition(
   scope: BitmapCoordinatesRenderingScope,
@@ -692,17 +843,30 @@ function renderPosition(
   const xb = Math.max(x1, x2);
   const profit = d.profitColor ?? POS_GREEN;
   const loss = d.lossColor ?? POS_RED;
+  const side = d.side === "short" ? "short" : "long";
   const live = e.posLive ?? null;
   const completed =
     live != null && (live.status === "tp-hit" || live.status === "sl-hit" || live.status === "ambiguous");
   // Completed setups recede: dimmed zones + hatch, geometry stays editable.
+  // Zone colour follows direction + side-of-entry, NOT stored target/stop
+  // identity: a long's zone above entry is always the profit colour even
+  // when a legacy drawing saved its target below entry (and vice versa).
   const fillAlpha = posFillAlpha(d.fillOpacity) * (completed ? 0.45 : 1);
-  posZone(scope, xa, xb, y1, yTarget, profit, fillAlpha);
-  posZone(scope, xa, xb, y1, yStop, loss, fillAlpha);
+  posZone(
+    scope, xa, xb, y1, yTarget,
+    positionLevelColor(side, d.price, d.targetPrice ?? d.price, profit, loss),
+    fillAlpha,
+  );
+  posZone(
+    scope, xa, xb, y1, yStop,
+    positionLevelColor(side, d.price, d.stopPrice ?? d.price, profit, loss),
+    fillAlpha,
+  );
   if (completed) {
-    const hatchColor =
-      live.status === "tp-hit" ? profit : live.status === "sl-hit" ? loss : "#f0b90b";
-    hatchBox(scope, xa, xb, Math.min(yTarget, yStop), Math.max(yTarget, yStop), hatchColor);
+    hatchBox(
+      scope, xa, xb, Math.min(yTarget, yStop), Math.max(yTarget, yStop),
+      positionStateAccent(live, profit, loss),
+    );
   }
   strokeLine(
     scope,
@@ -718,7 +882,9 @@ function renderPosition(
   const mode = info.posMarketMode ?? "closed";
   if (live && live.status === "open" && e.yLive != null) {
     const yEdge = Math.min(Math.max(e.yLive, Math.min(yTarget, yStop)), Math.max(yTarget, yStop));
-    const edgeColor = live.inProfit ? profit : live.rMultiple === 0 ? "#787b86" : loss;
+    // Progress fill + live edge: inProfit is direction-derived, so the
+    // fill is profit-coloured exactly when price is on the profit side.
+    const edgeColor = positionStateAccent(live, profit, loss);
     const a = toBitmap(scope, xa, Math.min(y1, yEdge));
     const b = toBitmap(scope, xb, Math.max(y1, yEdge));
     const ctx = scope.context;
@@ -737,38 +903,51 @@ function renderPosition(
   }
   if (showHandles(e)) renderPositionHandles(scope, e, xa, xb, y1);
 
-  // Stats visibility mode: always / hover-or-selected / selected-only.
-  // Hover uses the manager's existing hit-test state, so reveal is stable
-  // anywhere inside the zones with no extra mousemove cost.
-  const showStats = shouldShowPosStats(resolvePosStatsMode(d), e.state);
-  const input = positionCalcInput(d, info);
-  if (showStats && input) {
+  // ONE info surface (see positionInfoSurface): resting = minimal chip
+  // (state + R) at the entry edge; hover/select per the stats mode swaps
+  // it for the expanded stats card — never both, never the old TP/SL/
+  // centre pill trio. Calculator + labels read direction-normalized
+  // levels so an inverted-anchor legacy drawing reports TP on the
+  // profit side with matching RR/money.
+  const nd = normalizedPositionDrawing(d);
+  const input = positionCalcInput(nd, info);
+  const chip = live ? liveChipText(live, mode) : null;
+  const surface = positionInfoSurface(
+    resolvePosStatsMode(d),
+    e.state,
+    input != null,
+    chip != null,
+  );
+  const accent = positionStateAccent(live, profit, loss);
+  const box = {
+    xa,
+    xb,
+    yTop: Math.min(yTarget, yStop),
+    yBottom: Math.max(yTarget, yStop),
+    yEntry: y1,
+  };
+  if (surface === "card" && input) {
     const calc = calcPosition(input);
-    if (d.compactStats) {
-      drawStatsPill(scope, xb - 6, y1, compactPositionLines(d, calc, info, live), d.color);
-    } else {
-      // Full mode: TV-like tags — target, stop, and the center RR/qty tag.
-      drawStatsPill(scope, xb - 6, yTarget, [levelTag("TP", d.targetPrice!, calc, d, info, true)], profit, tintForTag(profit));
-      drawStatsPill(scope, xb - 6, yStop, [levelTag("SL", d.stopPrice!, calc, d, info, false)], loss, tintForTag(loss));
-      drawStatsPill(scope, xb - 6, y1, fullCenterLines(d, calc, live, mode), d.color);
-    }
-  }
-
-  // State badge / live chip: always visible (it IS the tracking), tucked
-  // inside the box so it never covers candles outside the setup. The chip
-  // hides while the stats pill is up — the pill carries the same live R.
-  if (live && completed) {
-    const accent =
-      live.status === "tp-hit" ? profit : live.status === "sl-hit" ? loss : "#f0b90b";
-    drawPill(scope, xa + 6, y1, [positionBadgeText(live)], accent, tintForTag(accent), "left");
-  } else if (live && !showStats) {
-    const chip = liveChipText(live, mode);
-    if (chip) {
-      const accent =
-        live.status === "pending" ? "#787b86" : live.inProfit ? profit : loss;
-      const chipY = live.status === "open" && e.yLive != null ? e.yLive : y1;
-      drawPill(scope, xb - 6, chipY, [chip], accent, tintForTag(accent), "right");
-    }
+    const lines = d.compactStats
+      ? [positionCompactCardLine(nd, calc, info, live)]
+      : positionStatsCardLines(nd, calc, info, live);
+    drawPositionSurface(scope, lines, {
+      accent,
+      profit,
+      loss,
+      box,
+      alpha: surfaceAlphaFor(d.id, surface),
+      kind: d.compactStats ? "compact" : "card",
+    });
+  } else if (surface === "chip" && chip) {
+    drawPositionSurface(scope, [[{ text: chip, tone: "primary" }]], {
+      accent,
+      profit,
+      loss,
+      box,
+      alpha: surfaceAlphaFor(d.id, surface),
+      kind: "chip",
+    });
   }
 
   // The drawing's own text label, aligned inside the whole setup box.
@@ -822,13 +1001,22 @@ export function positionBadgeText(live: PositionLiveState): string {
   return `${label}${r} · ${formatHitTime(live.hit.time)}${gap}`;
 }
 
-/** Resting live chip: "Live +0.85R" / "Last −0.40R" / "Pending". */
+/**
+ * Resting chip — state + R only, nothing else: "Live +0.85R" /
+ * "Last −0.40R" / "Pending" / "TP hit +2.00R" / "SL hit −1.00R" /
+ * "TP+SL ambiguous". Hit time/gap and excursions live in the card.
+ */
 export function liveChipText(
   live: PositionLiveState,
   mode: PositionMarketMode,
 ): string | null {
   if (live.status === "pending") return "Pending";
-  if (live.status !== "open" || live.rMultiple == null) return null;
+  if (live.status === "ambiguous") return "TP+SL ambiguous";
+  if (live.status === "tp-hit" || live.status === "sl-hit") {
+    const label = live.status === "tp-hit" ? "TP hit" : "SL hit";
+    return live.rMultiple != null ? `${label} ${formatR(live.rMultiple)}` : label;
+  }
+  if (live.rMultiple == null) return null;
   const label = mode === "live" ? "Live" : mode === "replay" ? "Replay" : "Last";
   return `${label} ${formatR(live.rMultiple)}`;
 }
@@ -900,135 +1088,291 @@ function renderPositionHandles(
   drawHandle(scope, toBitmap(scope, xb, y1), e.d.color);
 }
 
-/** One TP/SL segment with the enabled parts (price / % / $). */
-function levelParts(
-  label: string,
-  price: number,
-  pct: number,
-  pnl: number,
-  d: DrawingLine,
-  info: DrawCtxInfo,
-  calc: PositionCalc,
-): string {
-  const parts = [label];
-  if (d.posShowPrice !== false) parts.push(info.priceFormat(price));
-  if (d.posShowPct !== false) parts.push(formatPct(pct));
-  if (d.posShowMoney !== false && calc.hasMoney) parts.push(formatMoney(pnl));
-  return parts.join(" ");
+export type PositionCardTone =
+  | "primary"
+  | "secondary"
+  | "muted"
+  | "profit"
+  | "loss"
+  | "amber";
+
+export interface PositionCardSegment {
+  text: string;
+  tone: PositionCardTone;
 }
 
-function levelTag(
-  label: string,
-  price: number,
-  calc: PositionCalc,
+/** One row of the stats card: coloured segments on a single baseline. */
+export type PositionCardLine = PositionCardSegment[];
+
+const seg = (text: string, tone: PositionCardTone = "primary"): PositionCardSegment => ({
+  text,
+  tone,
+});
+
+export function positionCardLineText(line: PositionCardLine): string {
+  return line.map((s) => s.text).join("");
+}
+
+function signedDistance(info: DrawCtxInfo, dist: number): string {
+  if (dist === 0) return info.priceFormat(0);
+  return `${dist > 0 ? "+" : "−"}${info.priceFormat(Math.abs(dist))}`;
+}
+
+/** Directional % from entry: TP reads positive, SL negative, both sides. */
+function directionalPct(side: "long" | "short", entry: number, level: number): number {
+  if (entry === 0) return 0;
+  return (((side === "short" ? -1 : 1) * (level - entry)) / entry) * 100;
+}
+
+function levelCardLine(
+  label: "TP" | "SL",
+  level: number,
+  pnl: number,
   d: DrawingLine,
+  calc: PositionCalc,
   info: DrawCtxInfo,
-  isTarget: boolean,
-): string {
-  return levelParts(
-    label,
-    price,
-    isTarget ? calc.targetPct : calc.stopPct,
-    isTarget ? calc.tpPnl : calc.slPnl,
-    d,
-    info,
-    calc,
-  );
+): PositionCardLine {
+  const side = d.side === "short" ? "short" : "long";
+  const parts: string[] = [label];
+  if (d.posShowPrice !== false) parts.push(info.priceFormat(level));
+  parts.push(signedDistance(info, level - d.price));
+  if (d.posShowPct !== false) parts.push(formatPct(directionalPct(side, d.price, level)));
+  if (d.posShowMoney !== false && calc.hasMoney) parts.push(formatMoney(pnl));
+  return [seg(parts.join(" · "), label === "TP" ? "profit" : "loss")];
+}
+
+function stateCardLine(
+  d: DrawingLine,
+  calc: PositionCalc,
+  info: DrawCtxInfo,
+  live: PositionLiveState,
+): PositionCardLine {
+  if (live.status === "pending") return [seg("Pending · entry ahead", "muted")];
+  if (live.status === "ambiguous") return [seg(positionBadgeText(live), "amber")];
+  if (live.hit) {
+    return [seg(positionBadgeText(live), live.hit.kind === "tp" ? "profit" : "loss")];
+  }
+  const tone: PositionCardTone =
+    live.rMultiple === 0 ? "muted" : live.inProfit ? "profit" : "loss";
+  return [
+    seg(positionLiveLine(d, calc, live, info.posMarketMode ?? "closed", false), tone),
+  ];
 }
 
 /**
- * Compact stats: at most two short lines in a quiet pill —
- * "Long · RR 2.00 · 0.20 lot" / "TP +$200 · SL −$100".
+ * Expanded stats card content — the single surface that replaces the
+ * resting chip on hover/select (or rests in "Always" mode). Direction,
+ * RR, live R/%/$, entry/TP/SL prices + distances, MFE/MAE and hit info
+ * in one card. `d`/`calc` must be direction-normalized (the renderer
+ * passes normalizedPositionDrawing output) so TP is the profit-side
+ * level even for inverted-anchor legacy drawings.
  */
+export function positionStatsCardLines(
+  d: DrawingLine,
+  calc: PositionCalc,
+  info: DrawCtxInfo,
+  live?: PositionLiveState | null,
+): PositionCardLine[] {
+  const levels = effectivePositionLevels(d);
+  const entry = levels?.entry ?? d.price;
+  const target = levels?.target ?? d.targetPrice ?? entry;
+  const stop = levels?.stop ?? d.stopPrice ?? entry;
+  const sideLabel = d.side === "short" ? "Short" : "Long";
+  const head = [sideLabel, `RR ${calc.rr.toFixed(2)}`];
+  if (calc.hasMoney) head.push(`${formatLots(calc, d.qtyPrecision ?? 2)} ${calc.qtyUnit}`);
+  const lines: PositionCardLine[] = [[seg(head.join(" · "))]];
+  if (live) {
+    lines.push(stateCardLine(d, calc, info, live));
+    if (live.status !== "pending") {
+      lines.push([
+        seg(`MFE ${formatR(live.mfeR)} · MAE ${formatR(live.maeR)}`, "secondary"),
+      ]);
+    }
+  }
+  const entryParts = [`Entry ${info.priceFormat(entry)}`];
+  if (live?.status === "open" && live.currentPrice != null) {
+    entryParts.push(
+      `now ${info.priceFormat(live.currentPrice)} (${signedDistance(info, live.currentPrice - entry)})`,
+    );
+  }
+  lines.push([seg(entryParts.join(" · "), "secondary")]);
+  lines.push(levelCardLine("TP", target, calc.tpPnl, d, calc, info));
+  lines.push(levelCardLine("SL", stop, calc.slPnl, d, calc, info));
+  if (calc.hasMoney && d.posShowMoney !== false) {
+    lines.push([
+      seg(`Bal TP ${formatBalance(calc.balanceTp)} · SL ${formatBalance(calc.balanceSl)}`, "muted"),
+    ]);
+  }
+  return lines;
+}
+
+/**
+ * Compact mode: the same card collapsed to ONE line —
+ * "Long · RR 2.00 · Live +1.00R · TP 110.00 · SL 95.00".
+ */
+export function positionCompactCardLine(
+  d: DrawingLine,
+  calc: PositionCalc,
+  info: DrawCtxInfo,
+  live?: PositionLiveState | null,
+): PositionCardLine {
+  const levels = effectivePositionLevels(d);
+  const entry = levels?.entry ?? d.price;
+  const target = levels?.target ?? d.targetPrice ?? entry;
+  const stop = levels?.stop ?? d.stopPrice ?? entry;
+  const sideLabel = d.side === "short" ? "Short" : "Long";
+  const state = live ? liveChipText(live, info.posMarketMode ?? "closed") : null;
+  const stateTone: PositionCardTone = !live
+    ? "muted"
+    : live.status === "ambiguous"
+      ? "amber"
+      : live.status === "tp-hit" || (live.status === "open" && live.inProfit)
+        ? "profit"
+        : live.status === "sl-hit" || (live.status === "open" && live.rMultiple !== 0)
+          ? "loss"
+          : "muted";
+  const levelText = (label: string, level: number) =>
+    d.posShowPrice !== false
+      ? `${label} ${info.priceFormat(level)}`
+      : `${label} ${signedDistance(info, level - entry)}`;
+  const parts: PositionCardSegment[] = [
+    seg(`${sideLabel} · RR ${calc.rr.toFixed(2)}`),
+    seg(state ?? "Plan", stateTone),
+    seg(levelText("TP", target), "profit"),
+    seg(levelText("SL", stop), "loss"),
+  ];
+  return parts.flatMap((p, i) => (i === 0 ? [p] : [seg(" · ", "muted"), p]));
+}
+
+/** Plain-text compact card: exactly one line. */
 export function compactPositionLines(
   d: DrawingLine,
   calc: PositionCalc,
   info: DrawCtxInfo,
   live?: PositionLiveState | null,
 ): string[] {
-  const side = d.side === "short" ? "Short" : "Long";
-  const head = [side, `RR ${calc.rr.toFixed(2)}`];
-  if (calc.hasMoney) head.push(`${formatLots(calc, d.qtyPrecision ?? 2)} ${calc.qtyUnit}`);
-  const tp = levelTag("TP", d.targetPrice!, calc, d, info, true);
-  const sl = levelTag("SL", d.stopPrice!, calc, d, info, false);
-  const lines = [head.join(" · ")];
-  if (live) lines.push(positionLiveLine(d, calc, live, info.posMarketMode ?? "closed", false));
-  lines.push(`${tp} · ${sl}`);
-  return lines;
+  return [positionCardLineText(positionCompactCardLine(d, calc, info, live))];
 }
 
+/** Plain-text projection of the expanded stats card. */
 export function fullCenterLines(
   d: DrawingLine,
   calc: PositionCalc,
+  info: DrawCtxInfo,
   live?: PositionLiveState | null,
-  mode: PositionMarketMode = "closed",
 ): string[] {
-  const side = d.side === "short" ? "Short" : "Long";
-  const head = [side, `RR ${calc.rr.toFixed(2)}`];
-  if (calc.hasMoney) head.push(`${formatLots(calc, d.qtyPrecision ?? 2)} ${calc.qtyUnit}`);
-  const lines = [head.join(" · ")];
-  if (live) lines.push(positionLiveLine(d, calc, live, mode, true));
-  if (calc.hasMoney && d.posShowMoney !== false) {
-    lines.push(`Bal TP ${formatBalance(calc.balanceTp)} · SL ${formatBalance(calc.balanceSl)}`);
-  }
-  return lines;
+  return positionStatsCardLines(d, calc, info, live).map(positionCardLineText);
 }
 
 /**
- * Small semi-transparent stats pill, vertically centered on `yMedia`,
- * tucked inside the position's right edge (`rightEdgeMedia` is its right
- * side) so it never spills over the price scale; clamped in-pane.
+ * Paint the one info surface (chip / compact line / stats card) outside
+ * the box edge with the readability tokens: solid #16181d card, #e8eaef
+ * primary text, #b8bdc9 secondary. The chip is the quiet variant —
+ * slightly translucent, accent dot, pill radius.
  */
-function drawStatsPill(
+function drawPositionSurface(
   scope: BitmapCoordinatesRenderingScope,
-  rightEdgeMedia: number,
-  yMedia: number,
-  lines: string[],
-  accent: string,
-  textColor = "#e0e3ea",
-): void {
-  drawPill(scope, rightEdgeMedia, yMedia, lines, accent, textColor, "right");
-}
-
-function drawPill(
-  scope: BitmapCoordinatesRenderingScope,
-  edgeMedia: number,
-  yMedia: number,
-  lines: string[],
-  accent: string,
-  textColor: string,
-  align: "left" | "right",
+  lines: PositionCardLine[],
+  opts: {
+    accent: string;
+    profit: string;
+    loss: string;
+    box: { xa: number; xb: number; yTop: number; yBottom: number; yEntry: number };
+    alpha: number;
+    kind: "chip" | "compact" | "card";
+  },
 ): void {
   if (lines.length === 0) return;
   const ctx = scope.context;
   const hpr = scope.horizontalPixelRatio;
   const vpr = scope.verticalPixelRatio;
+  const { kind, accent, alpha } = opts;
+  const padX = kind === "chip" ? 9 : 11;
+  const padY = kind === "chip" ? 4 : kind === "compact" ? 6 : 8;
+  const lineH = kind === "chip" ? 14 : 15;
+  const stripW = kind === "chip" ? 0 : 3;
+  const dotW = kind === "chip" ? 11 : 0;
+  const fontFor = (i: number) =>
+    kind === "card" && i === 0
+      ? `600 ${Math.round(12 * vpr)}px sans-serif`
+      : `${kind === "chip" ? "500 " : ""}${Math.round(11 * vpr)}px sans-serif`;
+
   ctx.save();
-  ctx.font = `${Math.round(11 * vpr)}px sans-serif`;
-  const lineH = 14 * vpr;
-  const padX = 7 * hpr;
-  const padY = 4 * vpr;
-  const textW = Math.max(...lines.map((l) => ctx.measureText(l).width));
-  const width = textW + padX * 2;
+  let textW = 0;
+  lines.forEach((line, i) => {
+    ctx.font = fontFor(i);
+    const w = line.reduce((sum, s) => sum + ctx.measureText(s.text).width, 0) / hpr;
+    textW = Math.max(textW, w);
+  });
+  const width = textW + padX * 2 + stripW + dotW;
   const height = lines.length * lineH + padY * 2;
-  const bx = Math.min(
-    Math.max(align === "right" ? edgeMedia * hpr - width : edgeMedia * hpr, 0),
-    Math.max(0, scope.bitmapSize.width - width),
-  );
-  const by = Math.min(
-    Math.max(yMedia * vpr - height / 2, 0),
-    Math.max(0, scope.bitmapSize.height - height),
-  );
-  ctx.fillStyle = "rgba(19, 23, 34, 0.58)";
+  const placement = placePositionSurface({
+    ...opts.box,
+    width,
+    height,
+    paneWidth: scope.bitmapSize.width / hpr,
+    paneHeight: scope.bitmapSize.height / vpr,
+  });
+  const bx = placement.x * hpr;
+  const by = placement.y * vpr;
+  const bw = width * hpr;
+  const bh = height * vpr;
+  const radius = (kind === "chip" ? height / 2 : 8) * hpr;
+
   ctx.beginPath();
-  ctx.roundRect(bx, by, width, height, 6 * hpr);
+  ctx.roundRect(bx, by, bw, bh, radius);
+  ctx.fillStyle = hexToRgba(POSITION_CARD_TOKENS.card, (kind === "chip" ? 0.86 : 0.97) * alpha);
   ctx.fill();
-  ctx.strokeStyle = hexToRgba(accent, 0.28);
+  ctx.strokeStyle =
+    kind === "chip"
+      ? hexToRgba(accent, 0.45 * alpha)
+      : hexToRgba(POSITION_CARD_TOKENS.border, alpha);
   ctx.lineWidth = hpr;
   ctx.stroke();
-  ctx.fillStyle = textColor;
+
+  if (stripW > 0) {
+    ctx.save();
+    ctx.beginPath();
+    ctx.roundRect(bx, by, bw, bh, radius);
+    ctx.clip();
+    ctx.fillStyle = hexToRgba(accent, alpha);
+    ctx.fillRect(bx, by, stripW * hpr, bh);
+    ctx.restore();
+  }
+  if (kind === "chip") {
+    ctx.beginPath();
+    ctx.arc(bx + (padX + 3) * hpr, by + bh / 2, 3 * hpr, 0, Math.PI * 2);
+    ctx.fillStyle = hexToRgba(accent, alpha);
+    ctx.fill();
+  }
+
+  const toneColor = (tone: PositionCardTone): string => {
+    switch (tone) {
+      case "secondary":
+        return POSITION_CARD_TOKENS.secondary;
+      case "muted":
+        return POSITION_CARD_TOKENS.muted;
+      case "profit":
+        return tintForTag(opts.profit);
+      case "loss":
+        return tintForTag(opts.loss);
+      case "amber":
+        return tintForTag(POS_AMBER);
+      default:
+        return POSITION_CARD_TOKENS.text;
+    }
+  };
   ctx.textBaseline = "top";
-  lines.forEach((l, i) => ctx.fillText(l, bx + padX, by + padY + i * lineH));
+  lines.forEach((line, i) => {
+    ctx.font = fontFor(i);
+    let x = bx + (padX + stripW + dotW) * hpr;
+    const y = by + (padY + i * lineH + (lineH - 11) / 2) * vpr;
+    for (const s of line) {
+      ctx.fillStyle = hexToRgba(toneColor(s.tone), alpha);
+      ctx.fillText(s.text, x, y);
+      x += ctx.measureText(s.text).width;
+    }
+  });
   ctx.restore();
 }
 

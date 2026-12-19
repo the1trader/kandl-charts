@@ -37,6 +37,10 @@ import {
   type PosStatsMode,
 } from "../../lib/chart-plugins/drawing-tools/position-calc.ts";
 import {
+  effectivePositionLevels,
+  normalizedPositionDrawing,
+} from "../../lib/chart-plugins/drawing-tools/position-live.ts";
+import {
   dateLabelOn,
   priceLabelsOn,
   textColorOf,
@@ -991,6 +995,12 @@ function DrawingSettingsDialogInner({
 
   const caps = toolCaps(drawing.type);
   const isPos = drawing.type === "position";
+  // Direction-normalized TP/SL for display + calculator: a legacy
+  // inverted-anchor position shows Stop on the loss side and Target on
+  // the profit side, matching its zones. Editing either field writes
+  // BOTH levels back normalized (same two prices, identities fixed) so
+  // the stored drawing heals on first edit without moving geometry.
+  const posLevels = isPos ? effectivePositionLevels(drawing) : null;
   const isFillable = FILLABLE.has(drawing.type);
   const tabs = SETTINGS_TABS.filter(
     (t) => (t.id !== "text" || caps.text) && (t.id !== "style" || caps.line),
@@ -1182,7 +1192,7 @@ function DrawingSettingsDialogInner({
                     onChange={(pct) => patch({ fillOpacity: pct / 100 })}
                   />
                   <TvCheckbox
-                    label="Compact stats mode"
+                    label="Compact stats (one line)"
                     checked={Boolean(drawing.compactStats)}
                     onChange={(compactStats) => patch({ compactStats })}
                   />
@@ -1625,13 +1635,25 @@ function DrawingSettingsDialogInner({
                 <>
                   <NumRow
                     label="Stop price"
-                    value={drawing.stopPrice}
-                    onChange={(stopPrice) => patch({ stopPrice })}
+                    value={posLevels?.stop ?? drawing.stopPrice}
+                    onChange={(stopPrice) =>
+                      patch(
+                        posLevels?.swapped
+                          ? { stopPrice, targetPrice: posLevels.target }
+                          : { stopPrice },
+                      )
+                    }
                   />
                   <NumRow
                     label="Target price"
-                    value={drawing.targetPrice}
-                    onChange={(targetPrice) => patch({ targetPrice })}
+                    value={posLevels?.target ?? drawing.targetPrice}
+                    onChange={(targetPrice) =>
+                      patch(
+                        posLevels?.swapped
+                          ? { targetPrice, stopPrice: posLevels.stop }
+                          : { targetPrice },
+                      )
+                    }
                   />
                   <TimeRow
                     label="End time"
@@ -1696,7 +1718,7 @@ function DrawingSettingsDialogInner({
                     }
                   />
                   {(() => {
-                    const input = positionCalcInput(drawing, {
+                    const input = positionCalcInput(normalizedPositionDrawing(drawing), {
                       accountEquity,
                       contractSize: symbolContractSize,
                     });

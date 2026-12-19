@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   createPositionLiveEvaluator,
+  effectivePositionLevels,
   evaluatePosition,
   formatR,
   mergeLiveCandle,
@@ -206,5 +207,70 @@ describe("position live state machine", () => {
     expect(formatR(0.85)).toBe("+0.85R");
     expect(formatR(-1)).toBe("−1.00R");
     expect(formatR(0)).toBe("0.00R");
+  });
+});
+
+describe("inverted-anchor legacy drawings (direction normalization)", () => {
+  // Long dragged DOWN at placement: target saved below entry, stop above.
+  const invLong = { side: "long" as const, price: 100, stopPrice: 110, targetPrice: 95, time: 1000 };
+  // Short dragged UP: target saved above entry, stop below.
+  const invShort = { side: "short" as const, price: 100, stopPrice: 90, targetPrice: 105, time: 1000 };
+
+  it("effective levels swap identities, geometry/prices unchanged", () => {
+    expect(effectivePositionLevels(invLong)).toEqual({
+      side: "long", entry: 100, stop: 95, target: 110, swapped: true,
+    });
+    expect(effectivePositionLevels(invShort)).toEqual({
+      side: "short", entry: 100, stop: 105, target: 90, swapped: true,
+    });
+    expect(effectivePositionLevels(long)).toEqual({
+      side: "long", entry: 100, stop: 95, target: 110, swapped: false,
+    });
+    expect(effectivePositionLevels(short)).toEqual({
+      side: "short", entry: 100, stop: 105, target: 90, swapped: false,
+    });
+    expect(effectivePositionLevels({ ...long, stopPrice: undefined })).toBeNull();
+  });
+
+  it("inverted long: rising to the upper level is TP hit, not SL hit", () => {
+    const tp = evaluatePosition(invLong, [bar(1000, 100, 111, 99, 108)])!;
+    expect(tp.status).toBe("tp-hit");
+    expect(tp.hit?.price).toBe(110);
+    expect(tp.rMultiple).toBeCloseTo(2);
+    const sl = evaluatePosition(invLong, [bar(1000, 100, 101, 94, 96)])!;
+    expect(sl.status).toBe("sl-hit");
+    expect(sl.rMultiple).toBeCloseTo(-1);
+  });
+
+  it("inverted short: falling to the lower level is TP hit, not SL hit", () => {
+    const tp = evaluatePosition(invShort, [bar(1000, 100, 101, 89, 92)])!;
+    expect(tp.status).toBe("tp-hit");
+    expect(tp.rMultiple).toBeCloseTo(2);
+    const sl = evaluatePosition(invShort, [bar(1000, 100, 106, 99, 104)])!;
+    expect(sl.status).toBe("sl-hit");
+    expect(sl.rMultiple).toBeCloseTo(-1);
+  });
+
+  it("inverted open/pending states report direction-correct R", () => {
+    const open = evaluatePosition(invLong, [bar(1000, 100, 104, 99, 105)])!;
+    expect(open.status).toBe("open");
+    expect(open.inProfit).toBe(true);
+    expect(open.rMultiple).toBeCloseTo(1);
+    expect(open.zoneFraction).toBeCloseTo(0.5);
+    const openShort = evaluatePosition(invShort, [bar(1000, 100, 101, 96, 95)])!;
+    expect(openShort.inProfit).toBe(true);
+    expect(openShort.rMultiple).toBeCloseTo(1);
+    const pending = evaluatePosition({ ...invLong, time: 5000 }, [bar(1000, 100, 120, 80, 110)])!;
+    expect(pending.status).toBe("pending");
+    expect(pending.target).toBe(110);
+    expect(pending.stop).toBe(95);
+  });
+
+  it("live tick crossing the profit-side level completes inverted long as TP", () => {
+    const s = evaluatePosition(invLong, [bar(1000, 100, 103, 99, 102)], {
+      livePrice: 110.5,
+      liveTime: 1030,
+    })!;
+    expect(s.status).toBe("tp-hit");
   });
 });

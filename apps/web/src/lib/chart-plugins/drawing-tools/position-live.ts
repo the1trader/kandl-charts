@@ -96,6 +96,86 @@ type PositionDrawing = Pick<
   "side" | "price" | "stopPrice" | "targetPrice" | "time"
 >;
 
+/**
+ * Effective TP/SL levels for a position, normalized by DIRECTION.
+ *
+ * Placement historically stored the drag-release price as `targetPrice`
+ * and mirrored `stopPrice` opposite — so a long dragged DOWN (or a short
+ * dragged UP) saved target on the loss side and stop on the profit side,
+ * and every identity-based surface painted the profit zone in the loss
+ * colour. Direction is the ground truth for which side of entry is
+ * profit: when BOTH stored levels sit on the wrong sides, their
+ * identities swap (target = the profit-side level, stop = the loss-side
+ * level). Geometry and prices never change — the same two levels, named
+ * by the side of entry they are on — so existing saved drawings render
+ * and track correctly without a data migration. Degenerate geometry
+ * (a level exactly on entry, or both levels on one side, e.g. mid-drag
+ * across entry) keeps the stored identities; zone colours still follow
+ * side-of-entry in the renderer, so nothing paints inverted.
+ */
+export interface PositionLevels {
+  side: "long" | "short";
+  entry: number;
+  /** Effective stop: the level on the loss side of entry. */
+  stop: number;
+  /** Effective target: the level on the profit side of entry. */
+  target: number;
+  /** True when stored target/stop identities were inverted for the side. */
+  swapped: boolean;
+}
+
+export function effectivePositionLevels(
+  d: Pick<DrawingLine, "side" | "price" | "stopPrice" | "targetPrice">,
+): PositionLevels | null {
+  const entry = d.price;
+  const stop = d.stopPrice;
+  const target = d.targetPrice;
+  if (
+    !Number.isFinite(entry) ||
+    stop == null ||
+    target == null ||
+    !Number.isFinite(stop) ||
+    !Number.isFinite(target)
+  ) {
+    return null;
+  }
+  const side = d.side === "short" ? "short" : "long";
+  const dir = side === "short" ? -1 : 1;
+  const targetOnLossSide = dir * (target - entry) < 0;
+  const stopOnProfitSide = dir * (stop - entry) > 0;
+  if (targetOnLossSide && stopOnProfitSide) {
+    return { side, entry, stop: target, target: stop, swapped: true };
+  }
+  // Normal (target profit-side / stop loss-side) and degenerate cases
+  // keep stored identities.
+  return { side, entry, stop, target, swapped: false };
+}
+
+/**
+ * Copy of the drawing with stop/target identities normalized by
+ * direction (same prices, swapped fields only when inverted). Feed this
+ * to the calculator / settings readouts so RR, TP/SL money and labels
+ * agree with the zones; never persist it back over the user's drawing
+ * implicitly — the stored geometry is untouched.
+ */
+export function normalizedPositionDrawing<T extends PositionDrawing>(d: T): T {
+  const levels = effectivePositionLevels(d);
+  if (levels == null || !levels.swapped) return d;
+  return { ...d, stopPrice: levels.stop, targetPrice: levels.target };
+}
+
+/**
+ * Is `level` on the profit side of entry for this direction?
+ * Long: above entry. Short: below entry. Exactly on entry: neither.
+ */
+export function isProfitSide(
+  side: "long" | "short",
+  entry: number,
+  level: number,
+): boolean {
+  return (side === "short" ? -1 : 1) * (level - entry) > 0;
+}
+
 interface ScanResult {
   status: PositionLiveStatus;
   hit: PositionHit | null;
@@ -234,20 +314,15 @@ export function evaluatePosition(
   candles: readonly PositionCandle[],
   opts: EvaluatePositionOptions = {},
 ): PositionLiveState | null {
-  const entry = d.price;
-  const stop = d.stopPrice;
-  const target = d.targetPrice;
-  if (
-    !Number.isFinite(entry) ||
-    stop == null ||
-    target == null ||
-    !Number.isFinite(stop) ||
-    !Number.isFinite(target) ||
-    Math.abs(entry - stop) === 0
-  ) {
+  // Direction-normalized levels: an inverted-anchor legacy drawing
+  // tracks TP on the profit side and SL on the loss side (see
+  // effectivePositionLevels) instead of reporting a profit-side touch
+  // as "SL hit".
+  const levels = effectivePositionLevels(d);
+  if (levels == null || Math.abs(levels.entry - levels.stop) === 0) {
     return null;
   }
-  const side = d.side === "short" ? "short" : "long";
+  const { entry, stop, target, side } = levels;
   const entryTime = d.time != null && Number.isFinite(d.time) ? d.time : null;
   const cutoffTime = opts.cutoffTime ?? null;
 
