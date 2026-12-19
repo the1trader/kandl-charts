@@ -96,6 +96,16 @@ describe("toolbar profile menu", () => {
         screen.getByRole("menuitem", { name: "Club invites & stats" }),
       ).toBeInTheDocument(),
     );
+    // Club invites & stats navigates to the /admin page (no modal).
+    const assign = vi.fn();
+    Object.defineProperty(window, "location", {
+      value: { ...window.location, assign },
+      writable: true,
+    });
+    fireEvent.click(screen.getByRole("menuitem", { name: "Club invites & stats" }));
+    expect(assign).toHaveBeenCalledWith("/admin");
+
+    fireEvent.click(screen.getByRole("button", { name: /ThomasK/ }));
     fireEvent.click(screen.getByRole("menuitem", { name: "Telegram alerts" }));
     expect(onTelegram).toHaveBeenCalledTimes(1);
     expect(screen.queryByRole("menu", { name: "Account" })).not.toBeInTheDocument();

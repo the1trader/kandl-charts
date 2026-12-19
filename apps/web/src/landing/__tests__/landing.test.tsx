@@ -31,6 +31,12 @@ describe("resolveRoute", () => {
     expect(isUnknownPath("/reset-password")).toBe(false);
   });
 
+  it("maps /admin to the admin page", () => {
+    expect(resolveRoute("/admin")).toBe("admin");
+    expect(resolveRoute("/admin/")).toBe("admin");
+    expect(isUnknownPath("/admin")).toBe(false);
+  });
+
   it("falls back to the landing page for unknown paths", () => {
     expect(resolveRoute("/nope")).toBe("landing");
     expect(resolveRoute("/chart/extra")).toBe("chart"); // malformed layout ID = bare /chart

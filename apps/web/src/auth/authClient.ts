@@ -141,6 +141,28 @@ export interface ApproveAccessRequestResult {
   emailSent: boolean;
 }
 
+/** One account row from GET /api/admin/users (newest first). Premium is
+ *  implied by isAdmin server-side (admin accounts resolve premium). */
+export interface AdminUser {
+  username: string | null;
+  email: string;
+  createdAt: HubTimestamp;
+  verified: boolean;
+  isAdmin: boolean;
+}
+
+export interface AdminUsersResult {
+  users: AdminUser[];
+  adminUsers: string[];
+  adminEmails: string[];
+}
+
+export interface RenameAdminUserResult {
+  ok: boolean;
+  user: AuthUser;
+  releasedHolderEmail: string | null;
+}
+
 export interface AdminStats {
   generatedAt: HubTimestamp;
   users: { total: number; verified: number; signupsToday: number };
@@ -437,6 +459,25 @@ export const authClient = {
     return authFetch<AdminStats>("/api/admin/stats", {
       headers: { Authorization: `Bearer ${token}` },
     });
+  },
+
+  listAdminUsers(token: string): Promise<AdminUsersResult> {
+    return authFetch<AdminUsersResult>("/api/admin/users", {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+  },
+
+  /** Rename an account by email. 409 USERNAME_TAKEN when a verified
+   *  holder has the name; retry with releaseHolder to release it
+   *  (holder keeps account/data/login, only the username is nulled). */
+  renameAdminUser(
+    token: string,
+    input: { email: string; username: string; releaseHolder?: boolean },
+  ): Promise<RenameAdminUserResult> {
+    return authFetch<RenameAdminUserResult>(
+      "/api/admin/users/rename",
+      jsonPost(input, token),
+    );
   },
 
 };
